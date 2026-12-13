@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- FROM の副問い合わせと WITH の名前の列を、元のテーブルの列までたどる確認用 -->
+<mapper namespace="sample.DerivedMapper">
+
+  <!-- o.uid は orders.uid（JOIN）。SUM(x) の別名の s は列に数えない -->
+  <select id="userTotals">
+    SELECT u.name, o.s
+    FROM users u
+    LEFT JOIN (SELECT uid, SUM(x) s FROM orders GROUP BY uid) o ON o.uid = u.id
+  </select>
+
+  <!-- 別名を付けた項目: t.uid は orders.user_id -->
+  <select id="renamed">
+    SELECT t.uid FROM (SELECT o.user_id AS uid FROM orders o) t
+  </select>
+
+  <!-- t.name は users.name（WHERE） -->
+  <select id="filterDerived">
+    SELECT t.id FROM (SELECT id, name FROM users) t WHERE t.name = #{name}
+  </select>
+
+  <!-- 中が SELECT * なら中のテーブルの列: t.email は users.email -->
+  <select id="throughStar">
+    SELECT t.email FROM (SELECT * FROM users) t
+  </select>
+
+  <!-- 中が SELECT * でテーブルが 2 つなら決まらない: ?.email -->
+  <select id="throughStarJoined">
+    SELECT t.email FROM (SELECT * FROM users u JOIN orders o ON o.user_id = u.id) t
+  </select>
+
+  <!-- UNION なら両方: a_users.id と b_users.id（WHERE） -->
+  <select id="unionDerived">
+    SELECT x.id FROM (SELECT id FROM a_users UNION SELECT id FROM b_users) x WHERE x.id > 0
+  </select>
+
+  <!-- WITH の名前の列: t.name は users.name（WHERE）。t というテーブルは出ない -->
+  <select id="withQuery">
+    WITH t AS (SELECT id, name FROM users)
+    SELECT t.id FROM t WHERE t.name = #{name}
+  </select>
+
+  <!-- WITH t (a, b) は位置で対応: t.b は users.name（WHERE） -->
+  <select id="withColumnList">
+    WITH t (a, b) AS (SELECT id, name FROM users)
+    SELECT t.a FROM t WHERE t.b = #{name}
+  </select>
+
+  <!-- WITH RECURSIVE: t.name は nodes.name、t.id は nodes.id（JOIN） -->
+  <select id="tree">
+    WITH RECURSIVE t AS (
+      SELECT * FROM nodes WHERE id = #{rootId}
+      UNION ALL
+      SELECT n.* FROM nodes n JOIN t ON n.parent_id = t.id
+    )
+    SELECT t.name FROM t
+  </select>
+
+  <!-- UPDATE の SET の左辺は、FROM に副問い合わせを書いても users.name -->
+  <update id="updateFromStaging" databaseId="postgresql">
+    UPDATE users SET name = s.name
+    FROM (SELECT id, name FROM staging) s
+    WHERE users.id = s.id
+  </update>
+
+  <!-- MySQL の UPDATE a JOIN b SET は、テーブルを付けない total を決めない: ?.total -->
+  <update id="updateJoined" databaseId="mysql">
+    UPDATE users u JOIN orders o ON o.user_id = u.id
+    SET total = 1
+    WHERE o.amount > 100
+  </update>
+
+  <!-- 中の列の並びに無い名前は決まらない: ?.name（この SQL は実際には誤り） -->
+  <select id="missingColumn">
+    SELECT id FROM (SELECT id FROM users) t WHERE name = #{name}
+  </select>
+</mapper>

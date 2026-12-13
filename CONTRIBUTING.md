@@ -52,6 +52,7 @@ Java のソースから呼び出しと `${...}` の値を読む処理は、使�
 
 - 呼び出し元、型の決め方、`${...}` の値の読み方を変えたら、`@TempDir` に小さな Java と XML を書いて `MapperScanner.load` で読み込むテストを足す（例: `ImportPrecedenceTest`）。呼び出しの木も変わるときは、`CallGraph.build` の結果も確かめる
 - SQL の展開を変えたら、実際の MyBatis で組み立てた SQL と比べるテスト（`RealMyBatisTest`、`MyBatisCompatTest`）で確かめる
+- `samples/` は、画面で動作を確かめるためのサンプルの mapper と Java のコード。`samples/README.md` に書いた件数と経路は、`SamplesTest` でも確かめる。サンプルを足したときや結果が変わったときは、README とテストの両方を直す
 
 ## コメントと文言
 

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  月末の締めと管理の操作。ほかのテーブルを副問い合わせで読みながら、注文、明細、在庫、顧客、商品を書き換える。
+  OrderAdminService から呼び、入口は AdminController の API と MonthlyClosingJob の定期実行
+-->
+<mapper namespace="sample.shop.mapper.OrderAdminMapper">
+
+  <!-- 取り消した注文の明細の数だけ、在庫を戻す。SET の中の副問い合わせで order_lines と sales_orders を読む -->
+  <update id="restockCancelled">
+    UPDATE inventory
+    SET qty = qty + (
+      SELECT COALESCE(SUM(ol.qty), 0)
+      FROM order_lines ol
+      JOIN sales_orders so ON so.id = ol.order_id
+      WHERE so.status = 'CANCELLED' AND ol.product_id = inventory.product_id)
+  </update>
+
+  <delete id="deleteLinesOfCancelled">
+    DELETE FROM order_lines
+    WHERE order_id IN (SELECT id FROM sales_orders WHERE status = 'CANCELLED' AND ordered_at &lt; #{before})
+  </delete>
+
+  <delete id="deleteCancelled">
+    DELETE FROM sales_orders WHERE status = 'CANCELLED' AND ordered_at &lt; #{before}
+  </delete>
+
+  <insert id="archiveOrders">
+    INSERT INTO sales_orders_archive (id, customer_id, status, ordered_at)
+    SELECT id, customer_id, status, ordered_at FROM sales_orders WHERE ordered_at &lt; #{before}
+  </insert>
+
+  <update id="downgradeInactive">
+    UPDATE customers SET grade = 'NORMAL'
+    WHERE grade = 'GOLD'
+      AND id NOT IN (SELECT customer_id FROM sales_orders WHERE ordered_at &gt;= #{since})
+  </update>
+
+  <update id="repriceOverstock">
+    UPDATE products SET price = price * 9 / 10
+    WHERE id IN (SELECT product_id FROM inventory WHERE qty &gt; #{over})
+  </update>
+</mapper>

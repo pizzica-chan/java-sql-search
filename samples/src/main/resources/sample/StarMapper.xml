@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- SELECT * と、列を書かない INSERT の確認用 -->
+<mapper namespace="sample.StarMapper">
+
+  <!-- users.* (SELECT) -->
+  <select id="findAll">
+    SELECT * FROM users WHERE id = #{id}
+  </select>
+
+  <!-- 列を名前で書いた文。users.* ではなく users.id と users.email -->
+  <select id="findNamed">
+    SELECT id, email FROM users
+  </select>
+
+  <!-- u.* は users.*。orders は amount だけ -->
+  <select id="findWithOrders">
+    SELECT u.*, o.amount FROM users u JOIN orders o ON o.user_id = u.id
+  </select>
+
+  <!-- JOIN した文の * は、users.* と orders.* の両方 -->
+  <select id="findJoinedAll">
+    SELECT * FROM users u JOIN orders o ON o.user_id = u.id
+  </select>
+
+  <!-- COUNT(*) と掛け算の * は列を読まない -->
+  <select id="countUsers">
+    SELECT COUNT(*) FROM users
+  </select>
+  <select id="totals">
+    SELECT price * qty AS total FROM items
+  </select>
+
+  <!-- EXISTS の中の SELECT * は列を読まない（orders.* にならない） -->
+  <select id="findWithAnyOrder">
+    SELECT id FROM users u WHERE EXISTS (SELECT * FROM orders o WHERE o.user_id = u.id)
+  </select>
+
+  <!-- DUAL の * は数えない -->
+  <select id="now">
+    SELECT * FROM dual
+  </select>
+
+  <!-- 列を書かない INSERT は、users_bak.* (SET) -->
+  <insert id="copyUsers">
+    INSERT INTO users_bak SELECT * FROM users
+  </insert>
+  <insert id="insertLog">
+    INSERT INTO logs VALUES (#{id}, #{message})
+  </insert>
+
+  <!-- 列を書いた INSERT は logs.* にならない -->
+  <insert id="insertLogNamed">
+    INSERT INTO logs (id, message) VALUES (#{id}, #{message})
+  </insert>
+
+  <!-- MERGE の列を書かない INSERT も stock.* (SET) -->
+  <update id="mergeStock" databaseId="oracle">
+    MERGE INTO stock t USING incoming s ON (t.id = s.id)
+    WHEN MATCHED THEN UPDATE SET qty = s.qty
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.qty)
+  </update>
+</mapper>

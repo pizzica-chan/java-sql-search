@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 注文の確定（CheckoutService）の中で、ラムダから InventoryService を呼んで在庫を減らす -->
+<mapper namespace="sample.shop.mapper.InventoryMapper">
+
+  <select id="findQty" resultType="int">
+    SELECT qty FROM inventory WHERE product_id = #{productId}
+  </select>
+
+  <update id="decrease">
+    UPDATE inventory SET qty = qty - #{qty} WHERE product_id = #{productId} AND qty &gt;= #{qty}
+  </update>
+
+  <!-- ここから下は、同じテーブルを多くの文から使う検索を試すために足した文（AdminController → InventoryService → Repository） -->
+  <update id="increase">
+    UPDATE inventory SET qty = qty + #{qty} WHERE product_id = #{productId}
+  </update>
+
+  <!-- 在庫の行の無い商品に、数 0 の行を作る -->
+  <insert id="insertMissing">
+    INSERT INTO inventory (product_id, qty)
+    SELECT p.id, 0 FROM products p
+    WHERE NOT EXISTS (SELECT 1 FROM inventory i WHERE i.product_id = p.id)
+  </insert>
+</mapper>

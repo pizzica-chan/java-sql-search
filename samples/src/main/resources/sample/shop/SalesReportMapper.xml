@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- テーブル名と並べ替えの列を ${...} で受け取る mapper -->
+<mapper namespace="sample.shop.mapper.SalesReportMapper">
+
+  <select id="summary" resultType="map">
+    SELECT product_id, SUM(amount) AS total FROM ${table}
+    WHERE sold_on &gt;= #{from}
+    GROUP BY product_id
+    ORDER BY ${sortColumn} ${sortDir}
+  </select>
+
+  <select id="countRows" resultType="long">
+    SELECT COUNT(*) FROM ${table}
+  </select>
+</mapper>

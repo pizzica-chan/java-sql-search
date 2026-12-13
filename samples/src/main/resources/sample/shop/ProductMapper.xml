@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- Controller → Service（インターフェース）→ Repository（@Primary のキャッシュ → @Qualifier で選ぶ本体）→ mapper -->
+<mapper namespace="sample.shop.mapper.ProductMapper">
+
+  <select id="findById" resultType="sample.shop.domain.Product">
+    SELECT id, name, price FROM products WHERE id = #{id}
+  </select>
+
+  <select id="findAll" resultType="sample.shop.domain.Product">
+    SELECT id, name, price FROM products ORDER BY name
+  </select>
+
+  <update id="updatePrice">
+    UPDATE products SET price = #{price} WHERE id = #{id}
+  </update>
+
+  <!-- ここから下は、同じテーブルを多くの文から使う検索を試すために足した文（CatalogService から mapper を直接呼ぶ） -->
+  <select id="searchByName" resultType="sample.shop.domain.Product">
+    SELECT p.id, p.name, p.price FROM products p
+    WHERE p.name LIKE CONCAT('%', #{keyword}, '%')
+    ORDER BY p.price DESC, p.name
+  </select>
+
+  <select id="findWithStock" resultType="map">
+    SELECT p.id, p.name, p.price, i.qty
+    FROM products p
+    LEFT JOIN inventory i ON i.product_id = p.id
+    WHERE p.id = #{id}
+  </select>
+
+  <!-- 注文を確定するとき（CheckoutService → CatalogService.requireAll）に、注文する商品がすべてあるかを確かめる -->
+  <select id="findByIds" resultType="sample.shop.domain.Product">
+    SELECT id, name, price FROM products
+    WHERE id IN
+    <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+  </select>
+</mapper>

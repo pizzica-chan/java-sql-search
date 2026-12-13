@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- 注文。UseCase → ドメインのサービス → Repository、Service から mapper を直接、定期実行の入口、の 3 通りで呼ぶ -->
+<mapper namespace="sample.shop.mapper.SalesOrderMapper">
+
+  <insert id="insertOrder" useGeneratedKeys="true" keyProperty="id">
+    INSERT INTO sales_orders (customer_id, status, ordered_at)
+    VALUES (#{customerId}, #{status}, #{orderedAt})
+  </insert>
+
+  <insert id="insertLine">
+    INSERT INTO order_lines (order_id, product_id, qty, price)
+    VALUES (#{orderId}, #{line.productId}, #{line.qty}, #{line.price})
+  </insert>
+
+  <select id="findByCustomer" resultType="map">
+    SELECT so.id, so.status, ol.product_id, ol.qty
+    FROM sales_orders so
+    JOIN order_lines ol ON ol.order_id = so.id
+    WHERE so.customer_id = #{customerId}
+    ORDER BY so.id
+  </select>
+
+  <update id="updateStatus">
+    UPDATE sales_orders SET status = #{status} WHERE id = #{id}
+  </update>
+
+  <update id="cancelStale">
+    UPDATE sales_orders SET status = 'CANCELLED'
+    WHERE status = 'PENDING' AND ordered_at &lt; #{before}
+  </update>
+
+  <!-- ここから下は、同じテーブルを多くの文から使う検索を試すために足した文 -->
+  <!-- 注文、顧客、明細、商品の 4 つのテーブルを JOIN する。OrderQueryService から SalesOrderRepository を通して呼ぶ -->
+  <select id="findDetail" resultType="map">
+    SELECT so.id, so.status, so.ordered_at, c.name AS customer_name, c.grade,
+           p.name AS product_name, ol.qty, ol.price
+    FROM sales_orders so
+    JOIN customers c ON c.id = so.customer_id
+    JOIN order_lines ol ON ol.order_id = so.id
+    JOIN products p ON p.id = ol.product_id
+    WHERE so.id = #{id}
+  </select>
+
+  <select id="findByStatuses" resultType="map">
+    SELECT id, customer_id, status, ordered_at FROM sales_orders
+    WHERE status IN
+    <foreach collection="statuses" item="s" open="(" separator="," close=")">#{s}</foreach>
+    ORDER BY ordered_at DESC
+  </select>
+
+  <update id="updateLineQty">
+    UPDATE order_lines SET qty = #{qty} WHERE order_id = #{orderId} AND product_id = #{productId}
+  </update>
+
+  <delete id="deleteLines">
+    DELETE FROM order_lines WHERE order_id = #{orderId}
+  </delete>
+</mapper>

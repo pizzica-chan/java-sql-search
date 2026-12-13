@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  集計の mapper。products、customers、sales_orders、order_lines、inventory を、JOIN、副問い合わせ、EXISTS、
+  WITH、GROUP BY、HAVING で組み合わせて読む。AnalyticsService から呼ぶ
+-->
+<mapper namespace="sample.shop.mapper.SalesAnalyticsMapper">
+
+  <select id="topProducts" resultType="map">
+    SELECT p.id, p.name, SUM(ol.qty) AS sold
+    FROM order_lines ol
+    JOIN products p ON p.id = ol.product_id
+    JOIN sales_orders so ON so.id = ol.order_id
+    WHERE so.status = 'SHIPPED' AND so.ordered_at &gt;= #{from}
+    GROUP BY p.id, p.name
+    HAVING SUM(ol.qty) &gt;= #{minQty}
+    ORDER BY sold DESC
+  </select>
+
+  <!-- 並べ替えは ${orderBy}。AnalyticsService.rankingByAmount は amount DESC、rankingByName は c.name を渡す -->
+  <select id="customerRanking" resultType="map">
+    SELECT c.id, c.name, c.grade, COUNT(DISTINCT so.id) AS orders, SUM(ol.qty * ol.price) AS amount
+    FROM customers c
+    LEFT JOIN sales_orders so ON so.customer_id = c.id
+    LEFT JOIN order_lines ol ON ol.order_id = so.id
+    GROUP BY c.id, c.name, c.grade
+    ORDER BY ${orderBy}
+  </select>
+
+  <!-- 在庫が少なく、まだ出荷していない注文のある商品 -->
+  <select id="lowStock" resultType="map">
+    SELECT p.id, p.name, i.qty
+    FROM products p
+    JOIN inventory i ON i.product_id = p.id
+    WHERE i.qty &lt; #{threshold}
+      AND EXISTS (
+        SELECT 1 FROM order_lines ol
+        JOIN sales_orders so ON so.id = ol.order_id
+        WHERE ol.product_id = p.id AND so.status = 'PENDING')
+  </select>
+
+  <select id="neverOrdered" resultType="map">
+    SELECT p.id, p.name FROM products p
+    WHERE p.id NOT IN (SELECT ol.product_id FROM order_lines ol)
+  </select>
+
+  <select id="salesByGrade" resultType="map">
+    WITH shipped AS (
+      SELECT so.customer_id, ol.qty * ol.price AS amount
+      FROM sales_orders so
+      JOIN order_lines ol ON ol.order_id = so.id
+      WHERE so.status = 'SHIPPED'
+    )
+    SELECT c.grade, SUM(s.amount) AS amount
+    FROM shipped s
+    JOIN customers c ON c.id = s.customer_id
+    GROUP BY c.grade
+  </select>
+
+  <!-- 条件を画面から受け取る検索。if の中に、商品名で絞る EXISTS がある -->
+  <select id="searchOrders" resultType="map">
+    SELECT so.id, so.status, so.ordered_at, c.name, c.grade
+    FROM sales_orders so
+    JOIN customers c ON c.id = so.customer_id
+    <where>
+      <if test="status != null">so.status = #{status}</if>
+      <if test="grade != null">AND c.grade = #{grade}</if>
+      <if test="productName != null">
+        AND EXISTS (
+          SELECT 1 FROM order_lines ol
+          JOIN products p ON p.id = ol.product_id
+          WHERE ol.order_id = so.id AND p.name LIKE #{productName})
+      </if>
+    </where>
+    ORDER BY so.ordered_at DESC
+  </select>
+</mapper>

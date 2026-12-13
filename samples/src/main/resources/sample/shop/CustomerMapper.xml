@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- インターフェースの無い namespace。CustomerDao が SqlSession に文の id を文字列で渡して呼ぶ -->
+<mapper namespace="sample.shop.mapper.CustomerMapper">
+
+  <select id="findById" resultType="sample.shop.domain.Customer">
+    SELECT id, name, grade FROM customers WHERE id = #{id}
+  </select>
+
+  <update id="updateGrade">
+    UPDATE customers SET grade = #{grade} WHERE id = #{id}
+  </update>
+
+  <!-- ここから下は、同じテーブルを多くの文から使う検索を試すために足した文（CustomerDao から呼ぶ） -->
+  <select id="findByGrade" resultType="sample.shop.domain.Customer">
+    SELECT id, name, grade FROM customers WHERE grade = #{grade} ORDER BY name
+  </select>
+
+  <!-- SELECT の中の副問い合わせで、注文の数を数える -->
+  <select id="findWithOrderCount" resultType="map">
+    SELECT c.id, c.name, c.grade,
+           (SELECT COUNT(*) FROM sales_orders so WHERE so.customer_id = c.id) AS order_count
+    FROM customers c
+    ORDER BY c.id
+  </select>
+
+  <delete id="deleteWithoutOrders">
+    DELETE FROM customers
+    WHERE grade = 'NORMAL'
+      AND NOT EXISTS (SELECT 1 FROM sales_orders so WHERE so.customer_id = customers.id)
+  </delete>
+</mapper>

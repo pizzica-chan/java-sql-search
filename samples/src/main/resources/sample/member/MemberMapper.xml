@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!--
+  Entity や Map を引数にする文。各文の「呼び出し元」は、詳細の「呼び出し元」に出るはずの呼び出し。
+  ${...} の値は、詳細の「${...} の値」に出るはずの値
+-->
+<mapper namespace="sample.member.mapper.MemberMapper">
+
+  <resultMap id="memberMap" type="sample.member.domain.Member">
+    <id property="id" column="id"/>
+    <result property="name" column="name"/>
+    <result property="email" column="email"/>
+    <result property="status" column="status"/>
+    <association property="address" javaType="sample.member.domain.Address">
+      <result property="city" column="city"/>
+      <result property="zip" column="zip"/>
+    </association>
+  </resultMap>
+
+  <!-- 呼び出し元: MemberQueryService.find（mapper の変数）、MemberQueryService.findAll（メソッド参照）、
+       MemberDao.findById（文の id を文字列のリテラルで渡す） -->
+  <select id="findById" resultMap="memberMap">
+    SELECT id, name, email, status, city, zip FROM members WHERE id = #{id}
+  </select>
+
+  <!-- Entity を 1 つ渡す。呼び出し元: MemberService.register（setter で組み立てた Entity）、
+       MemberService.registerWithBuilder（builder で組み立てた Entity）、MemberImportJob.importOne（getMapper した変数） -->
+  <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+    INSERT INTO members (name, email, status, city, zip)
+    VALUES (#{name}, #{email}, #{status}, #{address.city}, #{address.zip})
+  </insert>
+
+  <!-- Entity と <set><if>。呼び出し元: MemberService.changeEmail（this. を付けたフィールド） -->
+  <update id="update">
+    UPDATE members
+    <set>
+      <if test="name != null">name = #{name},</if>
+      <if test="email != null">email = #{email},</if>
+      <if test="address != null and address.city != null">city = #{address.city},</if>
+    </set>
+    WHERE id = #{id}
+  </update>
+
+  <!-- 検索の条件の Entity。呼び出し元: MemberService.search（setSortColumn("name") を呼んだ Entity）、
+       MemberService.searchSorted（if の中でだけ setSortColumn("email") を呼ぶ。入れなかったときはフィールドの初期値 "id"）、
+       MemberQueryService.searchIfPresent（Optional の map にメソッド参照。値はたどらない）。
+       ${sortColumn} は "name"、"id"、"email" -->
+  <select id="search" resultMap="memberMap">
+    SELECT id, name, email, status, city, zip FROM members
+    <where>
+      <if test="name != null and name != ''">AND name LIKE CONCAT('%', #{name}, '%')</if>
+      <if test="statuses != null and !statuses.isEmpty()">
+        AND status IN
+        <foreach collection="statuses" item="s" open="(" separator="," close=")">#{s}</foreach>
+      </if>
+      <if test="address != null and address.city != null">AND city = #{address.city}</if>
+    </where>
+    ORDER BY ${sortColumn}
+  </select>
+
+  <!-- Map。呼び出し元: MemberService.searchByMap（HashMap に put した Map。${orderBy} は "created_at DESC"）、
+       MemberService.searchNewest（Map.of で作った Map。${orderBy} は "created_at DESC"） -->
+  <select id="searchByMap" parameterType="map" resultMap="memberMap">
+    SELECT id, name, email, status, city, zip FROM members
+    <where>
+      <if test="name != null">AND name = #{name}</if>
+      <if test="city != null">AND city = #{city}</if>
+    </where>
+    ORDER BY ${orderBy}
+  </select>
+
+  <!-- @Param を付けた Entity と数。呼び出し元: MemberQueryService.page -->
+  <select id="searchPage" resultMap="memberMap">
+    SELECT id, name, email, status, city, zip FROM members
+    <where>
+      <if test="cond.name != null">AND name = #{cond.name}</if>
+      <if test="cond.address != null">AND city = #{cond.address.city}</if>
+    </where>
+    ORDER BY ${cond.sortColumn}
+    LIMIT #{limit}
+  </select>
+
+  <!-- Entity の List。呼び出し元: MemberImportJob.importAll（try-with-resources で開いた SqlSession の getMapper） -->
+  <insert id="insertAll">
+    INSERT INTO members (name, email, status, city, zip) VALUES
+    <foreach collection="list" item="m" separator=",">
+      (#{m.name}, #{m.email}, #{m.status}, #{m.address.city}, #{m.address.zip})
+    </foreach>
+  </insert>
+
+  <!-- Entity の中の List。呼び出し元: MemberService.register（insert のあとで続けて呼ぶ） -->
+  <insert id="insertTags">
+    INSERT INTO member_tags (member_id, tag) VALUES
+    <foreach collection="tags" item="tag" separator=",">(#{id}, #{tag})</foreach>
+  </insert>
+
+  <!-- Map を受け取り、Map を返す。インターフェースにメソッドは無い。
+       呼び出し元: MemberDao.countBy（文の id を NS + "countBy" と組み立てて渡す。${groupColumn} は "status"） -->
+  <select id="countBy" parameterType="map" resultType="map">
+    SELECT ${groupColumn} AS group_key, COUNT(*) AS cnt FROM members GROUP BY ${groupColumn}
+  </select>
+
+  <!-- Map の中の List を foreach。インターフェースにメソッドは無い。
+       呼び出し元: MemberDao.changeStatus（文の id を定数 UPDATE_STATUS で渡す）、
+       MemberDao.suspend（文の id をローカル変数に入れてから渡す） -->
+  <update id="updateStatus" parameterType="map">
+    UPDATE members SET status = #{status} WHERE id IN
+    <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+  </update>
+
+  <!-- インターフェースにメソッドは無い。呼び出し元: MemberArchiveDao.findDormant（namespace を省いた文の id で渡す） -->
+  <select id="findDormant" resultMap="memberMap">
+    SELECT id, name, email, status, city, zip FROM members WHERE status = 'DORMANT'
+  </select>
+
+  <!-- インターフェースにメソッドは無い。呼び出し元: MemberArchiveDao.purge（namespace を省いた文の id で渡す） -->
+  <delete id="purgeWithdrawn">
+    DELETE FROM members WHERE status = 'WITHDRAWN' AND updated_at &lt; #{before}
+  </delete>
+</mapper>
