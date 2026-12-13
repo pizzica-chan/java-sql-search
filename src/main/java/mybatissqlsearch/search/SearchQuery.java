@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -16,7 +15,6 @@ import mybatissqlsearch.model.SqlAnalysis;
 import mybatissqlsearch.model.SqlAnalysis.Clause;
 import mybatissqlsearch.model.SqlAnalysis.Op;
 import mybatissqlsearch.model.SqlStatement;
-import mybatissqlsearch.model.SqlVariable;
 
 /**
  * 検索の条件。
@@ -398,10 +396,8 @@ public final class SearchQuery {
                     if (op != null && !SqlAnalysis.effectiveOps(e.getValue()).contains(op)) {
                         continue;
                     }
-                    for (String name : withVariableValues(e.getKey(), s)) {
-                        if (anyNameMatches(f, normalizeName(name))) {
-                            return true;
-                        }
+                    if (anyNameMatches(f, normalizeName(e.getKey()))) {
+                        return true;
                     }
                 }
                 return false;
@@ -475,46 +471,6 @@ public final class SearchQuery {
                 return false;
             }
         }
-    }
-
-    /**
-     * テーブルの名前と、名前に残った ${...} に呼び出し元が渡す値（${...} の値をたどった結果で、値の決まるもの）を
-     * 入れた名前。FROM ${table} の ${table} に "sales" を渡す呼び出し元があれば、sales でも探せるようにする
-     */
-    public static List<String> withVariableValues(String table, SqlStatement s) {
-        List<String> names = new ArrayList<>(List.of(table));
-        if (!table.contains("${") || s.variables().isEmpty()) {
-            return names;
-        }
-        for (SqlVariable v : s.variables()) {
-            String placeholder = "${" + v.name() + "}";
-            Set<String> values = new LinkedHashSet<>();
-            for (SqlVariable.Site site : v.sites()) {
-                if (site.kind() == SqlVariable.Kind.CONSTANT) {
-                    values.addAll(site.values());
-                }
-            }
-            if (values.isEmpty()) {
-                continue;
-            }
-            List<String> next = new ArrayList<>();
-            for (String name : names) {
-                if (!name.contains(placeholder)) {
-                    next.add(name);
-                    continue;
-                }
-                for (String value : values) {
-                    if (next.size() < 200) {
-                        next.add(name.replace(placeholder, value));
-                    }
-                }
-            }
-            names = next;
-        }
-        if (!names.contains(table)) {
-            names.add(0, table);
-        }
-        return names;
     }
 
     private static boolean anyNameMatches(Filter f, String normalized) {

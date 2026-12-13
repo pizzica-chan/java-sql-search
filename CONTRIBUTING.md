@@ -20,6 +20,7 @@
 | 継承するだけで文を作るライブラリ（MyBatis-Plus など） | `javasrc.Library`。ライブラリを足すときは 1 行足す |
 | MyBatis-Plus がエンティティから作るテーブル名 | 規則は `javasrc.MybatisPlusTables`、設定ファイルの読み取りは `core.MybatisPlusConfig` |
 | ライブラリの型と、SQL の見つからない呼び出しの警告の文 | `core.LibraryReport` |
+| `${...}` に呼び出し元が渡す値を入れた SQL のテーブルと列 | `core.MapperScanner.valueSqls`。読み込みで構文解析して文の解析の結果に足すので、検索の条件、CRUD 表、列の使われ方の表、条件を組み立てる画面の候補はその結果を使う。表示や検索のときに名前の `${...}` を値に置き換えない |
 | 「テーブル.列」の名前を、テーブルと列に分ける（`${...}` の中の「.」では分けない） | `model.SqlAnalysis.columnDot`。画面は `app.js` の `columnDot` に同じ決まりを書く |
 | 画面の「ここに入っていません」の注記で数えるもの | `search.Gaps` |
 | 絞り込みの条件の名前（`table:`、`cond:` など） | `search.SearchQuery`。サーバーが画面のページに埋め込み、`app.js` は `SYNTAX` から読む。検索欄の語が条件かどうかを見分けるための名前の一覧を、`app.js` に書かない（条件ごとの表示の文言は `app.js` に書く） |

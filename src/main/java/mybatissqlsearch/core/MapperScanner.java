@@ -220,6 +220,35 @@ public final class MapperScanner {
                     + (replaced ? "、テーブルと列もその SQL から取り出しました" : "ました（その SQL からはテーブルを取り出せませんでした）")
                     + "。値の決まらない呼び出し元の SQL は含みません。");
         }
+        // FROM ${table} や ORDER BY ${orderBy} に呼び出し元が渡す値を入れた SQL も解析し、そのテーブルと列を足す。
+        // MyBatis が実行するときと同じく値を入れてから解析するので、ORDER BY c.name の別名 c もテーブルに決まる。
+        // ${...} のままの名前も残し、値の決まらない呼び出し元の分はその名前で探す
+        if (passed.isEmpty()) {
+            ValueSqls valueSqls = valueSqls(sql.variants(), variables);
+            if (!valueSqls.sqls().isEmpty()) {
+                // 元の SQL も構文解析できない文は、その注意がすでに出るので、値を入れた SQL の注意を重ねない
+                boolean originalParsed = analysis.parsed();
+                int failed;
+                try {
+                    SqlAnalysis withValues = SqlAnalyzer.analyze(valueSqls.sqls(), String.join("\n", valueSqls.sqls()),
+                            r.type());
+                    analysis = merge(analysis, withValues);
+                    failed = withValues.failed();
+                } catch (RuntimeException | StackOverflowError e) {
+                    failed = valueSqls.sqls().size();
+                }
+                if (failed > 0 && originalParsed) {
+                    notes.add("${...} に呼び出し元が渡す値を入れた SQL（" + valueSqls.sqls().size() + " 通り）のうち " + failed
+                            + " 通りは構文解析できませんでした。その値のテーブルと列は、テーブルと列の条件の検索、CRUD 表、"
+                            + "列の使われ方の表に入っていないことがあります。");
+                }
+            }
+            if (valueSqls.truncated()) {
+                notes.add("${...} に呼び出し元が渡す値の組み合わせが多いので、値を入れた SQL は " + MAX_VALUE_SQLS
+                        + " 通りだけを解析しました。残りの組み合わせのテーブルと列は、テーブルと列の条件の検索、CRUD 表、"
+                        + "列の使われ方の表に入っていないことがあります。");
+            }
+        }
         for (String key : selectKeys(sql.annotated())) {
             searchText += "\n" + key;
             analysis = withSelectKey(analysis, key);
@@ -232,6 +261,72 @@ public final class MapperScanner {
                 r.source(), r.startLine(), r.endLine(), sql.annotated(), sql.plain(),
                 searchText, r.raw(), List.copyOf(notes), analysis, List.copyOf(callers),
                 List.copyOf(runBy), List.copyOf(variables));
+    }
+
+    /** 1 つの文で ${...} に呼び出し元が渡す値を入れて構文解析する SQL の数の上限 */
+    static final int MAX_VALUE_SQLS = 64;
+
+    /** ${...} に値を入れた SQL と、上限で打ち切ったか */
+    record ValueSqls(List<String> sqls, boolean truncated) {
+    }
+
+    /**
+     * 文の SQL（choose の分岐ごと）の ${...} に、呼び出し元が渡す値（ソースから値が決まるもの）を入れた SQL。
+     * 値が 2 つ以上ある ${...} が並ぶときは、値のすべての組み合わせを作る。値の決まらない ${...} はそのまま残す。
+     * どの ${...} にも値を入れられなかった SQL は含めない
+     */
+    static ValueSqls valueSqls(List<String> variants, List<SqlVariable> variables) {
+        Map<Pattern, List<String>> values = new LinkedHashMap<>();
+        for (SqlVariable v : variables) {
+            Set<String> set = new LinkedHashSet<>();
+            for (SqlVariable.Site site : v.sites()) {
+                if (site.kind() == SqlVariable.Kind.CONSTANT) {
+                    for (String value : site.values()) {
+                        if (!value.isBlank()) {
+                            set.add(value);
+                        }
+                    }
+                }
+            }
+            if (!set.isEmpty()) {
+                values.put(Pattern.compile("\\$\\{\\s*" + Pattern.quote(v.name()) + "\\s*}"), List.copyOf(set));
+            }
+        }
+        Set<String> out = new LinkedHashSet<>();
+        boolean truncated = false;
+        if (values.isEmpty()) {
+            return new ValueSqls(List.of(), false);
+        }
+        for (String variant : variants) {
+            List<String> list = List.of(variant);
+            for (Map.Entry<Pattern, List<String>> e : values.entrySet()) {
+                if (!e.getKey().matcher(variant).find()) {
+                    continue;
+                }
+                List<String> next = new ArrayList<>();
+                for (String sql : list) {
+                    for (String value : e.getValue()) {
+                        if (next.size() >= MAX_VALUE_SQLS) {
+                            truncated = true;
+                            break;
+                        }
+                        next.add(e.getKey().matcher(sql).replaceAll(Matcher.quoteReplacement(value)));
+                    }
+                }
+                list = next;
+            }
+            for (String sql : list) {
+                if (sql.equals(variant)) {
+                    continue;
+                }
+                if (out.size() >= MAX_VALUE_SQLS) {
+                    truncated = true;
+                    break;
+                }
+                out.add(sql);
+            }
+        }
+        return new ValueSqls(List.copyOf(out), truncated);
     }
 
     /** SQL の全体が 1 つの ${...} のとき、呼び出し元がそこに渡す SQL（ソースから値が決まるものだけ。最大 50 通り） */
@@ -283,7 +378,12 @@ public final class MapperScanner {
         } catch (RuntimeException | StackOverflowError e) {
             return analysis;
         }
-        if (k.tables().isEmpty() && k.columns().isEmpty()) {
+        return merge(analysis, k);
+    }
+
+    /** 文の解析の結果に、ほかの SQL（selectKey、${...} に値を入れた SQL）を解析したテーブルと列を足す */
+    private static SqlAnalysis merge(SqlAnalysis analysis, SqlAnalysis k) {
+        if (k.tables().isEmpty() && k.columns().isEmpty() && k.routines().isEmpty()) {
             return analysis;
         }
         Map<String, Set<SqlAnalysis.Op>> tables = new LinkedHashMap<>();
@@ -296,8 +396,10 @@ public final class MapperScanner {
                 .addAll(cl));
         k.columns().forEach((c, cl) -> columns.computeIfAbsent(c, x -> java.util.EnumSet.noneOf(SqlAnalysis.Clause.class))
                 .addAll(cl));
+        Set<String> routines = new LinkedHashSet<>(analysis.routines());
+        routines.addAll(k.routines());
         return new SqlAnalysis(analysis.parsed(), analysis.heuristic(), analysis.error(), analysis.variants(),
-                analysis.failed(), tables, columns, analysis.routines());
+                analysis.failed(), tables, columns, List.copyOf(routines));
     }
 
     /** mapper XML なら読み込んで返す。mybatis-config.xml なら properties を読んで null を返す。 */

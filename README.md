@@ -153,7 +153,7 @@ SQL の中の改行や連続する空白は 1 つの空白として扱うので�
 |---|---|
 | `table:users` | テーブル `users` を使う文。`sales.users` のようにスキーマを付けた名前も含む。`FROM ${table}` のようにテーブル名を `${...}` で受け取る文は、呼び出し元が `${...}` に渡す値（[`${...}` に入る値](#-に入る値)）のテーブルを使う文としても探す。`select:` などの操作を付けた条件と CRUD 表も同じ |
 | `select:users`、`insert:users`、`update:users`、`delete:users` | `users` を読む・行を作る・更新する・削除する文。副問い合わせで読む文も `select:` に含む。`ON DUPLICATE KEY UPDATE` や `ON CONFLICT ... DO UPDATE` を書いた INSERT は `update:` にも含む。MERGE は WHEN に書いた操作（UPDATE、INSERT、DELETE）で数える。`SELECT ... INTO new_t` と `CREATE TABLE ... AS SELECT` で作るテーブルは `insert:`、`TRUNCATE`、`DROP TABLE`、`DROP VIEW` のテーブルは `delete:` に含む。`DROP INDEX` の索引の名前はテーブルにしない |
-| `col:email`、`col:users.email` | 列 `email` を参照する文。`col:users.*` は `users` のどれかの列を参照する文。`users.email` のようにテーブルを書くと、`SELECT *` や列を書かない `INSERT` で `users` のすべての列を読み書きする文も含む |
+| `col:email`、`col:users.email` | 列 `email` を参照する文。`col:users.*` は `users` のどれかの列を参照する文。`users.email` のようにテーブルを書くと、`SELECT *` や列を書かない `INSERT` で `users` のすべての列を読み書きする文も含む。テーブル名や列を `${...}` で受け取る文（`FROM ${table}`、`ORDER BY ${orderBy}`）は、呼び出し元が渡す値の列を使う文としても探す（`col:sales.amount`、`order:customers.name`。[`${...}` に入る値](#-に入る値)）。`where:` などの句を付けた列の条件、列の使われ方の表、「条件を組み立てる」の列の候補も同じ |
 | `where:users.email`、`join:orders.user_id` | WHERE に `users.email` を書いた文、JOIN の ON か USING に `orders.user_id` を書いた文 |
 | `cond:users.email` | WHERE・JOIN・HAVING のどれかに `users.email` を書いた文 |
 | `selcol:`、`group:`、`having:`、`order:`、`set:`、`value:` | SELECT の列の並び、GROUP BY、HAVING、ORDER BY、値を書き込む列（UPDATE の SET の左辺と INSERT の列の並び）、書き込む値の式（SET の右辺と VALUES）に列を書いた文 |
@@ -253,6 +253,7 @@ SQL に `${...}` が残った文では、mapper のメソッドの呼び出し�
 - 呼び出し元をさかのぼる: 呼び出し元のメソッドが自分の引数をそのまま渡しているときは、「呼び出し元をさかのぼる」を押すと、そのメソッドの呼び出し元が渡す値を表示する。押すたびに 1 段ずつさかのぼる。呼び出し元の無いメソッドが API などの入口なら、そのことを表示する
 - 文の一覧の札には 6 段までさかのぼって見つけた値も含める。さかのぼるときは影響範囲と同じ呼び出しの木を使う。木を作り終えるまでは札の横に「さかのぼり中…」と出す
 - `<select>${sql}</select>` のように SQL の全体を `${...}` で受け取る文は、呼び出し元が渡す SQL（文字列や定数で値が決まるもの）から、文のテーブルと列を取り出す。検索とテーブルの絞り込みもその SQL で行い、そのことを詳細の「注意」に書く。値の決まらない呼び出し元が渡す SQL は含まない
+- テーブル名や列を `${...}` で受け取る文は、呼び出し元が渡す値（文字列や定数で値が決まるもの）を `${...}` に入れた SQL も構文解析し、そのテーブルと列を文のテーブルと列に足す。MyBatis が実行する SQL と同じように解析するので、`ORDER BY ${orderBy}` に `c.name` を渡すと、別名 `c` のテーブル `customers` の列になる。`${table}` のような元の名前も残すので、値の決まらない呼び出し元の分は元の名前で探せる。値の組み合わせは 1 つの文につき 64 通りまで解析し、打ち切ったときと構文解析できなかったときは、そのことを詳細の「注意」に書く
 
 `${名前}` と mapper のメソッドの引数は MyBatis と同じ規則で結び付けます。
 

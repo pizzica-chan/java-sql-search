@@ -586,11 +586,9 @@ final class WebServer {
         Map<String, String> display = new java.util.TreeMap<>();
         Map<String, Set<String>> columns = new LinkedHashMap<>();
         for (SqlStatement s : statements) {
+            // FROM ${table} の ${table} に呼び出し元が渡す値（sales など）のテーブルも、読み込みで解析の結果に入れてある
             for (String table : s.analysis().tables().keySet()) {
-                // FROM ${table} の ${table} に呼び出し元が渡す値も、テーブルの候補にする
-                for (String t : SearchQuery.withVariableValues(table, s)) {
-                    display.putIfAbsent(SearchQuery.normalizeName(t), t);
-                }
+                display.putIfAbsent(SearchQuery.normalizeName(table), table);
             }
             for (String c : s.analysis().columns().keySet()) {
                 int dot = SqlAnalysis.columnDot(c);
@@ -664,17 +662,16 @@ final class WebServer {
             if (!s.analysis().parsed()) {
                 unparsed++;
             }
+            // FROM ${table} の文は、${table} の行と、呼び出し元が渡す値（sales など）の行の両方に数える。
+            // 値のテーブルは、読み込みで解析の結果に入れてある
             for (Map.Entry<String, Set<SqlAnalysis.Op>> e : s.analysis().tables().entrySet()) {
-                // FROM ${table} の文は、${table} の行と、呼び出し元が渡す値（sales など）の行の両方に数える
-                for (String name : SearchQuery.withVariableValues(e.getKey(), s)) {
-                    String key = SearchQuery.normalizeName(name);
-                    display.putIfAbsent(key, name);
-                    int[] c = counts.computeIfAbsent(key, k -> new int[5]);
-                    for (SqlAnalysis.Op op : SqlAnalysis.effectiveOps(e.getValue())) {
-                        c[op.ordinal()]++;
-                    }
-                    c[4]++;
+                String key = SearchQuery.normalizeName(e.getKey());
+                display.putIfAbsent(key, e.getKey());
+                int[] c = counts.computeIfAbsent(key, k -> new int[5]);
+                for (SqlAnalysis.Op op : SqlAnalysis.effectiveOps(e.getValue())) {
+                    c[op.ordinal()]++;
                 }
+                c[4]++;
             }
         }
         List<Map<String, Object>> rows = new ArrayList<>();
