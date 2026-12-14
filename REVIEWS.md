@@ -521,3 +521,11 @@
 - モデル: 記録していない
 - 結果: 指摘 1 件。直した（この記録と同じコミット）
   - `${_parameter.table}` や `${_parameter.t}` のように、MyBatis が入れる `_parameter` を通して引数の値を書くと、値をたどらず、引数の名前と取り違えた注記を出していた。`${_databaseId}` にも「引数が無いので、実行するとエラーになる名前です」と出していた。`_parameter.x` は引数の `x` としてたどり、`_parameter` そのものと `_databaseId` には、それが何の値かを注記に出すようにした
+
+## 2026-12-14 列の使われ方、resultMap の select、アノテーションと Provider の SQL の確認
+
+- 観点: 技術的な正しさ（調べ漏れ）
+- 範囲: `SqlAnalyzer` の列と句（JOIN、副問い合わせ、派生テーブル、UNION、複数のテーブルの DELETE、ON DUPLICATE KEY UPDATE など 15 種）、引用符と大文字小文字の違うテーブル名の検索、`NestedSelects` の resultMap の select（extends、discriminator、ほかの mapper の文）、アノテーションの SQL（定数の連結、別のクラスの定数、テキストブロック、`<script>`）、Provider の SQL（StringBuilder、`new SQL() {{ }}`）。小さな mapper と Java を置いて CLI で確かめた
+- モデル: 記録していない
+- 結果: 新しい指摘は無かった
+  - 気づいたが直していない: 1 行に別々の mapper のメソッドの呼び出しが 2 つあり、どちらも同じ文を resultMap の select で実行するとき、その文の呼び出し元には、その行を経由する文の 1 つだけを出す（行は漏れず、実行する文の一覧には 2 つとも出る）
