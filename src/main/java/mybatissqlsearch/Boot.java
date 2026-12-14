@@ -6,7 +6,7 @@ import javax.swing.JOptionPane;
 
 /**
  * jar の起動の入口。このクラスだけ Java 8 で読める形にしてある。
- * 古い Java で起動したときに、何も表示されずに終わるのを防ぎ、必要な版を案内する。
+ * 古い Java で起動したときに、何も表示されずに終わるのを防ぎ、必要なバージョンを案内する。
  */
 public final class Boot {
 

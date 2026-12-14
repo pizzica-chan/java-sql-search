@@ -40,6 +40,14 @@ import mybatissqlsearch.xml.XmlLoader;
  */
 public final class JavaMapperReader {
 
+    /** メソッドの本体に、for・while・do のループがあるか */
+    private static boolean hasLoop(MethodDeclaration body) {
+        return !body.findAll(com.github.javaparser.ast.stmt.ForStmt.class).isEmpty()
+                || !body.findAll(com.github.javaparser.ast.stmt.ForEachStmt.class).isEmpty()
+                || !body.findAll(com.github.javaparser.ast.stmt.WhileStmt.class).isEmpty()
+                || !body.findAll(com.github.javaparser.ast.stmt.DoStmt.class).isEmpty();
+    }
+
     private static final Map<String, String> STATEMENT_ANNOTATIONS = Map.of(
             "Select", "SELECT", "Insert", "INSERT", "Update", "UPDATE", "Delete", "DELETE");
     private static final Map<String, String> PROVIDER_ANNOTATIONS = Map.of(
@@ -271,6 +279,7 @@ public final class JavaMapperReader {
                     boolean branched = evaluator.takeBranched();
                     notes.add("Provider のメソッド " + p.type().getNameAsString() + "#" + body.getNameAsString()
                             + " のソースから推定した SQL です。if の中で足す句も、すべて含めています。"
+                            + (hasLoop(body) ? "ループの中で足す句は、繰り返しの回数が決まらないので 1 回分だけ含めています。" : "")
                             + (guessed ? "ソースから値が決まらない部分は ${式} の形で残しました。" : "")
                             + (branched ? BRANCHED_NOTE : ""));
                     String[] providerLines = sources.text(p.file()).split("\\r\\n|\\n|\\r", -1);
