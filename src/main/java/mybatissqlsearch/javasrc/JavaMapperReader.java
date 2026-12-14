@@ -216,7 +216,24 @@ public final class JavaMapperReader {
             }
         }
         String sql = SqlText.format(resolver.substituteConfig(script));
-        return new SqlResolver.Resolved(sql, sql, List.of(sql));
+        return new SqlResolver.Resolved(sql, sql, withAlternatives(sql, script));
+    }
+
+    /**
+     * 構文解析に使う SQL。設定ファイルやプロファイルによって値が違う ${...} は、ほかの値を入れた SQL も含める
+     *
+     * @param sql  ${...} を置き換えて整えた SQL
+     * @param text ${...} を置き換える前の SQL
+     */
+    private List<String> withAlternatives(String sql, String text) {
+        List<String> variants = new ArrayList<>(List.of(sql));
+        for (String other : resolver.substituteAlternatives(text)) {
+            String formatted = SqlText.format(other);
+            if (!variants.contains(formatted)) {
+                variants.add(formatted);
+            }
+        }
+        return variants;
     }
 
     private static boolean containsElement(XNode node, String name) {
@@ -295,7 +312,7 @@ public final class JavaMapperReader {
         if (formatted.startsWith("<script>")) {
             resolved = resolveScript(namespace, formatted, location, databaseId, notes);
         } else {
-            resolved = new SqlResolver.Resolved(formatted, formatted, List.of(formatted));
+            resolved = new SqlResolver.Resolved(formatted, formatted, withAlternatives(formatted, sql));
         }
         resolved = withSelectKey(method, ctx, resolved);
         addMethodNotes(method, notes);

@@ -125,7 +125,7 @@ public final class MapperScanner {
         config.readSpringBoot();
 
         Map<String, List<SqlResolver.Fragment>> fragments = collectFragments(mappers, warnings);
-        SqlResolver resolver = new SqlResolver(fragments, config.values(), warnings::add);
+        SqlResolver resolver = new SqlResolver(fragments, config.values(), config.alternatives(), warnings::add);
 
         List<ResolvedStatement> resolved = new ArrayList<>();
         for (Mapper mapper : mappers) {
@@ -168,7 +168,7 @@ public final class MapperScanner {
             if (traceVariables && r.resolved().annotated().contains("${")) {
                 variables.put(r, tracer.trace(r.namespace(), r.id(), r.resolved().annotated(),
                         nested.callers().getOrDefault(qualify(r.namespace(), r.id()), List.of()),
-                        javaReader.providerMethod(r)));
+                        javaReader.providerMethod(r), r.relativePath(), r.startLine()));
             }
         }
 

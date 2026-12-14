@@ -44,6 +44,13 @@ final class ConfigProperties {
     private final MybatisPlusConfig mybatisPlus = new MybatisPlusConfig();
     /** YAML の、1 つのファイルの中で値が違うキーと、読まない書き方（{ }、| など）で書いたキー（loadYaml で集める） */
     private final java.util.Set<String> yamlUnread = new java.util.LinkedHashSet<>();
+    /** YAML の 1 つのファイルの中で、--- で区切ったプロファイルごとに値が違うキーの、すべての値（loadYaml で集める） */
+    private final Map<String, java.util.Set<String>> yamlValues = new LinkedHashMap<>();
+    /**
+     * Spring で渡した値のうち、設定ファイルやプロファイルによって値が違うものの、ほかの値。
+     * どれを使うかは起動のしかた（有効にするプロファイル）で決まるので、{@link #values()} の値とは別に持つ
+     */
+    private final Map<String, List<String>> alternatives = new LinkedHashMap<>();
     private final List<Path> propertyFiles;
     private final Path root;
     private final Consumer<String> warn;
@@ -56,6 +63,14 @@ final class ConfigProperties {
 
     Map<String, String> values() {
         return values;
+    }
+
+    /**
+     * 設定ファイルやプロファイルによって値が違う ${...} の、{@link #values()} に入れたもののほかの値。
+     * ${...} にこれらの値を入れた SQL も構文解析して、そのテーブルと列を文に含める
+     */
+    Map<String, List<String>> alternatives() {
+        return alternatives;
     }
 
     /** application.yml などと Spring の XML から読んだ、MyBatis-Plus がエンティティからテーブル名を作る設定 */
@@ -104,19 +119,32 @@ final class ConfigProperties {
      * 設定サーバーを使うかだけを見る。最後に 1 回だけ呼ぶ
      */
     void readSpringBoot() {
-        for (Path file : propertyFiles) {
+        // Spring と同じく、プロファイルの付かないファイル（application.yml）の値を先に読み、
+        // プロファイルのファイル（application-prod.yml）の値はほかの値として扱う
+        List<Path> ordered = new java.util.ArrayList<>(propertyFiles);
+        ordered.sort(java.util.Comparator.comparing(f -> f.getFileName().toString().contains("-")));
+        Map<String, java.util.Set<String>> springValues = new LinkedHashMap<>();
+        Map<String, java.util.Set<String>> springFiles = new LinkedHashMap<>();
+        for (Path file : ordered) {
             String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
             boolean bootstrap = name.startsWith("bootstrap");
             if (!name.startsWith("application") && !bootstrap) {
                 continue;
             }
             Map<String, String> loaded;
+            Map<String, java.util.Set<String>> all = Map.of();
             if (name.endsWith(".yml") || name.endsWith(".yaml")) {
                 yamlUnread.clear();
+                yamlValues.clear();
                 loaded = loadYaml(file);
+                all = new LinkedHashMap<>(yamlValues);
                 // 1 つのファイルの中で値が違う（--- で区切ったプロファイルごとの値）か、読まない書き方（{ } など）で書いた
                 for (String key : yamlUnread) {
                     mybatisPlus.unreadYamlKey(key, root.relativize(file).toString());
+                    if (!bootstrap && !yamlValues.containsKey(key) && isSpringKey(key)) {
+                        warn.accept(root.relativize(file) + ": " + key + " を読まない書き方（{ }、[ ]、|、アンカーなど）で"
+                                + "書いています。その値を ${...} に入れていないので、値のテーブルと列は検索と表に入りません");
+                    }
                 }
             } else {
                 Properties p = load(file);
@@ -131,16 +159,40 @@ final class ConfigProperties {
                 // bootstrap.yml は設定サーバーを使うかを見るだけにする
                 continue;
             }
+            Map<String, java.util.Set<String>> fileValues = all;
             loaded.forEach((key, value) -> {
                 mybatisPlus.put(key, value, relative);
                 Matcher m = SPRING_KEY.matcher(key);
                 if (m.matches()) {
                     String name2 = m.group(1) != null ? m.group(1) : m.group(2) != null ? m.group(2) : m.group(3);
                     spring.putIfAbsent(name2, value);
+                    springValues.computeIfAbsent(name2, k -> new java.util.LinkedHashSet<>())
+                            .addAll(fileValues.getOrDefault(key, java.util.Set.of(value)));
+                    springFiles.computeIfAbsent(name2, k -> new java.util.LinkedHashSet<>()).add(relative);
                 }
             });
         }
         values.putAll(spring);
+        // 設定ファイルやプロファイルによって値が違うときは、どの値を使うかが起動のしかたで決まる。
+        // 最初の値を ${...} に入れ、ほかの値を入れた SQL も構文解析するので、そのことを警告に出す
+        springValues.forEach((key, set) -> {
+            if (set.size() < 2) {
+                return;
+            }
+            List<String> others = set.stream().filter(v -> !v.equals(spring.get(key))).toList();
+            alternatives.put(key, others);
+            warn.accept(String.join("、", springFiles.get(key)) + ": mybatis.configuration-properties." + key
+                    + " の値が設定ファイルかプロファイルによって違います（" + String.join("、", set)
+                    + "）。どの値を使うかは起動のしかたで決まるので、${" + key + "} には " + spring.get(key)
+                    + " を入れて表示し、ほかの値を入れた SQL のテーブルと列も、検索と表に含めます。"
+                    + "SQL の文字の検索ではほかの値は探しません");
+        });
+    }
+
+    private static boolean isSpringKey(String key) {
+        return SPRING_KEY.matcher(key).matches()
+                || key.toLowerCase(Locale.ROOT).replace("_", "-").replace("configurationproperties",
+                        "configuration-properties").equals("mybatis.configuration-properties");
     }
 
     /**
@@ -204,6 +256,8 @@ final class ConfigProperties {
                 String old = out.putIfAbsent(full, unquote(value));
                 if (old != null && !old.equals(unquote(value))) {
                     yamlUnread.add(full);
+                    yamlValues.computeIfAbsent(full, k -> new java.util.LinkedHashSet<>(List.of(old)))
+                            .add(unquote(value));
                 }
             } else {
                 yamlUnread.add(full);

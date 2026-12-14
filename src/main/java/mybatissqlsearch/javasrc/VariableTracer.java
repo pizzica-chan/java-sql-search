@@ -99,6 +99,88 @@ public final class VariableTracer {
         this.types = new ExprEvaluator(sources);
     }
 
+    /** 条件付きの SQL に残した bind のコメント（BIND 名前 = 式） */
+    private static final Pattern BIND = Pattern.compile("/\\*BIND (\\S+) = (.*?)\\*/");
+    /** 条件付きの SQL に残した foreach のコメントと、その終わり */
+    private static final Pattern FOREACH = Pattern.compile("/\\*FOREACH([^*]*)\\*/|/\\*END FOREACH\\*/");
+    private static final Pattern FOREACH_ATTR = Pattern.compile("(collection|item|index)=\"([^\"]*)\"");
+    /** bind の value に書いた、文字列だけの式（'users' や "users"） */
+    private static final Pattern STRING_LITERAL = Pattern.compile("'([^'\\\\]*)'|\"([^\"\\\\]*)\"");
+    /** bind の value に書いた、引数の名前かそのプロパティだけの式（table や cond.table） */
+    private static final Pattern NAME_PATH = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*(\\s*\\.\\s*[A-Za-z_$][A-Za-z0-9_$]*)*");
+
+    /**
+     * 文の中の bind と foreach で作る名前。MyBatis は ${...} の名前を、mapper の引数より先にこれらの名前で探す。
+     *
+     * @param binds   bind の名前と value の式
+     * @param loops   foreach の item と index の名前と、foreach の collection（item か index か）
+     */
+    private record LocalNames(Map<String, String> binds, Map<String, String> loops) {
+    }
+
+    /**
+     * 条件付きの SQL から、bind の名前と、foreach の item と index の名前を集める。
+     * foreach の名前は、その名前のすべての ${...} がその名前を item か index にした foreach の中にあるときだけ集める
+     * （foreach の外の ${...} は、同じ名前の引数の値になる）
+     */
+    private static LocalNames localNames(String sql) {
+        Map<String, String> binds = new HashMap<>();
+        Matcher b = BIND.matcher(sql);
+        while (b.find()) {
+            binds.putIfAbsent(b.group(1), b.group(2).strip());
+        }
+        Map<String, String> loops = new HashMap<>();
+        Map<String, Boolean> outside = new HashMap<>();
+        Matcher f = FOREACH.matcher(sql);
+        java.util.Deque<Map<String, String>> open = new java.util.ArrayDeque<>();
+        int from = 0;
+        while (true) {
+            boolean found = f.find();
+            int to = found ? f.start() : sql.length();
+            Matcher v = VARIABLE.matcher(sql).region(from, to);
+            while (v.find()) {
+                Matcher rm = ROOT.matcher(v.group(1));
+                if (!rm.matches()) {
+                    continue;
+                }
+                String root = rm.group(1);
+                String loop = open.stream().map(m -> m.get(root)).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+                if (loop == null) {
+                    outside.put(root, true);
+                } else {
+                    loops.putIfAbsent(root, loop);
+                }
+            }
+            if (!found) {
+                break;
+            }
+            if (f.group(1) == null) {
+                if (!open.isEmpty()) {
+                    open.pop();
+                }
+            } else {
+                Map<String, String> attrs = new HashMap<>();
+                Matcher a = FOREACH_ATTR.matcher(f.group(1));
+                while (a.find()) {
+                    attrs.put(a.group(1), a.group(2));
+                }
+                String collection = attrs.getOrDefault("collection", "");
+                Map<String, String> names = new HashMap<>();
+                if (attrs.containsKey("item")) {
+                    names.put(attrs.get("item"), "<foreach> の item で、collection（" + collection + "）の要素です。");
+                }
+                if (attrs.containsKey("index")) {
+                    names.put(attrs.get("index"), "<foreach> の index で、collection（" + collection
+                            + "）の何番目の要素か（Map なら要素のキー）です。");
+                }
+                open.push(names);
+            }
+            from = f.end();
+        }
+        outside.keySet().forEach(loops::remove);
+        return new LocalNames(binds, loops);
+    }
+
     /** 値を読んだ式。kind が CONSTANT のときは values に値の候補、text は文字列として + でつなぐ値か */
     private record Val(Kind kind, List<String> values, String detail, boolean text, String originPath,
                        int originLine) {
@@ -141,9 +223,11 @@ public final class VariableTracer {
      * @param sql            展開した SQL
      * @param callers        文の呼び出し元
      * @param providerMethod Provider の文なら、SQL を作る Provider のメソッド（それ以外は null）
+     * @param relativePath   文を書いたファイル（bind の value に書いた値の場所に使う）
+     * @param line           文を書いた行
      */
     public List<SqlVariable> trace(String namespace, String id, String sql, List<Caller> callers,
-                                   MethodDeclaration providerMethod) {
+                                   MethodDeclaration providerMethod, String relativePath, int line) {
         Set<String> names = new LinkedHashSet<>();
         Matcher m = VARIABLE.matcher(sql);
         while (m.find()) {
@@ -156,15 +240,57 @@ public final class VariableTracer {
             return List.of();
         }
         List<MethodDeclaration> methods = mapperMethods(namespace, id);
+        LocalNames locals = localNames(sql);
         List<SqlVariable> out = new ArrayList<>();
         for (String name : names) {
             try {
-                out.add(traceOne(namespace, id, name, methods, callers, providerMethod));
+                SqlVariable local = local(name, locals, namespace, id, methods, callers, providerMethod,
+                        relativePath, line);
+                out.add(local != null ? local : traceOne(namespace, id, name, methods, callers, providerMethod));
             } catch (RuntimeException | StackOverflowError e) {
                 out.add(new SqlVariable(name, "", "値をたどる途中でエラーが起きました: " + e, List.of()));
             }
         }
         return out;
+    }
+
+    /**
+     * bind か foreach で作る名前の ${...}。そうでなければ null。
+     * bind の value が文字列だけならその値に、引数の名前かそのプロパティだけなら、その名前の値を呼び出し元からたどる
+     */
+    private SqlVariable local(String name, LocalNames locals, String namespace, String id,
+                              List<MethodDeclaration> methods, List<Caller> callers, MethodDeclaration providerMethod,
+                              String relativePath, int line) {
+        Matcher rm = ROOT.matcher(name);
+        if (!rm.matches()) {
+            return null;
+        }
+        String root = rm.group(1);
+        String path = rm.group(2).strip();
+        String value = locals.binds().get(root);
+        if (value != null) {
+            String about = "<bind name=\"" + root + "\"> の value（" + value + "）で作る値です。";
+            if (!path.isEmpty()) {
+                return new SqlVariable(name, "", about + "その中の値はたどっていません。", List.of());
+            }
+            Matcher lit = STRING_LITERAL.matcher(value);
+            if (lit.matches()) {
+                String v = lit.group(1) != null ? lit.group(1) : lit.group(2);
+                return new SqlVariable(name, "", about, List.of(new SqlVariable.Site(relativePath, line,
+                        "<bind name=\"" + root + "\">", value, Kind.CONSTANT, List.of(v), "", "", 0)));
+            }
+            if (NAME_PATH.matcher(value).matches() && !locals.binds().containsKey(value.split("\\.")[0].strip())) {
+                SqlVariable inner = traceOne(namespace, id, value.replaceAll("\\s+", ""), methods, callers,
+                        providerMethod);
+                return new SqlVariable(name, inner.param(), (about + inner.note()).strip(), inner.sites());
+            }
+            return new SqlVariable(name, "", about + "式の値はたどっていません。", List.of());
+        }
+        String loop = locals.loops().get(root);
+        if (loop != null) {
+            return new SqlVariable(name, "", loop + "値はたどっていません。", List.of());
+        }
+        return null;
     }
 
     private SqlVariable traceOne(String namespace, String id, String name, List<MethodDeclaration> methods,

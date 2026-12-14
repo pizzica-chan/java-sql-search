@@ -37,6 +37,8 @@ public final class SqlResolver {
 
     private final Map<String, List<Fragment>> fragments;
     private final Map<String, String> configVariables;
+    /** 設定ファイルやプロファイルによって値が違う ${...} の、configVariables に入れたもののほかの値 */
+    private final Map<String, List<String>> alternatives;
     private final boolean defaultValueEnabled;
     private final Consumer<String> warn;
 
@@ -47,8 +49,18 @@ public final class SqlResolver {
      */
     public SqlResolver(Map<String, List<Fragment>> fragments, Map<String, String> configVariables,
                        Consumer<String> warn) {
+        this(fragments, configVariables, Map.of(), warn);
+    }
+
+    /**
+     * @param alternatives 設定ファイルやプロファイルによって値が違う ${...} の、configVariables に入れたもののほかの値。
+     *                     ほかの値を入れた SQL も構文解析に使う SQL に含める
+     */
+    public SqlResolver(Map<String, List<Fragment>> fragments, Map<String, String> configVariables,
+                       Map<String, List<String>> alternatives, Consumer<String> warn) {
         this.fragments = fragments;
         this.configVariables = configVariables;
+        this.alternatives = alternatives;
         this.defaultValueEnabled = "true".equalsIgnoreCase(
                 configVariables.get("org.apache.ibatis.parsing.PropertyParser.enable-default-value"));
         this.warn = warn;
@@ -91,17 +103,23 @@ public final class SqlResolver {
         if (exclusive.isEmpty()) {
             variants.add(firstSql);
         }
-        for (int b = exclusive.isEmpty() ? 1 : 0; b < count; b++) {
-            Map<String, IfConditions.Value> assignment = new HashMap<>();
-            for (Map.Entry<String, List<IfConditions.Value>> e : exclusive.entrySet()) {
-                assignment.put(e.getKey(), e.getValue().get(Math.min(b, e.getValue().size() - 1)));
+        // 設定ファイルやプロファイルによって値が違う ${...} は、ほかの値を入れた SQL も、分岐ごとに作る
+        List<Map<String, String>> varsList = new ArrayList<>();
+        varsList.add(configVariables);
+        varsList.addAll(alternativeVariables());
+        for (Map<String, String> vars : varsList) {
+            for (int b = exclusive.isEmpty() && vars == configVariables ? 1 : 0; b < count; b++) {
+                Map<String, IfConditions.Value> assignment = new HashMap<>();
+                for (Map.Entry<String, List<IfConditions.Value>> e : exclusive.entrySet()) {
+                    assignment.put(e.getKey(), e.getValue().get(Math.min(b, e.getValue().size() - 1)));
+                }
+                Renderer r = new Renderer(namespace, location, databaseId, false, b, false, script, assignment);
+                String sql = SqlText.format(r.renderChildren(statement, vars));
+                if (!variants.contains(sql)) {
+                    variants.add(sql);
+                }
+                merged.addAll(r.merged);
             }
-            Renderer r = new Renderer(namespace, location, databaseId, false, b, false, script, assignment);
-            String sql = SqlText.format(r.renderChildren(statement, configVariables));
-            if (!variants.contains(sql)) {
-                variants.add(sql);
-            }
-            merged.addAll(r.merged);
         }
         if (!merged.isEmpty()) {
             warn.accept(location + ": <where>、<set>、<trim> の中に、前後に空白の無い要素があります。MyBatis はこの中の部品の間に"
@@ -114,6 +132,38 @@ public final class SqlResolver {
     /** アノテーションに書いた、&lt;script&gt; でない SQL の ${...} を置き換える。 */
     public String substituteConfig(String text) {
         return substitute(text, configVariables);
+    }
+
+    /**
+     * 設定ファイルやプロファイルによって値が違う ${...} に、ほかの値を入れた SQL。{@link #substituteConfig} と同じ SQL になるものは含めない
+     */
+    public List<String> substituteAlternatives(String text) {
+        String base = substitute(text, configVariables);
+        List<String> out = new ArrayList<>();
+        for (Map<String, String> vars : alternativeVariables()) {
+            String sql = substitute(text, vars);
+            if (!sql.equals(base) && !out.contains(sql)) {
+                out.add(sql);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * ほかの値を入れた ${...} の値の一覧。値の数がいちばん多い ${...} の数だけ作り、どの値もどれかに入るように、
+     * ${...} ごとに値を 1 つずつ順に進める
+     */
+    private List<Map<String, String>> alternativeVariables() {
+        int count = alternatives.values().stream().mapToInt(List::size).max().orElse(0);
+        List<Map<String, String>> out = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            Map<String, String> vars = new HashMap<>(configVariables);
+            for (Map.Entry<String, List<String>> e : alternatives.entrySet()) {
+                vars.put(e.getKey(), e.getValue().get(Math.min(i, e.getValue().size() - 1)));
+            }
+            out.add(vars);
+        }
+        return out;
     }
 
     private final class Renderer {

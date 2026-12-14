@@ -37,9 +37,10 @@
 MyBatis と同じく、次の値で `${...}` を置き換えます。値の分からない `${...}` はそのまま残します。
 
 - mybatis-config.xml の `<properties>`。子の `<property>` を読んだあと、`resource` か `url` で指定したファイルを読む。実行時のクラスパスは分からないので、ファイルは読み込むフォルダの中から、パスの末尾が一致するものを探す
-- Spring Boot の application.properties と application.yml（application-dev.yml なども含む）の `mybatis.configuration-properties.*`。`configurationProperties` のような書き方の違いもSpring と同じく同じ名前として読む。YAML は入れ子のマップと 1 行に書いた値だけを読み、リストの中や、`|` で複数行に書いた値は読まない
+- Spring Boot の application.properties と application.yml（application-dev.yml なども含む）の `mybatis.configuration-properties.*`。`configurationProperties` のような書き方の違いも Spring と同じく同じ名前として読む。YAML は入れ子のマップと 1 行に書いた値だけを読み、リストの中や、`|` で複数行に書いた値、`{ }` で 1 行に書いたマップは読まない（`mybatis.configuration-properties` をこれらの書き方で書いたときは警告に出す）
 - Spring の XML の設定ファイルで、`SqlSessionFactoryBean` の `configurationProperties` に `<props>`、`<map>`、`<value>` で書いた値
 - Spring で渡した値（上の 2 つ）と mybatis-config.xml の値で同じ名前があるときは、MyBatis と同じく Spring で渡した値を使う
+- application.yml と application-prod.yml のように、設定ファイルや `---` で区切ったプロファイルによって値が違うときは、どの値を使うかは起動のしかたで決まる。`${...}` にはプロファイルの付かないファイルの値を入れて表示し、ほかの値を入れた SQL のテーブルと列も、テーブルと列の条件の検索、CRUD 表、列の使われ方の表に含める。値が違うことは警告に出す。SQL の文字の検索では表示した値だけを探す
 - include の `<property>`
 - `org.apache.ibatis.parsing.PropertyParser.enable-default-value` が `true` のときは、`${名前:既定値}` の既定値
 
@@ -260,6 +261,7 @@ SQL に `${...}` が残った文では、mapper のメソッドの呼び出し�
 - `@Param` を付けた引数は `@Param` の名前で、付けない引数は引数名（`-parameters` を付けてコンパイルしたときの名前）で結び付ける。`param1`、`param2` … の名前でも結び付ける
 - `@Param` を付けない引数が 1 つだけで、その型が `String` や数のような値の型なら、`${...}` の名前に関係なくその引数の値を使う。SqlSession のメソッドに文の id と一緒に渡す値も同じ
 - Provider の文で、Provider のメソッドの引数が `${式}` として残ったものは、Provider のメソッドの引数の名前（`@Param` の名前か引数名）で、mapper のメソッドの引数に結び付ける
+- MyBatis と同じく、`<bind>` で作る名前は引数より先に探す。`value` が文字列だけ（`'users'`）ならその値に、引数の名前かそのプロパティだけ（`table`、`cond.table`）ならその引数の値にし、ほかの式は値をたどらない。`<foreach>` の中だけで使う item と index の名前は collection の要素なので、値をたどらない
 
 値として読むのは、次の式です。推測はしないので、ここに無い式は「値が決まらない」と表示します。
 
