@@ -244,8 +244,8 @@ public final class MapperScanner {
                 }
             }
             if (valueSqls.truncated()) {
-                notes.add("${...} に呼び出し元が渡す値の組み合わせが多いので、値を入れた SQL は " + MAX_VALUE_SQLS
-                        + " 通りだけを解析しました。残りの組み合わせのテーブルと列は、テーブルと列の条件の検索、CRUD 表、"
+                notes.add("${...} に呼び出し元が渡す値の組み合わせが多いので（" + MAX_VALUE_SQLS
+                        + " 通りを超えます）、どの値も 1 回ずつ入れた SQL だけを解析しました。入れなかった組み合わせのテーブルと列は、テーブルと列の条件の検索、CRUD 表、"
                         + "列の使われ方の表に入っていないことがあります。");
             }
         }
@@ -272,7 +272,7 @@ public final class MapperScanner {
 
     /**
      * 文の SQL（choose の分岐ごと）の ${...} に、呼び出し元が渡す値（ソースから値が決まるもの）を入れた SQL。
-     * 値が 2 つ以上ある ${...} が並ぶときは、値のすべての組み合わせを作る。値の決まらない ${...} はそのまま残す。
+     * 値が 2 つ以上ある ${...} が並ぶときは、値のすべての組み合わせを作る（上限を超えるときは、どの値も 1 回は入るように作る）。値の決まらない ${...} はそのまま残す。
      * どの ${...} にも値を入れられなかった SQL は含めない
      */
     static ValueSqls valueSqls(List<String> variants, List<SqlVariable> variables) {
@@ -298,25 +298,36 @@ public final class MapperScanner {
             return new ValueSqls(List.of(), false);
         }
         for (String variant : variants) {
-            List<String> list = List.of(variant);
+            List<Map.Entry<Pattern, List<String>>> used = new ArrayList<>();
+            long combinations = 1;
             for (Map.Entry<Pattern, List<String>> e : values.entrySet()) {
-                if (!e.getKey().matcher(variant).find()) {
-                    continue;
+                if (e.getKey().matcher(variant).find()) {
+                    used.add(e);
+                    combinations = Math.min(combinations * e.getValue().size(), MAX_VALUE_SQLS + 1L);
                 }
-                List<String> next = new ArrayList<>();
-                for (String sql : list) {
-                    for (String value : e.getValue()) {
-                        if (next.size() >= MAX_VALUE_SQLS) {
-                            truncated = true;
-                            break;
-                        }
-                        next.add(e.getKey().matcher(sql).replaceAll(Matcher.quoteReplacement(value)));
-                    }
-                }
-                list = next;
             }
-            for (String sql : list) {
-                if (sql.equals(variant)) {
+            if (used.isEmpty()) {
+                continue;
+            }
+            // 組み合わせが上限以内ならすべて作る。多いときは、どの値もどれかの SQL に入るように、
+            // ${...} ごとに値を 1 つずつ順に進めて作る（先頭の値の組み合わせだけで上限に達して、後ろの値が落ちないように）
+            boolean all = combinations <= MAX_VALUE_SQLS;
+            int count = all ? (int) combinations : used.stream().mapToInt(e -> e.getValue().size()).max().orElse(1);
+            for (int i = 0; i < count; i++) {
+                String sql = variant;
+                int rest = i;
+                for (Map.Entry<Pattern, List<String>> e : used) {
+                    List<String> list = e.getValue();
+                    int pick;
+                    if (all) {
+                        pick = rest % list.size();
+                        rest /= list.size();
+                    } else {
+                        pick = i % list.size();
+                    }
+                    sql = e.getKey().matcher(sql).replaceAll(Matcher.quoteReplacement(list.get(pick)));
+                }
+                if (out.contains(sql)) {
                     continue;
                 }
                 if (out.size() >= MAX_VALUE_SQLS) {
@@ -324,6 +335,9 @@ public final class MapperScanner {
                     break;
                 }
                 out.add(sql);
+            }
+            if (!all) {
+                truncated = true;
             }
         }
         return new ValueSqls(List.copyOf(out), truncated);

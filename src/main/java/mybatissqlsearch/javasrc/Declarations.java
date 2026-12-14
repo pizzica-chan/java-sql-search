@@ -537,6 +537,9 @@ final class Declarations {
     private static final Set<String> ELEMENT_METHODS = Set.of("forEach", "forEachOrdered", "removeIf", "filter",
             "map", "flatMap", "peek", "anyMatch", "allMatch", "noneMatch", "ifPresent", "ifPresentOrElse", "sorted",
             "max", "min", "takeWhile", "dropWhile", "mapToInt", "mapToLong", "mapToDouble");
+    /** 引数に渡した値を要素にする入れ物を作る、static のメソッドの型と名前 */
+    private static final Set<String> FACTORY_HOLDERS = Set.of("Optional", "Stream", "List", "Set", "Arrays", "Collections");
+    private static final Set<String> FACTORY_METHODS = Set.of("of", "ofNullable", "asList", "singletonList", "singleton");
     /** 要素の型を変えないメソッド */
     private static final Set<String> SAME_ELEMENT = Set.of("stream", "parallelStream", "filter", "sorted",
             "distinct", "peek", "limit", "skip", "takeWhile", "dropWhile", "unmodifiableList");
@@ -554,6 +557,11 @@ final class Declarations {
             if (name.equals("values") || name.equals("keySet")) {
                 List<Type> args = typeArguments(declaredTypeNode(m.getScope().get()));
                 return args.size() == 2 ? args.get(name.equals("keySet") ? 0 : 1) : null;
+            }
+            // Optional.of(mapper).map(m -> m.find()) や List.of(a, b).forEach(m -> ...) は、渡した変数の型が要素の型
+            if (m.getScope().get() instanceof NameExpr holder && FACTORY_HOLDERS.contains(holder.getNameAsString())
+                    && FACTORY_METHODS.contains(name) && !m.getArguments().isEmpty()) {
+                return declaredTypeNode(m.getArguments().get(0));
             }
             return null;
         }
