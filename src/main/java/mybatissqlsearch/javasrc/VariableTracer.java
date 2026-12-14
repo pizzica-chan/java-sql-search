@@ -71,6 +71,8 @@ public final class VariableTracer {
     /** ${a.b} の .b のような、1 段のプロパティ */
     private static final Pattern SIMPLE_PROPERTY = Pattern.compile("^\\.\\s*[A-Za-z_$][A-Za-z0-9_$]*\\s*$");
     private static final Pattern ROOT = Pattern.compile("^\\s*([A-Za-z_$][A-Za-z0-9_$]*)\\s*(.*)$", Pattern.DOTALL);
+    /** ${_parameter.x} の .x 以降 */
+    private static final Pattern AFTER_DOT = Pattern.compile("^\\.\\s*([A-Za-z_$][A-Za-z0-9_$]*.*)$", Pattern.DOTALL);
     private static final int MAX_VALUES = 10;
     private static final int MAX_DEPTH = 30;
     /** MyBatis が型ハンドラーを持つ、${...} の名前に関係なく値そのものを使う型 */
@@ -246,7 +248,7 @@ public final class VariableTracer {
             try {
                 SqlVariable local = local(name, locals, namespace, id, methods, callers, providerMethod,
                         relativePath, line);
-                out.add(local != null ? local : traceOne(namespace, id, name, methods, callers, providerMethod));
+                out.add(local != null ? local : builtIn(namespace, id, name, methods, callers, providerMethod));
             } catch (RuntimeException | StackOverflowError e) {
                 out.add(new SqlVariable(name, "", "値をたどる途中でエラーが起きました: " + e, List.of()));
             }
@@ -291,6 +293,49 @@ public final class VariableTracer {
             return new SqlVariable(name, "", loop + "値はたどっていません。", List.of());
         }
         return null;
+    }
+
+    /**
+     * MyBatis が文に入れる名前（_parameter と _databaseId）の ${...}。
+     * _parameter.x は引数の x と同じ値なので、x として値をたどる
+     */
+    private SqlVariable builtIn(String namespace, String id, String name, List<MethodDeclaration> methods,
+                                List<Caller> callers, MethodDeclaration providerMethod) {
+        Matcher rm = ROOT.matcher(name);
+        String root = rm.matches() ? rm.group(1) : "";
+        boolean shadowed = providerMethod != null && providerParams(providerMethod).stream()
+                .anyMatch(p -> p.getNameAsString().equals(root));
+        if (shadowed || !(root.equals("_parameter") || root.equals("_databaseId"))) {
+            return traceOne(namespace, id, name, methods, callers, providerMethod);
+        }
+        String path = rm.group(2).strip();
+        if (root.equals("_databaseId")) {
+            return new SqlVariable(name, "", "MyBatis が入れる、データベースの種類の名前です（databaseIdProvider の"
+                    + "設定で決まり、設定が無ければ空になります）。値はたどっていません。", List.of());
+        }
+        Matcher inner = AFTER_DOT.matcher(path);
+        if (inner.matches()) {
+            SqlVariable v = traceOne(namespace, id, inner.group(1), methods, callers, providerMethod);
+            return new SqlVariable(name, v.param(), v.note(), v.sites());
+        }
+        if (path.isEmpty() && !methods.isEmpty()) {
+            MethodDeclaration first = methods.get(0);
+            List<Parameter> effective = first.getParameters().stream()
+                    .filter(p -> !SPECIAL_PARAMS.contains(baseType(p))).toList();
+            if (effective.isEmpty()) {
+                return new SqlVariable(name, "", "mapper のメソッドに引数が無いので、空になる名前です。", List.of());
+            }
+            Parameter p = effective.get(0);
+            boolean simple = SIMPLE_TYPES.contains(baseType(p)) || p.getType().isPrimitiveType();
+            if (effective.size() == 1 && paramName(p).isEmpty() && simple && !p.getType().isArrayType()
+                    && !p.isVarArgs()) {
+                // 引数が 1 つで型ハンドラーのある型なら、引数の値そのもの
+                return traceOne(namespace, id, name, methods, callers, providerMethod);
+            }
+            return new SqlVariable(name, "", "mapper のメソッドの引数（複数の引数なら、それをまとめた Map）"
+                    + "そのものを文字にした値です。値はたどっていません。", List.of());
+        }
+        return traceOne(namespace, id, name, methods, callers, providerMethod);
     }
 
     private SqlVariable traceOne(String namespace, String id, String name, List<MethodDeclaration> methods,
