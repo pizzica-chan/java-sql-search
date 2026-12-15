@@ -158,6 +158,9 @@ public final class MapperScanner {
         finder.addLibraryMappers(library.mappers().stream().map(LibraryMappers.LibraryMapper::mapper).toList());
         Map<String, List<Caller>> found = finder.find(files.java(), n -> report.accept(
                 "呼び出し元を探し中: " + n + " / " + files.java().size()));
+        // リポジトリが受け継ぐメソッド（save など）の文は、呼び出し元が見つかったものだけを残す
+        resolved.removeIf(r -> jpaReader.inherited(r) && found.getOrDefault(qualify(r.namespace(), r.id()), List.of())
+                .isEmpty());
         List<UnresolvedCall> unresolved = LibraryReport.unresolvedCalls(finder.unresolvedCalls(), library, warnings);
         LibraryReport.undeterminedIds(finder.undeterminedIdCalls(), warnings);
         LibraryReport.untypedCalls(finder.untypedCalls(), warnings);

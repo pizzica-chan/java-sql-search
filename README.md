@@ -14,7 +14,7 @@
 - 文を呼び出している Java のコードを探し、呼び出しの見つからない文を絞り込む。呼び出し元を API やスケジュールなどの入口までさかのぼり、影響範囲を表示する。呼び出し元のソースを画面に表示し、語が出てくる行やメソッドの定義をたどれる。文から入口まで、経路の上のメソッドのコードを順に並べて読める
 - SQL に残った `${...}` に入る値を、呼び出し元のソースから読み取って表示する。呼び出し元が引数をそのまま渡しているときは、さらに上の呼び出し元へさかのぼる
 - 検索結果、CRUD 表、列の使われ方の表を CSV に出力する（Excel で開ける UTF-8）
-- Spring Data JPA のリポジトリの `@Query`、メソッド名から作るクエリ、名前付きクエリも、テーブルと列の名前の SQL にして同じように扱う（[対応する JPA の書き方](#対応する-jpa-の書き方)）
+- Spring Data JPA のリポジトリの `@Query`、メソッド名から作るクエリ、`save` などの受け継ぐメソッド、名前付きクエリも、テーブルと列の名前の SQL にして同じように扱う（[対応する JPA の書き方](#対応する-jpa-の書き方)）
 
 ## 対応する MyBatis の書き方
 
@@ -82,11 +82,14 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 | `@Query(nativeQuery = true)` | SQL をそのまま使う。`countQuery` に書いた SQL も、同じ文の SQL として検索とテーブルの対象にする |
 | `#{#entityName}`、`:#{...}` | `#{#entityName}` はエンティティの名前（ネイティブの SQL ではテーブルの名前）に、SpEL の `:#{...}` と `?#{...}` は `?` にする |
 | `findByEmailAndActiveTrue` のようなメソッド名 | Spring Data と同じ規則で JPQL にして、上と同じく書き換える。`find`、`read`、`get`、`query`、`search`、`stream`、`count`、`exists`、`delete`、`remove` で始まる名前と、`And`、`Or`、`Between`、`LessThan`、`Like`、`In`、`IsNull`、`True`、`IgnoreCase`、`OrderBy`、`First`、`Top10`、`Distinct` などを読む |
+| `save`、`findById`、`findAll`、`deleteById` など、`JpaRepository` や `CrudRepository` から受け継ぐメソッド | エンティティのテーブルと列から、Spring Data JPA が実行する SQL を推定して文にする。`save` は INSERT と UPDATE、削除するメソッドは削除の前に読む SELECT も含め、多対多の関連の結合のテーブルにも書き込む。すべてのリポジトリに同じメソッドが並ばないように、Java のコードに呼び出し元が見つかったものだけを一覧に出す。Example、Specification、Querydsl で条件を渡す呼び出しの条件の列は入らない |
+| 共通のリポジトリ（`@NoRepositoryBean` を付けた `BaseRepository<T, ID>` など） | そこに書いた `@Query` やメソッドの名前のクエリは、継承したリポジトリごとに、そのエンティティのクエリとして読む。これも呼び出し元が見つかったものだけを一覧に出す |
 | `@NamedQuery`、`@NamedNativeQuery` | `UserRepository.findByEmail` のように、リポジトリのメソッドに対応する名前のクエリは、そのメソッドの文として読む。対応するメソッドの無いクエリは、エンティティのクラスを namespace にした文として読む |
 
 次のものはまだ読みません。
 
-- `JpaRepository` から受け継ぐ `save`、`findById`、`findAll`、`deleteById` などのメソッド。ソースに書いたクエリが無いので、一覧に出ず、呼び出している所も数えない
+- `JpaRepository<User, Long>` のように、Spring Data の型の変数から呼んだメソッド。リポジトリの型が分からないので、呼び出し元に出ない
+- `cascade` を書いた関連のエンティティを、`save` や削除で一緒に書き込むこと
 - `EntityManager` の `createQuery`、`createNativeQuery`、`createNamedQuery` に渡した文字列と、Criteria API で組み立てたクエリ
 - `orm.xml` に書いた名前付きクエリとテーブルの対応
 - フィールドではなく getter にアノテーションを書いたエンティティの列

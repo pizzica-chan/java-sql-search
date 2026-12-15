@@ -30,6 +30,9 @@ import mybatissqlsearch.model.SqlStatement;
  *   <li>メソッドの名前から Spring Data JPA が作るクエリ（findByEmailAndStatus など）</li>
  *   <li>エンティティの @NamedQuery と @NamedNativeQuery。リポジトリに「エンティティ名.」に続く名前のメソッドがあれば、
  *       Spring Data JPA と同じく、そのメソッドの文にする</li>
+ *   <li>リポジトリが JpaRepository などから受け継ぐメソッド（save、findById など）。{@link SpringDataMethods} で
+ *       エンティティのテーブルと列から SQL を作る。呼び出し元の見つからないものは、読み込みの最後に除く
+ *       （{@link #inherited(ResolvedStatement)}）</li>
  * </ul>
  *
  * <p>文の namespace はリポジトリのインターフェースの完全な名前、id はメソッドの名前にする。mapper の文と同じく、
@@ -46,6 +49,9 @@ public final class JpaQueryReader {
     private final Consumer<String> warn;
     private final ExprEvaluator evaluator;
     private int repositoryFiles;
+    /** 受け継ぐメソッドから作った文 */
+    private final java.util.Set<ResolvedStatement> inherited = java.util.Collections.newSetFromMap(
+            new java.util.IdentityHashMap<>());
 
     public JpaQueryReader(JavaSources sources, JpaEntities entities, Consumer<String> warn) {
         this.sources = sources;
@@ -57,6 +63,14 @@ public final class JpaQueryReader {
     /** 文を読めたリポジトリとエンティティのファイルの数 */
     public int fileCount() {
         return repositoryFiles;
+    }
+
+    /**
+     * リポジトリが JpaRepository などから受け継ぐメソッドの文か。ソースに書いたメソッドではないので、
+     * 呼び出し元が見つからなければ一覧に出さない（すべてのリポジトリの save や findAll が並ばないように）
+     */
+    public boolean inherited(ResolvedStatement statement) {
+        return inherited.contains(statement);
     }
 
     /** 名前付きクエリ（エンティティに書いた @NamedQuery） */
@@ -71,7 +85,9 @@ public final class JpaQueryReader {
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             boolean namedQuery = text.contains("@Named") && text.contains("persistence");
-            boolean repository = text.contains("springframework.data") && text.contains("interface");
+            // 共通のリポジトリ（BaseRepository など）だけを継承したリポジトリは、Spring Data の名前を書かない
+            boolean repository = text.contains("interface")
+                    && (text.contains("springframework.data") || text.contains("Repository"));
             if (!namedQuery && !repository) {
                 continue;
             }
@@ -173,7 +189,9 @@ public final class JpaQueryReader {
         JpaEntities.Entity entity = repositoryEntity(c, unit);
         String namespace = JavaMapperReader.namespace(unit, c);
         String[] lines = sources.text(repo.file()).split("\\r\\n|\\n|\\r", -1);
+        java.util.Set<String> declared = new java.util.HashSet<>();
         for (MethodDeclaration m : c.getMethods()) {
+            declared.add(m.getNameAsString());
             if (m.isDefault() || m.isStatic() || m.getBody().isPresent()) {
                 continue;
             }
@@ -186,6 +204,93 @@ public final class JpaQueryReader {
                 warn.accept(sources.relative(repo.file()) + ":" + JavaMapperReader.line(m, true) + ": "
                         + m.getNameAsString() + " のクエリを読み取れません: " + e);
             }
+        }
+        if (entity != null) {
+            readInherited(repo, lines, namespace, entity, declared, named, used, out);
+        }
+    }
+
+    /** リポジトリが JpaRepository などから受け継ぐメソッドの文。リポジトリに同じ名前のメソッドを書いたものは除く */
+    private void readInherited(JavaSources.TypeLocation repo, String[] lines, String namespace,
+                               JpaEntities.Entity entity, java.util.Set<String> declared, Map<String, Named> named,
+                               java.util.Set<Named> used, List<ResolvedStatement> out) {
+        java.util.Set<String> interfaces = new java.util.LinkedHashSet<>();
+        List<JavaSources.TypeLocation> bases = new ArrayList<>();
+        collectInterfaces((ClassOrInterfaceDeclaration) repo.type(), repo.unit(), interfaces, bases,
+                new java.util.HashSet<>());
+        // 共通のリポジトリに書いたメソッドは、このリポジトリのエンティティのクエリにする
+        // （@Query の #{#entityName} や、メソッドの名前から作るクエリは、継承したリポジトリごとに違う）
+        for (JavaSources.TypeLocation base : bases) {
+            String[] baseLines = sources.text(base.file()).split("\\r\\n|\\n|\\r", -1);
+            for (MethodDeclaration m : base.type().getMethods()) {
+                if (m.isDefault() || m.isStatic() || m.getBody().isPresent() || !declared.add(m.getNameAsString())) {
+                    continue;
+                }
+                try {
+                    ResolvedStatement s = readMethod(base.file(), baseLines, base.unit(), namespace, entity, m, named,
+                            used);
+                    if (s != null) {
+                        s.notes().add(0, "共通のリポジトリ " + base.type().getNameAsString() + " に書いたメソッドを、"
+                                + entity.entityName() + " のクエリにしました。");
+                        inherited.add(s);
+                        out.add(s);
+                    }
+                } catch (RuntimeException | StackOverflowError e) {
+                    warn.accept(sources.relative(base.file()) + ":" + JavaMapperReader.line(m, true) + ": "
+                            + m.getNameAsString() + " のクエリを読み取れません: " + e);
+                }
+            }
+        }
+        int start = repo.type().getName().getBegin().map(p -> p.line).orElse(1);
+        int end = start;
+        for (ClassOrInterfaceType t : ((ClassOrInterfaceDeclaration) repo.type()).getExtendedTypes()) {
+            end = Math.max(end, t.getEnd().map(p -> p.line).orElse(end));
+        }
+        String raw = JavaMapperReader.extract(lines, start, end);
+        for (String method : SpringDataMethods.inherited(interfaces)) {
+            if (declared.contains(method)) {
+                continue;
+            }
+            SpringDataMethods.Query q = SpringDataMethods.query(method, entity, entities, interfaces);
+            if (q == null) {
+                continue;
+            }
+            List<String> notes = new ArrayList<>();
+            notes.add("リポジトリが Spring Data から受け継ぐ " + method + " です。ソースにクエリが無いので、エンティティ "
+                    + entity.entityName() + " のテーブルと列から、Spring Data JPA が実行する SQL を推定しました。");
+            notes.addAll(q.notes());
+            String display = SqlText.format(String.join(";\n\n", q.sqls()));
+            List<String> variants = q.sqls().stream().map(SqlText::format).toList();
+            ResolvedStatement s = new ResolvedStatement(repo.file(), sources.relative(repo.file()), namespace, method,
+                    statementType(q.sqls().get(0)), "", SqlStatement.Source.JPA, start, end,
+                    new SqlResolver.Resolved(display, display, variants), raw, notes);
+            inherited.add(s);
+            out.add(s);
+        }
+    }
+
+    /**
+     * 継承したインターフェースの単純名を集める。読み込んだフォルダにある共通のリポジトリ（@NoRepositoryBean の
+     * BaseRepository など）は bases に足し、その先の継承もたどる
+     */
+    private void collectInterfaces(ClassOrInterfaceDeclaration c, CompilationUnit unit, java.util.Set<String> out,
+                                   List<JavaSources.TypeLocation> bases, java.util.Set<String> seen) {
+        for (ClassOrInterfaceType t : c.getExtendedTypes()) {
+            String name = t.getNameAsString();
+            if (SpringDataMethods.known(name)) {
+                out.add(name);
+                continue;
+            }
+            if (!seen.add(name)) {
+                continue;
+            }
+            String pkg = unit.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
+            sources.findType(name, pkg).ifPresent(loc -> {
+                if (loc.type() instanceof ClassOrInterfaceDeclaration base && base.isInterface()) {
+                    bases.add(loc);
+                    collectInterfaces(base, loc.unit(), out, bases, seen);
+                }
+            });
         }
     }
 

@@ -225,26 +225,22 @@ public final class Jpql {
                                       JpaEntities.Entity target, boolean inverse, StringBuilder out) {
         JpaEntities.Entity owning = inverse ? target : owner;
         JpaEntities.Entity other = inverse ? owner : target;
-        String table = f.joinTable() != null ? f.joinTable()
-                : entities.physical(owning.table() + "_" + other.table());
-        String owningColumn = entities.physical(owning.entityName()) + "_" + idColumn(owning);
-        String otherColumn = entities.physical(f.name()) + "_" + idColumn(other);
+        JpaEntities.JoinTable join = entities.joinTable(owning, f, other);
+        String table = join.table();
+        String owningColumn = join.owningColumn();
+        String otherColumn = join.otherColumn();
         String jt = "jt" + (++counter);
         String ownerColumn = inverse ? otherColumn : owningColumn;
         String targetColumn = inverse ? owningColumn : otherColumn;
         notes.add("多対多の関連 " + f.name() + " の結合のテーブル " + table + " を足しました。"
-                + (f.joinTable() == null ? "テーブルの名前と" : "") + "結合の列の名前は、JPA の既定の名前から推定しています。");
+                + (join.named() ? "" : "テーブルの名前と") + "結合の列の名前は、JPA の既定の名前から推定しています。");
         // 結合のテーブルは、ON の条件の副問い合わせで使う
         return alias + "." + idColumn(target) + " IN (SELECT " + jt + "." + targetColumn + " FROM " + table + " " + jt
                 + " WHERE " + jt + "." + ownerColumn + " = " + ownerAlias + "." + idColumn(owner) + ")";
     }
 
     private static String idColumn(JpaEntities.Entity e) {
-        if (e == null || e.idField() == null) {
-            return "id";
-        }
-        JpaEntities.Field id = e.idField();
-        return id.column() != null ? id.column() : "id";
+        return JpaEntities.idColumn(e);
     }
 
     /** 語（別名.フィールド、別名だけ、別名の無いエンティティのフィールド）を置き換える */
@@ -469,9 +465,9 @@ public final class Jpql {
 
     /** テーブルとして使うエンティティ。@Table でテーブルの名前を書いていなければ、作った名前を注意に出す */
     private JpaEntities.Entity use(JpaEntities.Entity e) {
-        if (e != null && !e.tableNamed()) {
-            notes.add("エンティティ " + e.entityName() + " は @Table でテーブルの名前を書いていないので、"
-                    + entities.namingLabel() + "テーブルの名前を " + e.table() + " としました。");
+        String note = e == null ? null : entities.tableNote(e);
+        if (note != null) {
+            notes.add(note);
         }
         return e;
     }

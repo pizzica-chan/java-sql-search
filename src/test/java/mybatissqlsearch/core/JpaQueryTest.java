@@ -160,4 +160,43 @@ class JpaQueryTest {
         assertEquals("users(R), Role(R), user_roles(R)", tables(r, "names"));
         assertTrue(sql(r, "names").startsWith("select u.displayName from users u"), sql(r, "names"));
     }
+
+    @Test
+    void inheritedMethodsOnlyWhenCalled() throws Exception {
+        repository("@Query(\"select u from User u where u.active = true\") List<UserAccount> findAll();");
+        write("r/BaseRepository.java", "package r; import org.springframework.data.jpa.repository.JpaRepository;\n"
+                + "import org.springframework.data.repository.NoRepositoryBean;\n"
+                + "@NoRepositoryBean public interface BaseRepository<T, ID> extends JpaRepository<T, ID> {\n"
+                + "  T findFirstByIdNotNull(); }");
+        write("r/RoleRepository.java", "package r; import d.Role;\n"
+                + "public interface RoleRepository extends BaseRepository<Role, Long> { }");
+        write("s/UserService.java", "package s; import r.*; import d.*; import java.util.List;\n"
+                + "public class UserService { private UserRepository repo; private RoleRepository roles;\n"
+                + "  public void run(UserAccount u, List<UserAccount> list) {\n"
+                + "    repo.save(u); repo.findAll();\n"
+                + "    repo.findById(1L);\n"
+                + "    list.forEach(repo::delete);\n"
+                + "    roles.deleteAllInBatch(); roles.findFirstByIdNotNull(); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        // save は INSERT と UPDATE と、多対多の結合のテーブルの書き込み。同じ行のほかの呼び出しとも分けて数える
+        assertEquals("users(CU), user_roles(CD)", tables(r, "save"));
+        assertEquals("INSERT", statement(r, "r.UserRepository.save").type());
+        assertEquals(List.of("UserService.run"),
+                statement(r, "r.UserRepository.save").callers().stream().map(c -> c.method()).toList());
+        assertEquals("SELECT x.* FROM users x WHERE x.id = ?", sql(r, "findById"));
+        // メソッド参照の呼び出しも数える。削除の前に読む SELECT も含める
+        assertEquals("users(RD), user_roles(D)", tables(r, "delete"));
+        assertEquals("DELETE", statement(r, "r.UserRepository.delete").type());
+        // リポジトリに書いた findAll は、書いたクエリの文だけにする
+        assertEquals("select u.* from users u where u.active = true", sql(r, "findAll"));
+        assertEquals(1, r.statements().stream().filter(s -> s.fullId().equals("r.UserRepository.findAll")).count());
+        // 共通のリポジトリを通して受け継ぐメソッドも読む
+        assertEquals("role(D)", statement(r, "r.RoleRepository.deleteAllInBatch").tables());
+        // 共通のリポジトリに書いたメソッドの名前のクエリは、継承したリポジトリのエンティティで作る
+        assertEquals("SELECT x.* FROM role x WHERE x.id IS NOT NULL LIMIT 1",
+                statement(r, "r.RoleRepository.findFirstByIdNotNull").plainSql().replaceAll("\\s+", " "));
+        // 呼んでいないメソッドの文は作らない
+        assertTrue(r.statements().stream().noneMatch(s -> s.id().equals("count") || s.id().equals("saveAll")),
+                r.statements().stream().map(SqlStatement::fullId).toList().toString());
+    }
 }

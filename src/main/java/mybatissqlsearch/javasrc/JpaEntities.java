@@ -318,6 +318,79 @@ public final class JpaEntities {
         return new Field(name, collection ? null : column, null, collection, false, null, null);
     }
 
+    /**
+     * 多対多の関連の結合のテーブル。
+     *
+     * @param table        テーブルの名前
+     * @param owningColumn 関連を持つ側（mappedBy を書かない側）のエンティティを指す列
+     * @param otherColumn  関連先のエンティティを指す列
+     * @param named        @JoinTable でテーブルの名前を書いたか
+     */
+    public record JoinTable(String table, String owningColumn, String otherColumn, boolean named) {
+    }
+
+    /**
+     * 多対多の関連 f の結合のテーブル。名前を書いていなければ、JPA の既定の名前で作る
+     *
+     * @param owning 関連 f を持つエンティティ
+     * @param other  関連先のエンティティ
+     */
+    public JoinTable joinTable(Entity owning, Field f, Entity other) {
+        String table = f.joinTable() != null ? f.joinTable() : physical(owning.table() + "_" + other.table());
+        return new JoinTable(table, physical(owning.entityName()) + "_" + idColumn(owning),
+                physical(f.name()) + "_" + idColumn(other), f.joinTable() != null);
+    }
+
+    /** 主キーの列。主キーが分からないときと、@EmbeddedId のときは id にする */
+    public static String idColumn(Entity e) {
+        if (e == null || e.idField() == null) {
+            return "id";
+        }
+        Field id = e.idField();
+        return id.column() != null ? id.column() : "id";
+    }
+
+    /** 主キーの列のすべて。@EmbeddedId では埋め込みのクラスの列を並べる */
+    public List<String> idColumns(Entity e) {
+        Field id = e.idField();
+        if (id != null && id.embedded()) {
+            List<String> out = columns(embeddedFields(id));
+            if (!out.isEmpty()) {
+                return out;
+            }
+        }
+        return List.of(idColumn(e));
+    }
+
+    /** エンティティの行の列（埋め込みのクラスの列と、ManyToOne などの外部キーの列を含む） */
+    public List<String> columns(Entity e) {
+        Map<String, Field> fields = new LinkedHashMap<>(e.fields());
+        fields.remove(ID_KEY);
+        return columns(fields);
+    }
+
+    private List<String> columns(Map<String, Field> fields) {
+        List<String> out = new ArrayList<>();
+        for (Field f : fields.values()) {
+            if (f.embedded()) {
+                for (String c : columns(embeddedFields(f))) {
+                    if (!out.contains(c)) {
+                        out.add(c);
+                    }
+                }
+            } else if (f.column() != null && !out.contains(f.column())) {
+                out.add(f.column());
+            }
+        }
+        return out;
+    }
+
+    /** @Table でテーブルの名前を書いていないエンティティで、テーブルの名前を作ったことを知らせる注意。書いていれば null */
+    public String tableNote(Entity e) {
+        return e.tableNamed() ? null : "エンティティ " + e.entityName() + " は @Table でテーブルの名前を書いていないので、"
+                + namingLabel() + "テーブルの名前を " + e.table() + " としました。";
+    }
+
     /** 埋め込みのクラスのフィールド（その中の列）。クラスが見つからなければ空 */
     public Map<String, Field> embeddedFields(Field f) {
         JavaSources.TypeLocation loc = f.target() == null ? null : parts.get(f.target());
