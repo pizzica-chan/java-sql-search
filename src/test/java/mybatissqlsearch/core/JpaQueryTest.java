@@ -1,0 +1,163 @@
+package mybatissqlsearch.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import mybatissqlsearch.model.LoadResult;
+import mybatissqlsearch.model.SqlStatement;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * JPA のクエリ（Spring Data JPA の @Query、メソッドの名前から作るクエリ、名前付きクエリ）を、テーブルと列の名前の SQL に
+ * 置き換えて読むことを確かめる
+ */
+class JpaQueryTest {
+
+    @TempDir
+    Path dir;
+
+    private void write(String relative, String text) throws Exception {
+        Path p = dir.resolve(relative);
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, text, StandardCharsets.UTF_8);
+    }
+
+    @BeforeEach
+    void entities() throws Exception {
+        write("src/main/resources/application.properties", "spring.datasource.url=jdbc:h2:mem:x\n");
+        write("d/BaseEntity.java", "package d; import jakarta.persistence.*;\n"
+                + "@MappedSuperclass public abstract class BaseEntity {\n"
+                + "  @Id @GeneratedValue private Long id; private java.time.LocalDateTime createdAt; }");
+        write("d/Address.java", "package d; import jakarta.persistence.*;\n"
+                + "@Embeddable public class Address { private String city; @Column(name = \"zip\") private String zipCode; }");
+        write("d/Department.java", "package d; import jakarta.persistence.*; import java.util.List;\n"
+                + "@Entity @Table(name = \"departments\") public class Department extends BaseEntity {\n"
+                + "  private String name; @OneToMany(mappedBy = \"department\") private List<UserAccount> members; }");
+        write("d/Role.java", "package d; import jakarta.persistence.*;\n"
+                + "@Entity public class Role extends BaseEntity { private String code; }");
+        write("d/UserAccount.java", "package d; import jakarta.persistence.*; import java.util.Set;\n"
+                + "@Entity(name = \"User\") @Table(name = \"users\")\n"
+                + "@NamedQuery(name = \"User.findActive\", query = \"select u from User u where u.active = true\")\n"
+                + "@NamedQueries({ @NamedNativeQuery(name = \"User.nativeAll\", query = \"select * from users\") })\n"
+                + "public class UserAccount extends BaseEntity {\n"
+                + "  @Column(name = \"mail\") private String email; private String displayName; private boolean active;\n"
+                + "  @Embedded private Address address;\n"
+                + "  @ManyToOne @JoinColumn(name = \"dept_id\") private Department department;\n"
+                + "  @ManyToMany @JoinTable(name = \"user_roles\") private Set<Role> roles;\n"
+                + "  @Transient private String temp; }");
+    }
+
+    private void repository(String body) throws Exception {
+        write("r/UserRepository.java", "package r; import d.*; import org.springframework.data.jpa.repository.*;\n"
+                + "import java.util.List;\n"
+                + "public interface UserRepository extends JpaRepository<UserAccount, Long> {\n" + body + "\n}");
+    }
+
+    private static SqlStatement statement(LoadResult r, String fullId) {
+        return r.statements().stream().filter(x -> x.fullId().equals(fullId)).findFirst()
+                .orElseThrow(() -> new AssertionError("文がありません: " + fullId + " " + r.statements().stream()
+                        .map(SqlStatement::fullId).toList()));
+    }
+
+    private static String tables(LoadResult r, String id) {
+        return statement(r, "r.UserRepository." + id).tables();
+    }
+
+    private static String sql(LoadResult r, String id) {
+        return statement(r, "r.UserRepository." + id).plainSql().replaceAll("\\s+", " ");
+    }
+
+    @Test
+    void jpqlBecomesTablesAndColumns() throws Exception {
+        repository("@Query(\"SELECT u FROM User u JOIN FETCH u.department d WHERE d.name = :dept AND u.email = :m\")\n"
+                + "List<UserAccount> byDept(String dept, String m);\n"
+                + "@Query(\"select u.displayName, u.department.name from User u where u.department.id = ?1\")\n"
+                + "List<Object[]> names(Long id);\n"
+                + "@Query(\"select u from User u where u.address.zipCode = ?1\")\n"
+                + "List<UserAccount> byZip(String zip);\n"
+                + "@Modifying @Query(\"update User u set u.active = false where u.email = :m\")\n"
+                + "int deactivate(String m);");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("SELECT u.* FROM users u JOIN departments d ON d.id = u.dept_id WHERE d.name = :dept AND u.mail = :m",
+                sql(r, "byDept"));
+        assertEquals("users(R), departments(R)", tables(r, "byDept"));
+        // 関連をたどる式は、関連先のテーブルを結合する。主キーと比べるときは外部キーの列にする
+        assertEquals("select u.display_name, u_department.name from users u LEFT JOIN departments u_department"
+                + " ON u_department.id = u.dept_id where u.dept_id = ?1", sql(r, "names"));
+        // 埋め込みのクラスのフィールドは、その列にする
+        assertEquals("select u.* from users u where u.zip = ?1", sql(r, "byZip"));
+        assertEquals("UPDATE", statement(r, "r.UserRepository.deactivate").type());
+        assertEquals("users(U)", tables(r, "deactivate"));
+        assertEquals(SqlStatement.Source.JPA, statement(r, "r.UserRepository.byDept").source());
+        assertTrue(statement(r, "r.UserRepository.byDept").analysis().columns().containsKey("users.mail"));
+    }
+
+    @Test
+    void manyToManyAddsJoinTable() throws Exception {
+        repository("@Query(\"select new d.Dto(u.email, r.code) from User u join u.roles r\")\n"
+                + "List<Object> dtos();");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("users(R), role(R), user_roles(R)", tables(r, "dtos"));
+        assertTrue(sql(r, "dtos").startsWith("select u.mail, r.code from users u"), sql(r, "dtos"));
+        // @Table の無いエンティティは、Spring Boot の命名規則でテーブル名を作ったことを注意に出す
+        assertTrue(statement(r, "r.UserRepository.dtos").notes().stream().anyMatch(n -> n.contains("role としました")));
+    }
+
+    @Test
+    void derivedQueries() throws Exception {
+        repository("List<UserAccount> findByEmailAndActiveTrueOrderByCreatedAtDesc(String email);\n"
+                + "List<UserAccount> findTop5ByAddressCityIgnoreCase(String city);\n"
+                + "long countByDepartmentName(String name);\n"
+                + "void deleteByDisplayNameIn(List<String> names);\n"
+                + "boolean existsByEmail(String email);\n"
+                + "default void helper() { }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("SELECT x.* FROM users x WHERE x.mail = ?1 AND x.active = TRUE ORDER BY x.created_at DESC",
+                sql(r, "findByEmailAndActiveTrueOrderByCreatedAtDesc"));
+        assertEquals("SELECT x.* FROM users x WHERE UPPER(x.city) = UPPER(?1) LIMIT 5",
+                sql(r, "findTop5ByAddressCityIgnoreCase"));
+        assertEquals("users(R), departments(R)", tables(r, "countByDepartmentName"));
+        assertEquals("users(D)", tables(r, "deleteByDisplayNameIn"));
+        assertEquals("DELETE", statement(r, "r.UserRepository.deleteByDisplayNameIn").type());
+        assertEquals("users(R)", tables(r, "existsByEmail"));
+        assertTrue(r.statements().stream().noneMatch(s -> s.id().equals("helper")));
+    }
+
+    @Test
+    void namedQueriesAndNative() throws Exception {
+        repository("List<UserAccount> findActive();\n"
+                + "@Query(value = \"select * from users u where u.mail = :m\", nativeQuery = true)\n"
+                + "UserAccount nativeByMail(String m);\n"
+                + "@Query(value = \"select u from #{#entityName} u\", countQuery = \"select count(u) from Role u\")\n"
+                + "List<UserAccount> paged();");
+        write("s/UserService.java", "package s; import r.UserRepository;\n"
+                + "public class UserService { private UserRepository repo;\n"
+                + "  public void run() { repo.findActive(); repo.nativeByMail(\"x\"); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        // 「エンティティ名.メソッド名」の名前付きクエリは、リポジトリのメソッドの文にする
+        assertEquals("select u.* from users u where u.active = true", sql(r, "findActive"));
+        assertEquals(List.of("UserService.run"),
+                statement(r, "r.UserRepository.findActive").callers().stream().map(c -> c.method()).toList());
+        assertEquals("select * from users u where u.mail = :m", sql(r, "nativeByMail"));
+        // リポジトリのメソッドの無い名前付きクエリは、エンティティのクラスを namespace にする
+        assertEquals("users(R)", statement(r, "d.UserAccount.nativeAll").tables());
+        // #{#entityName} はエンティティの名前に、countQuery のテーブルも解析に含める
+        assertEquals("select u.* from users u", sql(r, "paged"));
+        assertEquals("users(R), role(R)", tables(r, "paged"));
+    }
+
+    @Test
+    void withoutSpringBootNamesStayAsWritten() throws Exception {
+        Files.delete(dir.resolve("src/main/resources/application.properties"));
+        repository("@Query(\"select u.displayName from User u join u.roles r\") List<String> names();");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("users(R), Role(R), user_roles(R)", tables(r, "names"));
+        assertTrue(sql(r, "names").startsWith("select u.displayName from users u"), sql(r, "names"));
+    }
+}

@@ -1405,7 +1405,7 @@ function describeFilter(term) {
   const value = t.slice(colon + 1).replace(/^"(.*)"$/, '$1');
   const v = value.toLowerCase();
   const fixed = {
-    source: { xml: 'mapper XML の文', annotation: 'アノテーションの文', provider: 'Provider の文', java: 'Java に書いた文' },
+    source: { xml: 'mapper XML の文', annotation: 'アノテーションの文', provider: 'Provider の文', jpa: 'JPA のクエリ', java: 'Java に書いた文' },
     parse: { ok: '構文解析できた文', ng: '構文解析できなかった文' },
     called: { yes: '呼び出し元が見つかった文', no: '呼び出し元が見つからない文' },
   };

@@ -406,7 +406,7 @@ public final class JavaMapperReader {
     }
 
     /** MyBatis の namespace は mapper インターフェースの名前（入れ子の型は Outer$Inner の形）。 */
-    private static String namespace(CompilationUnit unit, TypeDeclaration<?> type) {
+    static String namespace(CompilationUnit unit, TypeDeclaration<?> type) {
         List<String> names = new ArrayList<>();
         Node n = type;
         while (n instanceof TypeDeclaration<?> t) {
@@ -433,7 +433,7 @@ public final class JavaMapperReader {
     }
 
     /** メソッドの始まり（アノテーションを含む）か終わりの行。 */
-    private static int line(MethodDeclaration m, boolean begin) {
+    static int line(MethodDeclaration m, boolean begin) {
         if (begin) {
             int line = m.getBegin().map(p -> p.line).orElse(1);
             for (AnnotationExpr a : m.getAnnotations()) {
@@ -444,7 +444,7 @@ public final class JavaMapperReader {
         return m.getEnd().map(p -> p.line).orElse(1);
     }
 
-    private static String extract(String[] lines, int start, int end) {
+    static String extract(String[] lines, int start, int end) {
         List<String> list = new ArrayList<>();
         for (int i = Math.max(1, start); i <= Math.min(end, lines.length); i++) {
             list.add(lines[i - 1]);

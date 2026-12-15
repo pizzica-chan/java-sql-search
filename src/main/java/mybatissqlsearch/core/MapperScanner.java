@@ -26,6 +26,8 @@ import mybatissqlsearch.javasrc.CallerFinder;
 import mybatissqlsearch.javasrc.JavaMapperReader;
 import mybatissqlsearch.javasrc.VariableTracer;
 import mybatissqlsearch.javasrc.JavaSources;
+import mybatissqlsearch.javasrc.JpaEntities;
+import mybatissqlsearch.javasrc.JpaQueryReader;
 import mybatissqlsearch.javasrc.LibraryMappers;
 import mybatissqlsearch.model.Caller;
 import mybatissqlsearch.model.LoadResult;
@@ -139,6 +141,14 @@ public final class MapperScanner {
                 "Java のソースを読み込み中: " + n + " / " + files.java().size()));
         resolved.addAll(fromJava);
 
+        // JPA のクエリ（Spring Data JPA のリポジトリと、エンティティの名前付きクエリ）
+        JpaEntities jpaEntities = new JpaEntities(sources, files.java(), jpaSnakeCase(files.properties()));
+        JpaQueryReader jpaReader = new JpaQueryReader(sources, jpaEntities, warnings::add);
+        if (!jpaEntities.isEmpty()) {
+            report.accept("JPA のクエリを読み込み中");
+            resolved.addAll(jpaReader.read(files.java()));
+        }
+
         LibraryMappers.Result library = LibraryMappers.find(sources, files.java(), config.mybatisPlusNaming());
         LibraryReport.warn(library, warnings);
 
@@ -180,9 +190,33 @@ public final class MapperScanner {
                 .toList();
 
         report.accept("読み込み完了");
-        return new LoadResult(root, statements, mappers.size(), javaReader.mapperFileCount(),
+        return new LoadResult(root, statements, mappers.size(), javaReader.mapperFileCount() + jpaReader.fileCount(),
                 new ArrayList<>(warnings), List.copyOf(files.java()), List.copyOf(xmlBeans), files.all(), unresolved,
                 library.exampleClasses().size(), files.kotlin().size(), LibraryReport.libraryTypes(library));
+    }
+
+    /**
+     * JPA の名前を書いていないテーブルと列を、userName から user_name のように作るか。Spring Boot の設定ファイル
+     * （application.properties か application.yml）があれば、Spring Boot の既定の命名規則に合わせて作る。
+     * 設定で PhysicalNamingStrategyStandardImpl を使うときと、Spring Boot でないときは、書いたままの名前にする
+     */
+    private static boolean jpaSnakeCase(List<Path> properties) {
+        boolean springBoot = false;
+        for (Path p : properties) {
+            String name = p.getFileName().toString();
+            if (!name.startsWith("application")) {
+                continue;
+            }
+            springBoot = true;
+            try {
+                if (Files.readString(p, StandardCharsets.ISO_8859_1).contains("PhysicalNamingStrategyStandardImpl")) {
+                    return false;
+                }
+            } catch (IOException e) {
+                // 読めない設定ファイルは、命名規則の設定が無いものとする
+            }
+        }
+        return springBoot;
     }
 
     private static String qualify(String namespace, String id) {

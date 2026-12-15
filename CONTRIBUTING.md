@@ -19,6 +19,8 @@
 | enum の定数のフィールドに入る値を書いた式（`Sort.NAME.column`、`Sort.NAME.getColumn()`） | `javasrc.EnumFields`。`${...}` の値と Provider の SQL の両方から使う |
 | 継承するだけで文を作るライブラリ（MyBatis-Plus など） | `javasrc.Library`。ライブラリを足すときは 1 行足す |
 | MyBatis-Plus がエンティティから作るテーブル名 | 規則は `javasrc.MybatisPlusTables`、設定ファイルの読み取りは `core.MybatisPlusConfig` |
+| JPA のエンティティのクラスとフィールドを、テーブルと列の名前にする（`@Table`、`@Column`、Spring Boot の命名の規則） | `javasrc.JpaEntities`。JPQL の書き換えと、メソッド名から作るクエリの両方から使う |
+| JPQL を SQL に書き換える | `javasrc.Jpql`。メソッド名から作るクエリ（`javasrc.DerivedQuery`）も、JPQL にしてからここで書き換える |
 | ライブラリの型と、SQL の見つからない呼び出しの警告の文 | `core.LibraryReport` |
 | `${...}` に呼び出し元が渡す値を入れた SQL のテーブルと列 | `core.MapperScanner.valueSqls`。読み込みで構文解析して文の解析の結果に足すので、検索の条件、CRUD 表、列の使われ方の表、条件を組み立てる画面の候補はその結果を使う。表示や検索のときに名前の `${...}` を値に置き換えない |
 | 「テーブル.列」の名前を、テーブルと列に分ける（`${...}` の中の「.」では分けない） | `model.SqlAnalysis.columnDot`。画面は `app.js` の `columnDot` に同じ決まりを書く |

@@ -4,7 +4,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 /**
- * mapper の 1 つの文を、SQL に展開した結果。
+ * mapper の 1 つの文（JPA のクエリを含む）を、SQL に展開した結果。
  *
  * @param file         文を書いたファイル（mapper XML か Java のソース）
  * @param relativePath 読み込んだフォルダからの相対パス
@@ -52,7 +52,9 @@ public record SqlStatement(
         /** @Select などのアノテーション */
         ANNOTATION("アノテーション"),
         /** @SelectProvider などの Provider クラス */
-        PROVIDER("Provider");
+        PROVIDER("Provider"),
+        /** JPA（Spring Data JPA の @Query、メソッドの名前から作るクエリ、名前付きクエリ） */
+        JPA("JPA");
 
         private final String label;
 

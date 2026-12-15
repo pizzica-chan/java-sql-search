@@ -529,3 +529,11 @@
 - モデル: 記録していない
 - 結果: 新しい指摘は無かった
   - 気づいたが直していない: 1 行に別々の mapper のメソッドの呼び出しが 2 つあり、どちらも同じ文を resultMap の select で実行するとき、その文の呼び出し元には、その行を経由する文の 1 つだけを出す（行は漏れず、実行する文の一覧には 2 つとも出る）
+
+## 2026-12-15 mapper XML の書き方の確認と、JPA のクエリの読み込み
+
+- 観点: 技術的な正しさ（調べ漏れ）、壊れた入力への強さ
+- 範囲: mapper XML の動的 SQL（`<where>`、`<set>`、`<trim>`、入れ子の `<foreach>`、`<choose>`、CDATA、コメント）と、方言ごとの SQL（REPLACE、INSERT IGNORE、ON CONFLICT、TRUNCATE、Oracle の `(+)` と CONNECT BY、LATERAL、FOR UPDATE、DELETE USING、MERGE、CREATE TEMP TABLE AS、ウィンドウ関数）、Shift_JIS と BOM 付きの XML、壊れた XML と Java、id の重複、`:name` と `?1` の引数。小さな mapper と Java を置いて CLI で確かめた。そのあと Spring Data JPA のリポジトリと名前付きクエリを読む処理を足した
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: mapper XML の確認では新しい指摘は無かった。JPA の `@Query`、メソッド名から作るクエリ、名前付きクエリを読むようにした（`JpaQueryTest`）
+  - まだ読まないもの: `JpaRepository` から受け継ぐ `save` や `findById`、`EntityManager` に渡した文字列、`orm.xml`、getter にアノテーションを書いたエンティティ。README の「対応する JPA の書き方」に書いた

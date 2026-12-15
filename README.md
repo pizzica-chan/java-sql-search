@@ -14,6 +14,7 @@
 - 文を呼び出している Java のコードを探し、呼び出しの見つからない文を絞り込む。呼び出し元を API やスケジュールなどの入口までさかのぼり、影響範囲を表示する。呼び出し元のソースを画面に表示し、語が出てくる行やメソッドの定義をたどれる。文から入口まで、経路の上のメソッドのコードを順に並べて読める
 - SQL に残った `${...}` に入る値を、呼び出し元のソースから読み取って表示する。呼び出し元が引数をそのまま渡しているときは、さらに上の呼び出し元へさかのぼる
 - 検索結果、CRUD 表、列の使われ方の表を CSV に出力する（Excel で開ける UTF-8）
+- Spring Data JPA のリポジトリの `@Query`、メソッド名から作るクエリ、名前付きクエリも、テーブルと列の名前の SQL にして同じように扱う（[対応する JPA の書き方](#対応する-jpa-の書き方)）
 
 ## 対応する MyBatis の書き方
 
@@ -68,6 +69,28 @@ Provider のメソッドは実行しないで、ソースを読んで SQL を組
 - 条件演算子（`条件 ? a : b`）は条件が成り立つ側（`a`）の値を、switch 式は最初の case の値を使う。ほかの値で使うテーブルと列は入らないので、そのことを「注意」に表示する
 - enum の定数の `name()` と `final` のフィールド（`Sort.NAME.column`、`Sort.NAME.getColumn()`）は、[`${...}` に入る値](#-に入る値)と同じ規則で値を読む。enum の定数を入れたローカル変数（`Sort sort = Sort.NAME;` の `sort.column`。`var` で宣言したものを含む）も読む。値を 1 つに決めるので、あとで別の値を入れる変数は `${式}` の形で残す
 - メソッドの引数のように、ソースから値が決まらない部分は `${式}` の形で残す
+
+## 対応する JPA の書き方
+
+Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込みます。JPQL はエンティティのクラスとフィールドの名前で書くので、エンティティのアノテーションからテーブルと列の名前を読み、SQL に書き換えてから構文解析します。一覧では `source:jpa` で絞り込めます。namespace はリポジトリのインターフェースの完全な名前、id はメソッド名になるので、MyBatis の mapper と同じく呼び出し元を探せます。
+
+| 書き方 | 扱い |
+|---|---|
+| `@Entity`、`@Table`、`@Column`、`@JoinColumn`、`@JoinTable` | テーブルと列の名前を読む。`@MappedSuperclass` と、`SINGLE_TABLE` の継承の親クラスのフィールドも読む。`@Embedded` と `@Embeddable` のフィールドは、埋め込んだエンティティの列にする。`@Transient` と `static` のフィールドは列にしない |
+| テーブルと列の名前を書かないとき | 読み込むフォルダに Spring Boot の設定ファイル（application.properties や application.yml）があれば、Spring Boot の既定の規則で `userName` を `user_name` にする。設定ファイルに `PhysicalNamingStrategyStandardImpl` を書いたときと、設定ファイルが無いときは、クラスとフィールドの名前のままにする。テーブルの名前をこの規則で決めたときは、どちらの規則を使ったかを「注意」に表示する |
+| `@Query` の JPQL | エンティティをテーブルに、`u.name` のようなフィールドを列に書き換える。`u.department.name` のように関連をたどる式は、関連のテーブルを LEFT JOIN でつなぐ。`JOIN u.roles r` のような関連の JOIN は、`@JoinColumn` の列か、`@ManyToMany` の中間のテーブルでつなぐ。`JOIN FETCH` の `FETCH`、`SELECT new Dto(...)` のクラス名は取り除く。`IS EMPTY` は `IS NULL` に、`MEMBER OF` は `=` に書き換えて構文解析する。このとき関連のテーブルは文のテーブルに入らないので、「注意」に表示する |
+| `@Query(nativeQuery = true)` | SQL をそのまま使う。`countQuery` に書いた SQL も、同じ文の SQL として検索とテーブルの対象にする |
+| `#{#entityName}`、`:#{...}` | `#{#entityName}` はエンティティの名前（ネイティブの SQL ではテーブルの名前）に、SpEL の `:#{...}` と `?#{...}` は `?` にする |
+| `findByEmailAndActiveTrue` のようなメソッド名 | Spring Data と同じ規則で JPQL にして、上と同じく書き換える。`find`、`read`、`get`、`query`、`search`、`stream`、`count`、`exists`、`delete`、`remove` で始まる名前と、`And`、`Or`、`Between`、`LessThan`、`Like`、`In`、`IsNull`、`True`、`IgnoreCase`、`OrderBy`、`First`、`Top10`、`Distinct` などを読む |
+| `@NamedQuery`、`@NamedNativeQuery` | `UserRepository.findByEmail` のように、リポジトリのメソッドに対応する名前のクエリは、そのメソッドの文として読む。対応するメソッドの無いクエリは、エンティティのクラスを namespace にした文として読む |
+
+次のものはまだ読みません。
+
+- `JpaRepository` から受け継ぐ `save`、`findById`、`findAll`、`deleteById` などのメソッド。ソースに書いたクエリが無いので、一覧に出ず、呼び出している所も数えない
+- `EntityManager` の `createQuery`、`createNativeQuery`、`createNamedQuery` に渡した文字列と、Criteria API で組み立てたクエリ
+- `orm.xml` に書いた名前付きクエリとテーブルの対応
+- フィールドではなく getter にアノテーションを書いたエンティティの列
+- UPDATE と DELETE の JPQL で関連をたどる式。関連のテーブルは文のテーブルに入らないので、「注意」に表示する
 
 ## 起動と終了
 
@@ -160,7 +183,7 @@ SQL の中の改行や連続する空白は 1 つの空白として扱うので�
 | `selcol:`、`group:`、`having:`、`order:`、`set:`、`value:` | SELECT の列の並び、GROUP BY、HAVING、ORDER BY、値を書き込む列（UPDATE の SET の左辺と INSERT の列の並び）、書き込む値の式（SET の右辺と VALUES）に列を書いた文 |
 | `col@where,order:users.id` | WHERE か ORDER BY に `users.id` を書いた文。`@` のあとに句の名前を `,` で区切って並べる |
 | `table:users\|accounts` | `users` か `accounts` を使う文 |
-| `source:xml`、`source:annotation`、`source:provider`、`source:java` | mapper XML の文、アノテーションの文、Provider の文、Java に書いたすべての文 |
+| `source:xml`、`source:annotation`、`source:provider`、`source:java`、`source:jpa` | mapper XML の文、アノテーションの文、Provider の文、Java に書いたすべての文、JPA のクエリ |
 | `db:mysql`、`db:none` | databaseId が `mysql` の文、databaseId の無い文 |
 | `parse:ng` | 構文解析できなかった文 |
 | `called:no`、`called:yes` | Java のコードに呼び出し元が見つからない文、見つかった文 |
@@ -512,7 +535,7 @@ Maven と JDK 17 以降が必要です。`build.bat` は `start.bat` と同じ�
 |---|---|
 | `mybatissqlsearch.xml` | XML を行番号付きで読む |
 | `mybatissqlsearch.core` | ファイルを探し、mapper XML の文を SQL に展開する |
-| `mybatissqlsearch.javasrc` | Java のソースから、アノテーションと Provider の文を読む。文の呼び出し元を探し、`${...}` に入る値を呼び出し元から読む |
+| `mybatissqlsearch.javasrc` | Java のソースから、アノテーションと Provider の文と、JPA のクエリを読む。文の呼び出し元を探し、`${...}` に入る値を呼び出し元から読む |
 | `mybatissqlsearch.sql` | 展開した SQL を構文解析して、テーブルと列、列を書いた句を取り出す |
 | `mybatissqlsearch.search` | 検索と絞り込みの条件、一致した範囲の計算 |
 | `mybatissqlsearch.web` | HTTP サーバー、起動と終了、タスクトレイ |
