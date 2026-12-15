@@ -542,4 +542,5 @@
   - `@Id` を getter に書いたエンティティ（JPA の AccessType.PROPERTY）は、getter のアノテーションで列を決めるようにした。前は列を 1 つも読まず、JPQL のフィールドの名前がそのまま列の名前になっていた
   - spring-petclinic で確かめて、次を直した。`mappedBy` の無い `@OneToMany` に `@JoinColumn` を書いた関連を、中間のテーブル（`owners_pets`）でつないでいた。`@JoinTable` の `joinColumns` と `inverseJoinColumns` の列の名前を読まず、既定の名前にしていた。`Repository` だけを継承して書いた `findAll()` が一覧に無かった。引数の違う同じ名前のメソッド（`findAll()` と `findAll(Pageable)`）で、id の重複の警告が出ていた
   - shopizer で確かめて、次を直した。リポジトリの部品（`CategoryRepositoryCustom` と `CategoryRepositoryImpl`）のメソッドを、メソッドの名前のクエリ（`countProductsByCategories`）にしていたのと、SQL の見つからない呼び出しの警告に出していた。`JpaRepository` の `flush` の呼び出しも同じ警告に出していた
+  - shopizer の `CategoryRepositoryImpl` のように、`if` と `else` の両方で `StringBuilder` に JPQL を足すクエリは、すべての側の文字列をつなげて構文解析できない文にしていた。`EntityManager` のクエリは、分かれ道の側ごとに SQL を作って解析するようにした（`ExprEvaluator.useIfBranch`）。`createNamedQuery` の見つからない名前の警告が、`orm.xml` を読まないと書いていたのも直した
   - まだ読まないもの: Criteria API、`orm.xml` に書いたテーブルと列の対応。README の「対応する JPA の書き方」に書いた

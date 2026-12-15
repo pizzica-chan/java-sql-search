@@ -242,6 +242,37 @@ class JpaQueryTest {
     }
 
     @Test
+    void entityManagerQueryBuiltInIfAndElse() throws Exception {
+        repository("");
+        write("s/UserDao.java", "package s; import jakarta.persistence.*; import d.*; import java.util.List;\n"
+                + "public class UserDao {\n"
+                + "  @PersistenceContext private EntityManager em;\n"
+                + "  public List<?> list(Long deptId, boolean byName) {\n"
+                + "    StringBuilder q = new StringBuilder(\"select u from User u\");\n"
+                + "    if (deptId == null) {\n"
+                + "      q.append(\" where u.department is null\");\n"
+                + "    } else {\n"
+                + "      q.append(\" join u.department d where d.id = :dept\");\n"
+                + "    }\n"
+                + "    if (byName) { q.append(\" order by u.displayName\"); } else { q.append(\" order by u.email\"); }\n"
+                + "    return em.createQuery(q.toString()).getResultList();\n"
+                + "  }\n"
+                + "}");
+        write("s/UserService.java", "package s;\n"
+                + "public class UserService { private UserDao dao; public void run() { dao.list(1L, true); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        SqlStatement list = statement(r, "s.UserDao.list@12");
+        // 分かれ道をつなげた文は構文解析できないので、側ごとの SQL を解析する
+        assertTrue(list.analysis().parsed() && !list.analysis().heuristic(), list.analysis().toString());
+        assertEquals("select u.* from users u where u.dept_id is null order by u.display_name",
+                list.plainSql().replaceAll("\\s+", " "));
+        assertEquals("users(R), departments(R)", list.tables());
+        assertTrue(list.analysis().columns().containsKey("departments.id"), list.analysis().columns().toString());
+        assertTrue(list.analysis().columns().containsKey("users.mail"), list.analysis().columns().toString());
+        assertTrue(list.notes().stream().anyMatch(n -> n.contains("2 通りの SQL")), list.notes().toString());
+    }
+
+    @Test
     void myBatisMapperNamedRepositoryIsNotJpa() throws Exception {
         write("m/OrderRepository.java", "package m; import org.apache.ibatis.annotations.*; import java.util.List;\n"
                 + "@Mapper public interface OrderRepository extends BaseRepository {\n"

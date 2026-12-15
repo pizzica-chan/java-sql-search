@@ -187,6 +187,9 @@ public final class JpaQueryReader {
         return out;
     }
 
+    /** if と else で分かれる文字列を、分かれ道の側ごとに読む数の上限 */
+    private static final int MAX_IF_BRANCHES = 8;
+
     /** EntityManager と Hibernate の Session の、クエリを作るメソッド */
     private static final java.util.Set<String> QUERY_METHODS = java.util.Set.of("createQuery", "createNativeQuery",
             "createSQLQuery", "createNamedQuery");
@@ -235,8 +238,8 @@ public final class JpaQueryReader {
         }
         if (!unknownNames.isEmpty()) {
             warn.accept("見つからない名前付きクエリを createNamedQuery に渡している所が " + unknownNames.size() + " か所あります（"
-                    + places(unknownNames) + "）。orm.xml に書いた名前付きクエリは読まないので、そのテーブルと列は、"
-                    + "検索と CRUD 表に出ません");
+                    + places(unknownNames) + "）。エンティティにも orm.xml にも無い名前です（jar の中の orm.xml などに書いたものかもしれません）。"
+                    + "そのテーブルと列は、検索と CRUD 表に出ません");
         }
     }
 
@@ -256,7 +259,23 @@ public final class JpaQueryReader {
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
         evaluator.takeGuessed();
         evaluator.takeBranched();
-        String value = evaluator.eval(call.getArgument(0), ctx).trim();
+        // if と else で足す文字列が分かれるときは、分かれ道の側ごとに読む（そのままつなげると文にならない）
+        String value;
+        List<String> others = new ArrayList<>();
+        try {
+            evaluator.useIfBranch(0);
+            value = evaluator.eval(call.getArgument(0), ctx).trim();
+            int branches = Math.min(evaluator.ifBranches(), MAX_IF_BRANCHES);
+            for (int k = 1; k < branches; k++) {
+                evaluator.useIfBranch(k);
+                String other = evaluator.eval(call.getArgument(0), ctx).trim();
+                if (!other.equals(value) && !others.contains(other)) {
+                    others.add(other);
+                }
+            }
+        } finally {
+            evaluator.useIfBranch(-1);
+        }
         boolean guessed = evaluator.takeGuessed();
         boolean branched = evaluator.takeBranched();
         String code = line <= lines.length ? lines[line - 1].strip() : "";
@@ -293,6 +312,17 @@ public final class JpaQueryReader {
         }
         ResolvedStatement s = statement(file, namespace, id, value, nativeQuery, null, null, line, endLine,
                 JavaMapperReader.extract(lines, line, endLine), notes);
+        if (!others.isEmpty()) {
+            List<String> variants = new ArrayList<>(s.resolved().variants());
+            for (String other : others) {
+                variants.add(toSql(other, nativeQuery, null, notes));
+            }
+            notes.add("if と else で足す文字列が分かれるので、分かれ道の側ごとに " + variants.size() + " 通りの SQL を作り、"
+                    + "すべてのテーブルと列を解析に含めています。表示しているのは、それぞれの if の最初の側の SQL です。");
+            s = new ResolvedStatement(s.file(), s.relativePath(), s.namespace(), s.id(), s.type(), s.databaseId(),
+                    s.source(), s.startLine(), s.endLine(), new SqlResolver.Resolved(s.resolved().annotated(),
+                    s.resolved().plain(), variants), s.raw(), notes);
+        }
         entityManager.add(s);
         out.add(s);
         files.add(file);

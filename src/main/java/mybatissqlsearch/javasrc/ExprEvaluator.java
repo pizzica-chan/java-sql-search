@@ -34,7 +34,9 @@ import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithSimpleName;
 import com.github.javaparser.ast.expr.SwitchExpr;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
+import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
+import com.github.javaparser.ast.stmt.Statement;
 import com.github.javaparser.ast.stmt.SwitchEntry;
 import com.github.javaparser.ast.stmt.YieldStmt;
 import java.util.ArrayDeque;
@@ -104,6 +106,13 @@ final class ExprEvaluator {
     private boolean guessed;
     /** 条件演算子か switch 式で、ほかの値を捨てて 1 つの値を使ったか */
     private boolean branched;
+    /**
+     * if と else（else if を含む）のどちらでも同じ変数に足すとき、何番目の分かれ道の側を使うか。
+     * -1 なら、すべての側で足した値を順につなげる（Provider の SQL の、if の中で足す句をすべて含める読み方）
+     */
+    private int ifBranch = -1;
+    /** {@link #ifBranch} を使ったときに見つけた、いちばん多い分かれ道の数 */
+    private int ifBranches;
 
     ExprEvaluator(JavaSources sources) {
         this.sources = sources;
@@ -114,6 +123,20 @@ final class ExprEvaluator {
         boolean g = guessed;
         guessed = false;
         return g;
+    }
+
+    /**
+     * if と else の両方で同じ変数に足すとき、index 番目の側だけを使うようにする。-1 で、すべての側を使う読み方に戻す。
+     * 分かれ道の側ごとに値を読み、それぞれを SQL の候補にするのに使う
+     */
+    void useIfBranch(int index) {
+        ifBranch = index;
+        ifBranches = 0;
+    }
+
+    /** {@link #useIfBranch} を使ってから読んだ値の、いちばん多い分かれ道の数。分かれ道が無ければ 0 */
+    int ifBranches() {
+        return ifBranches;
     }
 
     /** 前回呼んでから、条件演算子か switch 式でほかの値を捨てたかを返し、記録を消す。 */
@@ -702,6 +725,9 @@ final class ExprEvaluator {
                 }
             }
             mutations.sort(Comparator.comparingLong(ExprEvaluator::position));
+            if (ifBranch >= 0) {
+                mutations.removeIf(n -> !onChosenBranch(n, name, ctx.method()));
+            }
             for (Node n : mutations) {
                 overrides.put(name, value);
                 try {
@@ -730,6 +756,57 @@ final class ExprEvaluator {
             }
             visiting.remove(v);
         }
+    }
+
+    /**
+     * 変数を変える式 n が、{@link #ifBranch} で選んだ側にあるか。n を囲む if の連なり（if、else if、else）ごとに、
+     * その変数を変える側の中から ifBranch 番目（足りなければ最後）の側を選ぶ
+     */
+    private boolean onChosenBranch(Node n, String name, Node method) {
+        Node child = n;
+        for (Node p = n.getParentNode().orElse(null); p != null && p != method; child = p,
+                p = p.getParentNode().orElse(null)) {
+            if (!(p instanceof IfStmt ifs) || child == ifs.getCondition()) {
+                continue;
+            }
+            // p の中で n のある側を、連なりの先頭から数えた番号にする
+            IfStmt top = ifs;
+            while (top.getParentNode().orElse(null) instanceof IfStmt up && up.getElseStmt().orElse(null) == top) {
+                top = up;
+            }
+            List<Statement> sides = new ArrayList<>();
+            for (IfStmt cur = top; ; ) {
+                sides.add(cur.getThenStmt());
+                Statement e = cur.getElseStmt().orElse(null);
+                if (e instanceof IfStmt next) {
+                    cur = next;
+                } else {
+                    if (e != null) {
+                        sides.add(e);
+                    }
+                    break;
+                }
+            }
+            List<Integer> mutating = new ArrayList<>();
+            int mine = -1;
+            for (int i = 0; i < sides.size(); i++) {
+                Statement side = sides.get(i);
+                if (!side.findAll(Node.class, x -> isMutationOf(x, name)).isEmpty()) {
+                    mutating.add(i);
+                }
+                if (side == child || side.isAncestorOf(n)) {
+                    mine = i;
+                }
+            }
+            if (mutating.size() < 2 || mine < 0) {
+                continue;
+            }
+            ifBranches = Math.max(ifBranches, mutating.size());
+            if (mine != mutating.get(Math.min(ifBranch, mutating.size() - 1))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** List に add した値を、書いた順に集める（String.join(" AND ", conditions) のような組み立てに使う）。 */
