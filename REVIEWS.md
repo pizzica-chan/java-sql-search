@@ -541,4 +541,5 @@
   - `orm.xml` の `named-query` と `named-native-query` も読むようにした。テーブルと列の対応は、まだアノテーションからだけ読む
   - `@Id` を getter に書いたエンティティ（JPA の AccessType.PROPERTY）は、getter のアノテーションで列を決めるようにした。前は列を 1 つも読まず、JPQL のフィールドの名前がそのまま列の名前になっていた
   - spring-petclinic で確かめて、次を直した。`mappedBy` の無い `@OneToMany` に `@JoinColumn` を書いた関連を、中間のテーブル（`owners_pets`）でつないでいた。`@JoinTable` の `joinColumns` と `inverseJoinColumns` の列の名前を読まず、既定の名前にしていた。`Repository` だけを継承して書いた `findAll()` が一覧に無かった。引数の違う同じ名前のメソッド（`findAll()` と `findAll(Pageable)`）で、id の重複の警告が出ていた
+  - shopizer で確かめて、次を直した。リポジトリの部品（`CategoryRepositoryCustom` と `CategoryRepositoryImpl`）のメソッドを、メソッドの名前のクエリ（`countProductsByCategories`）にしていたのと、SQL の見つからない呼び出しの警告に出していた。`JpaRepository` の `flush` の呼び出しも同じ警告に出していた
   - まだ読まないもの: Criteria API、`orm.xml` に書いたテーブルと列の対応。README の「対応する JPA の書き方」に書いた

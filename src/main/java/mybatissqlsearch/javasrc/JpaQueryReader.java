@@ -51,6 +51,12 @@ public final class JpaQueryReader {
     private final JavaSources sources;
     private final JpaEntities entities;
     private final Consumer<String> warn;
+    /** {@link #implementedMethods()} */
+    private final java.util.Set<String> implemented = new java.util.HashSet<>();
+    /** 読んだリポジトリのインターフェースの namespace */
+    private final java.util.Set<String> repositoryNamespaces = new java.util.HashSet<>();
+    /** JpaRepository の、SQL を持たないメソッド（溜めた変更を書き込む。書き込む SQL は save などの文にある） */
+    private static final java.util.Set<String> NO_SQL_METHODS = java.util.Set.of("flush");
     private final ExprEvaluator evaluator;
     private int repositoryFiles;
     /** EntityManager の呼び出しで決まる呼び出し元（文の「namespace.id」から） */
@@ -361,6 +367,7 @@ public final class JpaQueryReader {
         CompilationUnit unit = repo.unit();
         JpaEntities.Entity entity = repositoryEntity(c, unit);
         String namespace = JavaMapperReader.namespace(unit, c);
+        repositoryNamespaces.add(namespace);
         String[] lines = sources.text(repo.file()).split("\\r\\n|\\n|\\r", -1);
         java.util.Set<String> declared = new java.util.HashSet<>();
         // 引数の違う同じ名前のメソッド（findAll() と findAll(Pageable) など）は、呼び出し元を名前で探すので 1 つの文にまとめる
@@ -400,6 +407,15 @@ public final class JpaQueryReader {
         // 共通のリポジトリに書いたメソッドは、このリポジトリのエンティティのクエリにする
         // （@Query の #{#entityName} や、メソッドの名前から作るクエリは、継承したリポジトリごとに違う）
         for (JavaSources.TypeLocation base : bases) {
+            if (fragment(repo, base)) {
+                // 実装のクラスがあるインターフェース（CategoryRepositoryCustom など）のメソッドは、クエリではなく
+                // その実装のメソッドを実行する。SQL は実装のクラスの EntityManager の呼び出しから読む
+                for (MethodDeclaration m : base.type().getMethods()) {
+                    declared.add(m.getNameAsString());
+                    implemented.add(namespace + "#" + m.getNameAsString());
+                }
+                continue;
+            }
             String[] baseLines = sources.text(base.file()).split("\\r\\n|\\n|\\r", -1);
             for (MethodDeclaration m : base.type().getMethods()) {
                 if (m.isDefault() || m.isStatic() || m.getBody().isPresent() || !declared.add(m.getNameAsString())) {
@@ -446,6 +462,44 @@ public final class JpaQueryReader {
             inherited.add(s);
             out.add(s);
         }
+    }
+
+    /**
+     * リポジトリの部品（Spring Data の repository fragment）のインターフェースか。Spring Data と同じく、
+     * インターフェースの名前か、リポジトリの名前に Impl を付けたクラスが、そのインターフェースを実装していれば部品にする
+     */
+    private boolean fragment(JavaSources.TypeLocation repo, JavaSources.TypeLocation base) {
+        String name = base.type().getNameAsString();
+        for (JavaSources.TypeLocation owner : List.of(base, repo)) {
+            String pkg = owner.unit().getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
+            Optional<JavaSources.TypeLocation> impl = sources.findType(owner.type().getNameAsString() + "Impl", pkg);
+            if (impl.isPresent() && impl.get().type() instanceof ClassOrInterfaceDeclaration c && !c.isInterface()
+                    && c.getImplementedTypes().stream().anyMatch(t -> t.getNameAsString().equals(name))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * リポジトリの部品のインターフェースから受け継ぐ、実装のクラスで処理するメソッド（「namespace#メソッド名」）。
+     * ソースに SQL が無くても、SQL の見つからない呼び出しにしない
+     */
+    public java.util.Set<String> implementedMethods() {
+        return implemented;
+    }
+
+    /**
+     * SQL を持たないリポジトリのメソッド（flush）の呼び出しか。key は「namespace#メソッド名」。
+     * リポジトリのほか、JpaRepository の型の変数から呼んだときも含める
+     */
+    public boolean noSqlMethod(String key) {
+        int at = key.indexOf('#');
+        if (at < 0 || !NO_SQL_METHODS.contains(key.substring(at + 1))) {
+            return false;
+        }
+        String ns = key.substring(0, at);
+        return repositoryNamespaces.contains(ns) || SpringDataMethods.known(ns.substring(ns.lastIndexOf('.') + 1));
     }
 
     /**

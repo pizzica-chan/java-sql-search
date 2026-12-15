@@ -376,4 +376,28 @@ class JpaQueryTest {
         assertTrue(statement(r, "r.UserRepository.reports").notes().stream()
                 .anyMatch(n -> n.startsWith("orm.xml に書いた名前付きクエリ Reports.all")), r.warnings().toString());
     }
+
+    @Test
+    void repositoryFragmentsRunTheirImplementation() throws Exception {
+        // 実装のクラス（CustomImpl）があるインターフェースのメソッドは、メソッドの名前から作るクエリにしない（shopizer）
+        write("r/UserRepository.java", "package r; import d.*; import org.springframework.data.jpa.repository.*;\n"
+                + "import java.util.List;\n"
+                + "public interface UserRepository extends JpaRepository<UserAccount, Long>, UserRepositoryCustom { }");
+        write("r/UserRepositoryCustom.java", "package r; import java.util.List;\n"
+                + "public interface UserRepositoryCustom { long countByDepartments(List<Long> ids); }");
+        write("r/UserRepositoryImpl.java", "package r; import jakarta.persistence.*; import java.util.List;\n"
+                + "public class UserRepositoryImpl implements UserRepositoryCustom { private EntityManager em;\n"
+                + "  public long countByDepartments(List<Long> ids) {\n"
+                + "    return (Long) em.createQuery(\"select count(u) from User u where u.department.id in :ids\")\n"
+                + "        .getSingleResult(); } }");
+        write("s/UserService.java", "package s; import r.*; import org.springframework.data.jpa.repository.JpaRepository;\n"
+                + "public class UserService { private UserRepository repo; private JpaRepository<?, ?> any;\n"
+                + "  void run() { repo.countByDepartments(null); repo.flush(); any.flush(); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertTrue(r.statements().stream().noneMatch(x -> x.fullId().equals("r.UserRepository.countByDepartments")),
+                r.statements().stream().map(SqlStatement::fullId).toList().toString());
+        assertEquals("users(R)", statement(r, "r.UserRepositoryImpl.countByDepartments@4").tables());
+        // 部品の実装で処理するメソッドと flush は、SQL の見つからない呼び出しにしない
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("SQL の見つからない")), r.warnings().toString());
+    }
 }

@@ -169,6 +169,9 @@ public final class MapperScanner {
         // リポジトリが受け継ぐメソッド（save など）の文は、呼び出し元が見つかったものだけを残す
         resolved.removeIf(r -> jpaReader.inherited(r) && found.getOrDefault(qualify(r.namespace(), r.id()), List.of())
                 .isEmpty());
+        // JPA のリポジトリの部品の実装で処理するメソッドと、SQL を持たない flush は、SQL の見つからない呼び出しにしない
+        finder.unresolvedCalls().keySet().removeIf(k -> jpaReader.implementedMethods().contains(k)
+                || jpaReader.noSqlMethod(k));
         List<UnresolvedCall> unresolved = LibraryReport.unresolvedCalls(finder.unresolvedCalls(), library, warnings);
         LibraryReport.undeterminedIds(finder.undeterminedIdCalls(), warnings);
         LibraryReport.untypedCalls(finder.untypedCalls(), warnings);
