@@ -86,7 +86,7 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 | 共通のリポジトリ（`@NoRepositoryBean` を付けた `BaseRepository<T, ID>` など） | そこに書いた `@Query` やメソッドの名前のクエリは、継承したリポジトリごとに、そのエンティティのクエリとして読む。これも呼び出し元が見つかったものだけを一覧に出す |
 | リポジトリの部品（`UserRepositoryCustom` と、それを実装する `UserRepositoryImpl`） | 部品のインターフェースのメソッドは、メソッドの名前のクエリにしない。SQL は実装のクラスの `EntityManager` の呼び出しから読み、そのメソッドの呼び出しを「SQL の見つからない呼び出し」に数えない |
 | `EntityManager` と Hibernate の `Session` の `createQuery`、`createNativeQuery` | 渡した文字列を、Provider の SQL と同じ規則で読む（定数、連結、`StringBuilder` など）。`if` と `else` で足す文字列が分かれるときは、分かれ道の側ごとに SQL を作り、そのすべてのテーブルと列を解析に含める。文の namespace は呼んだクラス、id は `byMail@42` のように「メソッドの名前@行」になり、呼んだメソッドが呼び出し元になる。`createNamedQuery` を呼んだ所は、その名前付きクエリの文の呼び出し元にする |
-| `@NamedQuery`、`@NamedNativeQuery` | `UserRepository.findByEmail` のように、リポジトリのメソッドに対応する名前のクエリは、そのメソッドの文として読む。対応するメソッドの無いクエリは、エンティティのクラスを namespace にした文として読む |
+| `@NamedQuery`、`@NamedNativeQuery` | `UserRepository.findByEmail` のように、リポジトリのメソッドに対応する名前のクエリは、そのメソッドの文として読む。対応するメソッドの無いクエリは、エンティティのクラスを namespace にした文として読む。いくつものアプリを 1 つのフォルダに置いて、同じ名前のエンティティや名前付きクエリがいくつもあるときは、リポジトリのエンティティか、クエリを書いたファイルに近いフォルダのエンティティのものにする |
 | `@Procedure`、`@NamedStoredProcedureQuery`、`EntityManager` の `createStoredProcedureQuery` | ストアドプロシージャを呼ぶ文（`{call plus1inout(?)}`）にする。プロシージャの名前で検索できる。プロシージャの中で使うテーブルは分からない。`createNamedStoredProcedureQuery` を呼んだ所は、名前付きのストアドプロシージャの文の呼び出し元にする |
 | `orm.xml` の `named-query`、`named-native-query`、`named-stored-procedure-query` | ルートの要素が `entity-mappings` の XML を、ファイルの名前にかかわらず読む。エンティティは、`entity` 要素の `class` か、名前の最後の「.」の前（`User.byCity` なら `User`）で決める。決まらないときは、名前の最後の「.」の前を namespace にした文として読む。リポジトリのメソッドとの対応は `@NamedQuery` と同じ |
 

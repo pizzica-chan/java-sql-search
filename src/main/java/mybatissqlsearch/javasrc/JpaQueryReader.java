@@ -63,8 +63,8 @@ public final class JpaQueryReader {
     private final Map<String, List<Caller>> callers = new java.util.LinkedHashMap<>();
     /** 名前付きクエリの名前から、それを実行する文の「namespace.id」 */
     private final Map<String, String> namedKeys = new HashMap<>();
-    /** EntityManager の呼び出しから作った文 */
-    private final java.util.Set<ResolvedStatement> entityManager = java.util.Collections.newSetFromMap(
+    /** namespace がリポジトリではない文（EntityManager の呼び出しと、リポジトリのメソッドの無い名前付きクエリから作った文） */
+    private final java.util.Set<ResolvedStatement> outsideRepository = java.util.Collections.newSetFromMap(
             new java.util.IdentityHashMap<>());
     /** 受け継ぐメソッドから作った文 */
     private final java.util.Set<ResolvedStatement> inherited = java.util.Collections.newSetFromMap(
@@ -99,11 +99,12 @@ public final class JpaQueryReader {
     }
 
     /**
-     * EntityManager の createQuery などから作った文か。namespace は呼んだクラスで mapper ではないので、
-     * 呼び出し元の検索で mapper として扱わない（そのクラスのメソッドの呼び出しを、SQL の見つからない呼び出しにしない）
+     * EntityManager の createQuery などから作った文か、リポジトリのメソッドの無い名前付きクエリの文か。namespace は
+     * 呼んだクラスかエンティティで mapper ではないので、呼び出し元の検索で mapper として扱わない（そのクラスのメソッドの
+     * 呼び出しを、SQL の見つからない呼び出しにしない）。呼び出し元は、EntityManager を呼んだ場所から決める
      */
-    public boolean fromEntityManager(ResolvedStatement statement) {
-        return entityManager.contains(statement);
+    public boolean outsideRepository(ResolvedStatement statement) {
+        return outsideRepository.contains(statement);
     }
 
     /** 名前付きクエリ（エンティティに書いた @NamedQuery と、orm.xml の named-query）。entity は orm.xml で決まらなければ null */
@@ -177,8 +178,10 @@ public final class JpaQueryReader {
                     + (n.entity() != null ? "エンティティのクラスにしました。" : "名前の最後の . の前にしました。")
                     + "呼び出し元は、EntityManager の createNamedQuery にこの名前を渡している所です。");
             namedKeys.put(n.name(), namespace + "." + id);
-            out.add(statement(n.file(), namespace, id, n.query(), n.nativeQuery(), null, n.entity(),
-                    n.start(), n.end(), n.raw(), notes));
+            ResolvedStatement s = statement(n.file(), namespace, id, n.query(), n.nativeQuery(), null, n.entity(),
+                    n.start(), n.end(), n.raw(), notes);
+            outsideRepository.add(s);
+            out.add(s);
             files.add(n.file());
         }
         readEntityManagerCalls(javaFiles, out, files);
@@ -326,7 +329,7 @@ public final class JpaQueryReader {
         if (!others.isEmpty()) {
             List<String> variants = new ArrayList<>(s.resolved().variants());
             for (String other : others) {
-                variants.add(toSql(other, nativeQuery, null, notes));
+                variants.add(toSql(other, nativeQuery, null, file, notes));
             }
             notes.add("if と else で足す文字列が分かれるので、分かれ道の側ごとに " + variants.size() + " 通りの SQL を作り、"
                     + "すべてのテーブルと列を解析に含めています。表示しているのは、それぞれの if の最初の側の SQL です。");
@@ -334,7 +337,7 @@ public final class JpaQueryReader {
                     s.source(), s.startLine(), s.endLine(), new SqlResolver.Resolved(s.resolved().annotated(),
                     s.resolved().plain(), variants), s.raw(), notes);
         }
-        entityManager.add(s);
+        outsideRepository.add(s);
         out.add(s);
         files.add(file);
         callers.computeIfAbsent(namespace + "." + id, k -> new ArrayList<>()).add(caller);
@@ -604,7 +607,7 @@ public final class JpaQueryReader {
                 String procedureName = JavaMapperReader.member(procedureAnnotation.get(), "procedureName")
                         .or(() -> JavaMapperReader.member(procedureAnnotation.get(), "value"))
                         .map(e -> evaluator.eval(e, ctx)).orElse("").trim();
-                Named byMethod = entity == null ? null : named.get(entity.entityName() + "." + id);
+                Named byMethod = entity == null ? null : named(named, entity.entityName() + "." + id, entity);
                 if (procedureName.isEmpty() && (byMethod == null || !procedure(byMethod))) {
                     procedureName = id;
                 }
@@ -619,7 +622,7 @@ public final class JpaQueryReader {
         }
         // @Query(name = ...)、@Procedure(name = ...) か、「エンティティ名.メソッド名」の名前付きクエリ
         String name = !queryName.isEmpty() ? queryName : entity == null ? null : entity.entityName() + "." + id;
-        Named n = name == null ? null : named.get(name);
+        Named n = name == null ? null : named(named, name, entity);
         if (n != null) {
             used.add(n);
             namedKeys.putIfAbsent(n.name(), namespace + "." + id);
@@ -749,7 +752,7 @@ public final class JpaQueryReader {
                 }
                 JpaEntities.Entity e = entity;
                 if (e == null && name.contains(".")) {
-                    e = entities.byName(name.substring(0, name.lastIndexOf('.')));
+                    e = entities.byName(name.substring(0, name.lastIndexOf('.')), null, file);
                 }
                 Named n = new Named(name, query, element.equals("named-native-query"), file, q.startLine(),
                         q.endLine(), JavaMapperReader.extract(lines, q.startLine(), q.endLine()), e);
@@ -768,7 +771,7 @@ public final class JpaQueryReader {
             }
             JpaEntities.Entity e = entity;
             if (e == null && name.contains(".")) {
-                e = entities.byName(name.substring(0, name.lastIndexOf('.')));
+                e = entities.byName(name.substring(0, name.lastIndexOf('.')), null, file);
             }
             addNamed(named, order, new Named(name, callSql(procedure, q.childElements("parameter").size()), true, file,
                     q.startLine(), q.endLine(), JavaMapperReader.extract(lines, q.startLine(), q.endLine()), e));
@@ -776,11 +779,26 @@ public final class JpaQueryReader {
     }
 
     private void addNamed(Map<String, Named> named, List<Named> order, Named n) {
-        if (named.putIfAbsent(n.name(), n) == null) {
+        Named old = named.putIfAbsent(n.name(), n);
+        if (old == null) {
             order.add(n);
+        } else if (old.entity() != null && n.entity() != null && old.entity() != n.entity()) {
+            // いくつものアプリを 1 つのフォルダに置くと、別のエンティティに同じ名前を付けることがある。エンティティごとに分けて持つ
+            named.putIfAbsent(old.name() + "\0" + old.entity().className(), old);
+            if (named.putIfAbsent(n.name() + "\0" + n.entity().className(), n) == null) {
+                order.add(n);
+            } else {
+                warn.accept(sources.relative(n.file()) + ":" + n.start() + ": 名前付きクエリの名前が重複しています: " + n.name());
+            }
         } else {
             warn.accept(sources.relative(n.file()) + ":" + n.start() + ": 名前付きクエリの名前が重複しています: " + n.name());
         }
+    }
+
+    /** 名前付きクエリを探す。別のエンティティに同じ名前のクエリがあれば、entity のものにする */
+    private static Named named(Map<String, Named> named, String name, JpaEntities.Entity entity) {
+        Named own = entity == null ? null : named.get(name + "\0" + entity.className());
+        return own != null ? own : named.get(name);
     }
 
     /** ストアドプロシージャを呼ぶ JDBC のエスケープ。引数の数が分からなければ（-1）、括弧を書かない */
@@ -856,10 +874,10 @@ public final class JpaQueryReader {
     private ResolvedStatement statement(Path file, String namespace, String id, String query, boolean nativeQuery,
                                         String countQuery, JpaEntities.Entity entity, int start, int end, String raw,
                                         List<String> notes) {
-        String sql = toSql(query, nativeQuery, entity, notes);
+        String sql = toSql(query, nativeQuery, entity, file, notes);
         List<String> variants = new ArrayList<>(List.of(sql));
         if (countQuery != null) {
-            String count = toSql(countQuery, nativeQuery, entity, notes);
+            String count = toSql(countQuery, nativeQuery, entity, file, notes);
             variants.add(count);
             notes.add("ページ分けの件数を数える countQuery（" + count + "）のテーブルと列も、解析に含めています。");
         }
@@ -876,7 +894,7 @@ public final class JpaQueryReader {
     private static final java.util.regex.Pattern LIKE_WILDCARD = java.util.regex.Pattern.compile(
             "(?i)(\\bLIKE\\s*)(?:%(\\?\\d*|:[A-Za-z_]\\w*)%?|(?=[:?])(\\?\\d*|:[A-Za-z_]\\w*)%)");
 
-    private String toSql(String query, boolean nativeQuery, JpaEntities.Entity entity, List<String> notes) {
+    private String toSql(String query, boolean nativeQuery, JpaEntities.Entity entity, Path file, List<String> notes) {
         String text = query;
         if (entity != null) {
             text = ENTITY_NAME.matcher(text).replaceAll(java.util.regex.Matcher.quoteReplacement(
@@ -903,7 +921,7 @@ public final class JpaQueryReader {
         if (nativeQuery) {
             return SqlText.format(text.replaceAll("[:?]#\\{(?:[^{}]|\\{[^{}]*\\})*\\}", "?"));
         }
-        Jpql.Result r = Jpql.toSql(entities, text);
+        Jpql.Result r = Jpql.toSql(entities, text, entity, file);
         for (String note : r.notes()) {
             if (!notes.contains(note)) {
                 notes.add(note);

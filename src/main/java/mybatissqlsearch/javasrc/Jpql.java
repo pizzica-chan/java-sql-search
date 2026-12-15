@@ -71,14 +71,24 @@ public final class Jpql {
     private boolean select;
     private int counter;
 
-    private Jpql(JpaEntities entities, String jpql) {
+    /** 同じ名前のエンティティがいくつもあるときに選ぶもの（リポジトリのエンティティ）と、クエリを書いたファイル */
+    private final JpaEntities.Entity preferred;
+    private final java.nio.file.Path near;
+
+    private Jpql(JpaEntities entities, String jpql, JpaEntities.Entity preferred, java.nio.file.Path near) {
         this.entities = entities;
         this.tokens = tokenize(jpql);
+        this.preferred = preferred;
+        this.near = near;
     }
 
-    /** JPQL を SQL に置き換える */
-    public static Result toSql(JpaEntities entities, String jpql) {
-        Jpql j = new Jpql(entities, jpql.replaceAll("[:?]#\\{(?:[^{}]|\\{[^{}]*\\})*\\}", "?"));
+    /**
+     * JPQL を SQL に置き換える。いくつものアプリを 1 つのフォルダに置いて、同じ名前のエンティティがいくつもあるときは、
+     * preferred か、near のファイルに近いエンティティにする
+     */
+    public static Result toSql(JpaEntities entities, String jpql, JpaEntities.Entity preferred,
+                               java.nio.file.Path near) {
+        Jpql j = new Jpql(entities, jpql.replaceAll("[:?]#\\{(?:[^{}]|\\{[^{}]*\\})*\\}", "?"), preferred, near);
         return j.translate();
     }
 
@@ -459,7 +469,7 @@ public final class Jpql {
             notes.add("結合 " + text + " の関連先のエンティティが分からないので、テーブルにできません。");
             return;
         }
-        item.entity = use(entities.byName(text));
+        item.entity = use(entities.byName(text, preferred, near));
         if (item.entity == null) {
             notes.add("エンティティ " + text + " のクラスが読み込んだフォルダに見つからないので、テーブルの名前にできません。");
         }

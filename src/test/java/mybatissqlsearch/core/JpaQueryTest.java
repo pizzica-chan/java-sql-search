@@ -364,6 +364,48 @@ class JpaQueryTest {
     }
 
     @Test
+    void sameEntityNameInSeveralApps() throws Exception {
+        // 1 つのフォルダに 2 つのアプリがあり、どちらにも Customer というエンティティと、同じ名前の名前付きクエリがある
+        for (String app : List.of("shop", "crm")) {
+            write(app + "/src/main/java/" + app + "/Customer.java", "package " + app + "; import jakarta.persistence.*;\n"
+                    + "@Entity @Table(name = \"" + app + "_customer\")\n"
+                    + "@NamedQuery(name = \"Customer.byCode\", query = \"select c from Customer c where c.code = ?1\")\n"
+                    + "public class Customer { @Id private Long id; private String "
+                    + (app.equals("shop") ? "shopName" : "crmName") + "; private String code;\n"
+                    + "  public void setCode(String code) { this.code = code; } }");
+            write(app + "/src/main/java/" + app + "/CustomerRepository.java", "package " + app + ";\n"
+                    + "import org.springframework.data.jpa.repository.*; import java.util.List;\n"
+                    + "public interface CustomerRepository extends JpaRepository<Customer, Long> {\n"
+                    + "  @Query(\"select c from Customer c where c." + app + "Name = ?1\") List<Customer> byName(String n);\n"
+                    + "  List<Customer> findBy" + (app.equals("shop") ? "ShopName" : "CrmName") + "(String n);\n"
+                    + (app.equals("shop") ? "  List<Customer> byCode(String c);\n" : "")
+                    + "}");
+        }
+        write("crm/src/main/java/crm/CrmService.java", "package crm;\n"
+                + "public class CrmService { private CustomerRepository repo; void run(Customer c) { c.setCode(\"x\");\n"
+                + "  repo.byName(\"a\"); repo.findByCrmName(\"a\"); } }");
+        write("shop/src/main/java/shop/ShopDao.java", "package shop; import jakarta.persistence.*;\n"
+                + "public class ShopDao { @PersistenceContext private EntityManager em;\n"
+                + "  Object find() { return em.createQuery(\"select c from Customer c where c.shopName = :n\").getResultList(); } }");
+        write("shop/src/main/java/shop/ShopService.java", "package shop;\n"
+                + "public class ShopService { private CustomerRepository repo; void run() { repo.byCode(\"a\"); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        // JPQL の Customer は、リポジトリのエンティティか、近いフォルダのエンティティにする
+        assertEquals("select c.* from crm_customer c where c.crm_name = ?1",
+                statement(r, "crm.CustomerRepository.byName").plainSql().replaceAll("\\s+", " "));
+        assertEquals("SELECT x.* FROM crm_customer x WHERE x.crm_name = ?1",
+                statement(r, "crm.CustomerRepository.findByCrmName").plainSql().replaceAll("\\s+", " "));
+        assertEquals("shop_customer(R)", statement(r, "shop.ShopDao.find@3").tables());
+        // 同じ名前の名前付きクエリは、エンティティごとに分けて持つ
+        assertEquals("select c.* from shop_customer c where c.code = ?1",
+                statement(r, "shop.CustomerRepository.byCode").plainSql().replaceAll("\\s+", " "));
+        assertEquals("crm_customer(R)", statement(r, "crm.Customer.byCode").tables());
+        // エンティティを namespace にした名前付きクエリの文があっても、エンティティのメソッドは mapper の呼び出しにしない
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("重複") || w.contains("setCode")),
+                r.warnings().toString());
+    }
+
+    @Test
     void myBatisMapperNamedRepositoryIsNotJpa() throws Exception {
         write("m/OrderRepository.java", "package m; import org.apache.ibatis.annotations.*; import java.util.List;\n"
                 + "@Mapper public interface OrderRepository extends BaseRepository {\n"

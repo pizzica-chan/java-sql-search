@@ -88,6 +88,10 @@ public final class JpaEntities {
     private final boolean snakeCase;
     private final Map<String, Entity> byClass = new LinkedHashMap<>();
     private final Map<String, Entity> byName = new HashMap<>();
+    /** 同じエンティティ名のエンティティ（いくつものアプリを 1 つのフォルダに置いたとき） */
+    private final Map<String, List<Entity>> sameName = new HashMap<>();
+    /** エンティティのクラスを書いたファイル */
+    private final Map<String, Path> files = new HashMap<>();
     /** 埋め込みのクラスと共通の親クラス（完全な名前から、そのクラス） */
     private final Map<String, JavaSources.TypeLocation> parts = new HashMap<>();
 
@@ -131,6 +135,8 @@ public final class JpaEntities {
             Entity e = read(loc);
             byClass.put(e.className(), e);
             byName.putIfAbsent(e.entityName(), e);
+            sameName.computeIfAbsent(e.entityName(), k -> new ArrayList<>()).add(e);
+            files.put(e.className(), loc.file());
         }
     }
 
@@ -160,6 +166,44 @@ public final class JpaEntities {
             }
         }
         return null;
+    }
+
+    /**
+     * JPQL のエンティティ名で探す。同じ名前のエンティティがいくつもあれば、preferred（リポジトリのエンティティ）を、
+     * それが無ければ、クエリを書いたファイル near といちばん近いフォルダのものを選ぶ
+     */
+    public Entity byName(String name, Entity preferred, Path near) {
+        List<Entity> list = sameName.get(name);
+        if (list == null || list.size() < 2) {
+            return byName(name);
+        }
+        if (preferred != null && list.contains(preferred)) {
+            return preferred;
+        }
+        Entity best = list.get(0);
+        int bestScore = -1;
+        for (Entity e : list) {
+            int score = near == null ? 0 : commonPrefix(files.get(e.className()), near);
+            if (score > bestScore) {
+                best = e;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    /** 2 つのファイルの、先頭から同じフォルダの数 */
+    private static int commonPrefix(Path a, Path b) {
+        if (a == null || b == null) {
+            return 0;
+        }
+        Path x = a.toAbsolutePath().normalize();
+        Path y = b.toAbsolutePath().normalize();
+        int n = 0;
+        while (n < x.getNameCount() && n < y.getNameCount() && x.getName(n).equals(y.getName(n))) {
+            n++;
+        }
+        return n;
     }
 
     /** クラスの完全な名前で探す */

@@ -151,7 +151,7 @@ public final class MapperScanner {
         LibraryReport.warn(library, warnings);
 
         report.accept("呼び出し元を探し中");
-        List<String[]> ids = resolved.stream().filter(r -> !jpaReader.fromEntityManager(r))
+        List<String[]> ids = resolved.stream().filter(r -> !jpaReader.outsideRepository(r))
                 .map(r -> new String[] {r.namespace(), r.id()}).toList();
         CallerFinder finder = new CallerFinder(sources, ids);
         finder.addLibraryMappers(library.mappers().stream().map(LibraryMappers.LibraryMapper::mapper).toList());

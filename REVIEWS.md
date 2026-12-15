@@ -545,4 +545,5 @@
   - shopizer の `CategoryRepositoryImpl` のように、`if` と `else` の両方で `StringBuilder` に JPQL を足すクエリは、すべての側の文字列をつなげて構文解析できない文にしていた。`EntityManager` のクエリは、分かれ道の側ごとに SQL を作って解析するようにした（`ExprEvaluator.useIfBranch`）。`createNamedQuery` の見つからない名前の警告が、`orm.xml` を読まないと書いていたのも直した
   - shopizer の `@Query` の 22 件が構文解析できず、推定で読んでいた。Spring Data の `like %?2%` と、Hibernate のネイティブ SQL の `{h-schema}` が原因だったので、どちらも外して解析するようにした。shopizer の JPA の文は、すべて構文解析できるようになった
   - spring-data-examples の jpa で確かめて、次を足した。`@Procedure` と `@NamedStoredProcedureQuery` のストアドプロシージャ（前は SQL の見つからない呼び出しの警告に出ていた）、Specification を渡す `update`、Spring Data Envers の `findRevisions`、ベクトル検索の `Near` と `Within`（前は `embeddingNear` という無い列にしていた）
+  - spring-data-examples のように、いくつものアプリを 1 つのフォルダに置くと、同じ名前のエンティティ（`Customer` が 6 つ）の最初の 1 つで JPQL を書き換え、別のアプリのテーブルと列にしていた。リポジトリのエンティティか、近いフォルダのエンティティを選ぶようにした。同じ名前の名前付きクエリも、エンティティごとに分けて持つようにした。エンティティを namespace にした名前付きクエリの文があると、エンティティの setter の呼び出しを「SQL の見つからない呼び出し」の警告に出していたのも直した
   - まだ読まないもの: Criteria API、`orm.xml` に書いたテーブルと列の対応。README の「対応する JPA の書き方」に書いた
