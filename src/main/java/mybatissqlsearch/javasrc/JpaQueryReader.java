@@ -192,7 +192,11 @@ public final class JpaQueryReader {
 
     /** EntityManager と Hibernate の Session の、クエリを作るメソッド */
     private static final java.util.Set<String> QUERY_METHODS = java.util.Set.of("createQuery", "createNativeQuery",
-            "createSQLQuery", "createNamedQuery");
+            "createSQLQuery", "createNamedQuery", "createStoredProcedureQuery", "createNamedStoredProcedureQuery");
+    /** createStoredProcedureQuery に渡すプロシージャの名前（スキーマ付きも） */
+    private static final java.util.regex.Pattern PROCEDURE_NAME = java.util.regex.Pattern.compile(
+            "[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*");
+
     /** JPQL か SQL の文らしいか（Criteria API の CriteriaQuery などを渡した呼び出しを除く） */
     private static final java.util.regex.Pattern QUERY_WORD = java.util.regex.Pattern.compile(
             "(?i)^\\s*\\(?\\s*(select|from|update|delete|insert|with|merge|call)\\b");
@@ -204,7 +208,7 @@ public final class JpaQueryReader {
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             if (!(text.contains("createQuery") || text.contains("createNativeQuery") || text.contains("createSQLQuery")
-                    || text.contains("createNamedQuery"))
+                    || text.contains("createNamedQuery") || text.contains("StoredProcedureQuery"))
                     || !(text.contains("persistence") || text.contains("hibernate"))) {
                 continue;
             }
@@ -281,7 +285,8 @@ public final class JpaQueryReader {
         String code = line <= lines.length ? lines[line - 1].strip() : "";
         Caller caller = new Caller(file, sources.relative(file), line,
                 (type == null ? "" : type.getNameAsString() + ".") + methodName, code);
-        if (call.getNameAsString().equals("createNamedQuery")) {
+        if (call.getNameAsString().equals("createNamedQuery")
+                || call.getNameAsString().equals("createNamedStoredProcedureQuery")) {
             String key = namedKeys.get(value);
             if (key == null) {
                 unknownNames.add(sources.relative(file) + ":" + line);
@@ -294,7 +299,12 @@ public final class JpaQueryReader {
             // CriteriaBuilder の createQuery(User.class) は、クエリを組み立て始めるだけ
             return;
         }
-        if (value.isEmpty() || !QUERY_WORD.matcher(value).find()) {
+        boolean storedProcedure = call.getNameAsString().equals("createStoredProcedureQuery");
+        if (storedProcedure && PROCEDURE_NAME.matcher(value).matches()) {
+            // 渡すのはプロシージャの名前。引数は registerStoredProcedureParameter で足すので、数は読まない
+            value = callSql(value, -1);
+            others.clear();
+        } else if (value.isEmpty() || !QUERY_WORD.matcher(value).find()) {
             unreadable.add(sources.relative(file) + ":" + line);
             return;
         }
@@ -302,7 +312,8 @@ public final class JpaQueryReader {
         String namespace = type == null ? "" : JavaMapperReader.namespace(unit, type);
         String id = methodName + "@" + line;
         List<String> notes = new ArrayList<>();
-        notes.add(nativeQuery ? "EntityManager の " + call.getNameAsString() + " に渡した SQL です。"
+        notes.add(storedProcedure ? "EntityManager の createStoredProcedureQuery で、ストアドプロシージャを呼びます。"
+                : nativeQuery ? "EntityManager の " + call.getNameAsString() + " に渡した SQL です。"
                 : "EntityManager の createQuery に渡した JPQL を、テーブルと列の名前の SQL に置き換えて解析しています。");
         if (guessed) {
             notes.add("クエリの文字列に、ソースから値が決まらない部分があります。その部分は ${式} の形で残しました。");
@@ -582,7 +593,31 @@ public final class JpaQueryReader {
             return statement(file, namespace, id, value, nativeQuery, count.isEmpty() ? null : count, entity, start,
                     end, raw, notes);
         }
-        // @Query(name = ...) か、「エンティティ名.メソッド名」の名前付きクエリ
+        Optional<AnnotationExpr> procedureAnnotation = m.getAnnotations().stream()
+                .filter(a -> a.getName().getIdentifier().equals("Procedure")).findFirst();
+        if (procedureAnnotation.isPresent()) {
+            String procedureQueryName = JavaMapperReader.member(procedureAnnotation.get(), "name")
+                    .map(e -> evaluator.eval(e, ctx)).orElse("").trim();
+            if (!procedureQueryName.isEmpty()) {
+                queryName = procedureQueryName;
+            } else {
+                String procedureName = JavaMapperReader.member(procedureAnnotation.get(), "procedureName")
+                        .or(() -> JavaMapperReader.member(procedureAnnotation.get(), "value"))
+                        .map(e -> evaluator.eval(e, ctx)).orElse("").trim();
+                Named byMethod = entity == null ? null : named.get(entity.entityName() + "." + id);
+                if (procedureName.isEmpty() && (byMethod == null || !procedure(byMethod))) {
+                    procedureName = id;
+                }
+                if (!procedureName.isEmpty()) {
+                    List<String> notes = new ArrayList<>();
+                    notes.add("Spring Data JPA の @Procedure で、ストアドプロシージャ " + procedureName
+                            + " を呼ぶメソッドです。");
+                    return statement(file, namespace, id, callSql(procedureName, m.getParameters().size()), true,
+                            null, entity, start, end, raw, notes);
+                }
+            }
+        }
+        // @Query(name = ...)、@Procedure(name = ...) か、「エンティティ名.メソッド名」の名前付きクエリ
         String name = !queryName.isEmpty() ? queryName : entity == null ? null : entity.entityName() + "." + id;
         Named n = name == null ? null : named.get(name);
         if (n != null) {
@@ -590,12 +625,13 @@ public final class JpaQueryReader {
             namedKeys.putIfAbsent(n.name(), namespace + "." + id);
             List<String> notes = new ArrayList<>();
             notes.add((n.file().toString().endsWith(".xml") ? "orm.xml"
-                    : "エンティティ " + (n.entity() != null ? n.entity().entityName() : "")) + " に書いた名前付きクエリ "
+                    : "エンティティ " + (n.entity() != null ? n.entity().entityName() : "")) + " に書いた名前付き"
+                    + (procedure(n) ? "のストアドプロシージャ " : "クエリ ")
                     + n.name() + " を実行するメソッドです（" + sources.relative(n.file()) + ":" + n.start() + "）。");
             return statement(file, namespace, id, n.query(), n.nativeQuery(), null, entity, start, end,
                     raw + "\n\n// ---- " + sources.relative(n.file()) + ":" + n.start() + " ----\n" + n.raw(), notes);
         }
-        if (query.isPresent() || entity == null) {
+        if (query.isPresent() || procedureAnnotation.isPresent() || entity == null) {
             return null;
         }
         String jpql = DerivedQuery.toJpql(id, entity, entities);
@@ -720,6 +756,37 @@ public final class JpaQueryReader {
                 }
             }
         }
+        for (mybatissqlsearch.xml.XNode q : parent.childElements("named-stored-procedure-query")) {
+            String name = q.attr("name") == null ? "" : q.attr("name").trim();
+            String procedure = q.attr("procedure-name") == null ? "" : q.attr("procedure-name").trim();
+            if (name.isEmpty() || procedure.isEmpty()) {
+                continue;
+            }
+            JpaEntities.Entity e = entity;
+            if (e == null && name.contains(".")) {
+                e = entities.byName(name.substring(0, name.lastIndexOf('.')));
+            }
+            addNamed(named, order, new Named(name, callSql(procedure, q.childElements("parameter").size()), true, file,
+                    q.startLine(), q.endLine(), JavaMapperReader.extract(lines, q.startLine(), q.endLine()), e));
+        }
+    }
+
+    private void addNamed(Map<String, Named> named, List<Named> order, Named n) {
+        if (named.putIfAbsent(n.name(), n) == null) {
+            order.add(n);
+        } else {
+            warn.accept(sources.relative(n.file()) + ":" + n.start() + ": 名前付きクエリの名前が重複しています: " + n.name());
+        }
+    }
+
+    /** ストアドプロシージャを呼ぶ JDBC のエスケープ。引数の数が分からなければ（-1）、括弧を書かない */
+    private static String callSql(String procedure, int parameters) {
+        return "{call " + procedure + (parameters < 0 ? "" : "(" + String.join(", ", java.util.Collections.nCopies(parameters, "?")) + ")") + "}";
+    }
+
+    /** 名前付きのストアドプロシージャか */
+    private static boolean procedure(Named n) {
+        return n.query().startsWith("{call ");
     }
 
     /** 要素の中の文字 */
@@ -742,9 +809,10 @@ public final class JpaQueryReader {
         List<AnnotationExpr> list = new ArrayList<>();
         for (AnnotationExpr a : type.getAnnotations()) {
             String n = a.getName().getIdentifier();
-            if (n.equals("NamedQuery") || n.equals("NamedNativeQuery")) {
+            if (n.equals("NamedQuery") || n.equals("NamedNativeQuery") || n.equals("NamedStoredProcedureQuery")) {
                 list.add(a);
-            } else if (n.equals("NamedQueries") || n.equals("NamedNativeQueries")) {
+            } else if (n.equals("NamedQueries") || n.equals("NamedNativeQueries")
+                    || n.equals("NamedStoredProcedureQueries")) {
                 JavaMapperReader.member(a, "value").ifPresent(v -> {
                     if (v instanceof ArrayInitializerExpr arr) {
                         arr.getValues().forEach(e -> {
@@ -760,19 +828,24 @@ public final class JpaQueryReader {
         }
         for (AnnotationExpr a : list) {
             String name = JavaMapperReader.member(a, "name").map(e -> evaluator.eval(e, ctx)).orElse("");
-            String query = JavaMapperReader.member(a, "query").map(e -> evaluator.eval(e, ctx)).orElse("").trim();
+            String kind = a.getName().getIdentifier();
+            String query;
+            if (kind.equals("NamedStoredProcedureQuery")) {
+                String procedureName = JavaMapperReader.member(a, "procedureName").map(e -> evaluator.eval(e, ctx))
+                        .orElse("").trim();
+                int parameters = JavaMapperReader.member(a, "parameters")
+                        .map(e -> e instanceof ArrayInitializerExpr arr ? arr.getValues().size() : 1).orElse(0);
+                query = procedureName.isEmpty() ? "" : callSql(procedureName, parameters);
+            } else {
+                query = JavaMapperReader.member(a, "query").map(e -> evaluator.eval(e, ctx)).orElse("").trim();
+            }
             if (name.isEmpty() || query.isEmpty()) {
                 continue;
             }
             int start = a.getBegin().map(p -> p.line).orElse(1);
             int end = a.getEnd().map(p -> p.line).orElse(start);
-            Named n = new Named(name, query, a.getName().getIdentifier().equals("NamedNativeQuery"), file, start, end,
-                    JavaMapperReader.extract(lines, start, end), entity);
-            if (named.putIfAbsent(name, n) == null) {
-                order.add(n);
-            } else {
-                warn.accept(sources.relative(file) + ":" + start + ": 名前付きクエリの名前が重複しています: " + name);
-            }
+            addNamed(named, order, new Named(name, query, !kind.equals("NamedQuery"), file, start, end,
+                    JavaMapperReader.extract(lines, start, end), entity));
         }
     }
 

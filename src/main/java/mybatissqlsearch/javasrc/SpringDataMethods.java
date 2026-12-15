@@ -30,12 +30,13 @@ public final class SpringDataMethods {
             Map.entry("JpaRepository", concat(CRUD, DYNAMIC, List.of("saveAndFlush", "saveAllAndFlush",
                     "deleteInBatch", "deleteAllInBatch", "deleteAllByIdInBatch", "getOne", "getById",
                     "getReferenceById"))),
-            Map.entry("JpaRepositoryImplementation", concat(CRUD, DYNAMIC, List.of("delete", "saveAndFlush",
+            Map.entry("JpaRepositoryImplementation", concat(CRUD, DYNAMIC, List.of("delete", "update", "saveAndFlush",
                     "saveAllAndFlush", "deleteInBatch", "deleteAllInBatch", "deleteAllByIdInBatch", "getOne",
                     "getById", "getReferenceById"))),
             Map.entry("QueryByExampleExecutor", DYNAMIC),
-            Map.entry("JpaSpecificationExecutor", concat(DYNAMIC, List.of("delete"))),
-            Map.entry("QuerydslPredicateExecutor", DYNAMIC));
+            Map.entry("JpaSpecificationExecutor", concat(DYNAMIC, List.of("delete", "update"))),
+            Map.entry("QuerydslPredicateExecutor", DYNAMIC),
+            Map.entry("RevisionRepository", List.of("findRevisions", "findLastChangeRevision", "findRevision")));
 
     /** 条件を Example などで渡すメソッドを受け継ぐインターフェース */
     private static final Set<String> DYNAMIC_SOURCES = Set.of("JpaRepository", "JpaRepositoryImplementation",
@@ -149,6 +150,25 @@ public final class SpringDataMethods {
                 if (method.equals("delete") && interfaces.contains("JpaSpecificationExecutor")) {
                     notes.add("Specification を渡す delete では、条件に書いた列は入っていません。");
                 }
+            }
+            case "update" -> {
+                List<String> sets = entities.columns(e).stream().filter(c -> !ids.contains(c)).map(c -> c + " = ?")
+                        .toList();
+                if (sets.isEmpty()) {
+                    return null;
+                }
+                sqls.add("UPDATE " + t + " SET " + String.join(", ", sets));
+                notes.add("Specification を渡す update（Spring Data JPA 4）は、UpdateSpecification に書いた列を更新します。"
+                        + "書いた列は読まないので、主キーのほかのすべての列を更新する列の候補にしています。条件に書いた列は入っていません。");
+            }
+            case "findRevisions", "findLastChangeRevision", "findRevision" -> {
+                // Envers の名前も、Spring Boot では命名の規則を通るので小文字になる
+                String audit = entities.physical(t + "_AUD");
+                sqls.add("SELECT a.*, r.* FROM " + audit + " a JOIN " + entities.physical("REVINFO") + " r ON r."
+                        + entities.physical("REV") + " = a." + entities.physical("REV") + " WHERE "
+                        + String.join(" AND ", ids.stream().map(c -> "a." + c + " = ?").toList()));
+                notes.add("Spring Data Envers の " + method + " は、Hibernate Envers の履歴のテーブルを読みます。テーブルの名前は"
+                        + "既定の「テーブル_AUD」と REVINFO にしました（Spring Boot では小文字）。@AuditTable や設定で変えた名前は読みません。");
             }
             case "deleteInBatch", "deleteAllInBatch", "deleteAllByIdInBatch" -> {
                 sqls.add("DELETE FROM " + t + " WHERE " + (ids.size() == 1 ? ids.get(0) + " IN (?)" : byId));

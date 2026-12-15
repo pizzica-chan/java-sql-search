@@ -223,6 +223,34 @@ class JpaQueryTest {
     }
 
     @Test
+    void specificationUpdate() throws Exception {
+        write("r/RoleRepository.java", "package r; import d.Role; import org.springframework.data.jpa.repository.*;\n"
+                + "public interface RoleRepository extends JpaRepository<Role, Long>, JpaSpecificationExecutor<Role> { }");
+        write("s/RoleService.java", "package s; import r.*;\n"
+                + "public class RoleService { private RoleRepository roles;\n"
+                + "  void run() { roles.update(null); roles.delete((org.springframework.data.jpa.domain.Specification) null); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        // 更新する列は UpdateSpecification に書くので、主キーのほかのすべての列を候補にする
+        assertEquals("UPDATE role SET created_at = ?, code = ?",
+                statement(r, "r.RoleRepository.update").plainSql().replaceAll("\\s+", " "));
+        assertEquals("role(U)", statement(r, "r.RoleRepository.update").tables());
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("update")), r.warnings().toString());
+    }
+
+    @Test
+    void enversRevisions() throws Exception {
+        write("r/RoleRepository.java", "package r; import d.Role; import org.springframework.data.repository.*;\n"
+                + "import org.springframework.data.repository.history.RevisionRepository;\n"
+                + "public interface RoleRepository extends RevisionRepository<Role, Long, Long>, CrudRepository<Role, Long> { }");
+        write("s/RoleService.java", "package s; import r.*;\n"
+                + "public class RoleService { private RoleRepository roles; void run() { roles.findRevisions(1L); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("SELECT a.*, r.* FROM role_aud a JOIN revinfo r ON r.rev = a.rev WHERE a.id = ?",
+                statement(r, "r.RoleRepository.findRevisions").plainSql().replaceAll("\\s+", " "));
+        assertEquals("role_aud(R), revinfo(R)", statement(r, "r.RoleRepository.findRevisions").tables());
+    }
+
+    @Test
     void entityManagerQueries() throws Exception {
         repository("");
         write("s/UserDao.java", "package s; import jakarta.persistence.*; import d.*; import java.util.List;\n"
@@ -292,6 +320,41 @@ class JpaQueryTest {
         assertTrue(list.analysis().columns().containsKey("departments.id"), list.analysis().columns().toString());
         assertTrue(list.analysis().columns().containsKey("users.mail"), list.analysis().columns().toString());
         assertTrue(list.notes().stream().anyMatch(n -> n.contains("2 通りの SQL")), list.notes().toString());
+    }
+
+    @Test
+    void storedProcedures() throws Exception {
+        write("d/Account.java", "package d; import jakarta.persistence.*;\n"
+                + "@Entity @NamedStoredProcedureQuery(name = \"Account.plus1\", procedureName = \"plus1inout\",\n"
+                + "  parameters = { @StoredProcedureParameter(mode = ParameterMode.IN, name = \"arg\", type = Integer.class),\n"
+                + "    @StoredProcedureParameter(mode = ParameterMode.OUT, name = \"res\", type = Integer.class) })\n"
+                + "public class Account { @Id private Long id; }");
+        write("r/AccountRepository.java", "package r; import d.*; import org.springframework.data.repository.*;\n"
+                + "import org.springframework.data.jpa.repository.query.Procedure;\n"
+                + "public interface AccountRepository extends CrudRepository<Account, Long> {\n"
+                + "  @Procedure(name = \"Account.plus1\") Integer plusOneNamed(Integer arg);\n"
+                + "  @Procedure Integer plus1inout(Integer arg);\n"
+                + "  @Procedure(\"archive_accounts\") void archive(int days, String reason);\n"
+                + "}");
+        write("s/AccountDao.java", "package s; import jakarta.persistence.*;\n"
+                + "public class AccountDao { @PersistenceContext private EntityManager em;\n"
+                + "  void run() { em.createStoredProcedureQuery(\"recalc\").execute();\n"
+                + "    em.createNamedStoredProcedureQuery(\"Account.plus1\").execute(); } }");
+        write("s/AccountService.java", "package s; import r.*;\n"
+                + "public class AccountService { private AccountRepository repo;\n"
+                + "  void run() { repo.plusOneNamed(1); repo.plus1inout(1); repo.archive(1, \"x\"); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("{call plus1inout(?, ?)}", statement(r, "r.AccountRepository.plusOneNamed").plainSql());
+        assertEquals("{call plus1inout(?)}", statement(r, "r.AccountRepository.plus1inout").plainSql());
+        assertEquals("{call archive_accounts(?, ?)}", statement(r, "r.AccountRepository.archive").plainSql());
+        assertTrue(statement(r, "r.AccountRepository.archive").analysis().routines().contains("archive_accounts"),
+                statement(r, "r.AccountRepository.archive").analysis().toString());
+        assertEquals("{call recalc}", statement(r, "s.AccountDao.run@3").plainSql());
+        // createNamedStoredProcedureQuery は、名前付きのストアドプロシージャを使う文の呼び出し元にする
+        assertEquals(List.of("AccountService.run", "AccountDao.run"),
+                statement(r, "r.AccountRepository.plusOneNamed").callers().stream().map(c -> c.method()).toList());
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("plus1") || w.contains("archive")),
+                r.warnings().toString());
     }
 
     @Test

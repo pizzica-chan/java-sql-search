@@ -544,4 +544,5 @@
   - shopizer で確かめて、次を直した。リポジトリの部品（`CategoryRepositoryCustom` と `CategoryRepositoryImpl`）のメソッドを、メソッドの名前のクエリ（`countProductsByCategories`）にしていたのと、SQL の見つからない呼び出しの警告に出していた。`JpaRepository` の `flush` の呼び出しも同じ警告に出していた
   - shopizer の `CategoryRepositoryImpl` のように、`if` と `else` の両方で `StringBuilder` に JPQL を足すクエリは、すべての側の文字列をつなげて構文解析できない文にしていた。`EntityManager` のクエリは、分かれ道の側ごとに SQL を作って解析するようにした（`ExprEvaluator.useIfBranch`）。`createNamedQuery` の見つからない名前の警告が、`orm.xml` を読まないと書いていたのも直した
   - shopizer の `@Query` の 22 件が構文解析できず、推定で読んでいた。Spring Data の `like %?2%` と、Hibernate のネイティブ SQL の `{h-schema}` が原因だったので、どちらも外して解析するようにした。shopizer の JPA の文は、すべて構文解析できるようになった
+  - spring-data-examples の jpa で確かめて、次を足した。`@Procedure` と `@NamedStoredProcedureQuery` のストアドプロシージャ（前は SQL の見つからない呼び出しの警告に出ていた）、Specification を渡す `update`、Spring Data Envers の `findRevisions`
   - まだ読まないもの: Criteria API、`orm.xml` に書いたテーブルと列の対応。README の「対応する JPA の書き方」に書いた
