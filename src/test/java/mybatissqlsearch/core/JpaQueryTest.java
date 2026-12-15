@@ -286,6 +286,8 @@ class JpaQueryTest {
         SqlStatement role = statement(r, "d.Role.byCode");
         assertEquals("select r.* from role r where r.code = :c", role.plainSql().replaceAll("\\s+", " "));
         assertEquals(List.of("ReportDao.role"), role.callers().stream().map(c -> c.method()).toList());
+        // 画面の「Java N ファイル」には orm.xml を数えない（UserRepository と、名前付きクエリを書いた UserAccount）
+        assertEquals(2, r.javaFiles());
         assertTrue(r.warnings().stream().noneMatch(w -> w.contains("orm.xml") || w.contains("見つからない名前付きクエリ")),
                 r.warnings().toString());
     }

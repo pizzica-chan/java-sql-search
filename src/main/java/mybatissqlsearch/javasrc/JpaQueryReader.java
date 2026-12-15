@@ -71,7 +71,7 @@ public final class JpaQueryReader {
         this.evaluator = new ExprEvaluator(sources);
     }
 
-    /** 文を読めたリポジトリとエンティティのファイルの数 */
+    /** 文を読めた Java のソース（リポジトリ、エンティティ、EntityManager を呼んだクラス）の数 */
     public int fileCount() {
         return repositoryFiles;
     }
@@ -176,7 +176,8 @@ public final class JpaQueryReader {
             files.add(n.file());
         }
         readEntityManagerCalls(javaFiles, out, files);
-        repositoryFiles = files.size();
+        // 画面の「Java N ファイル」に出す数なので、orm.xml は数えない
+        repositoryFiles = (int) files.stream().filter(f -> f.toString().endsWith(".java")).count();
         return out;
     }
 

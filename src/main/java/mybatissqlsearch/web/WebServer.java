@@ -487,7 +487,8 @@ final class WebServer {
         m.put("annotated", textWithRanges(s.annotatedSql(), query));
         m.put("plain", textWithRanges(s.plainSql(), query));
         m.put("raw", textWithRanges(s.rawSource(), query));
-        m.put("rawLang", s.source() == SqlStatement.Source.XML ? "xml" : "java");
+        // JPA の文は orm.xml にも書けるので、ソースの種類ではなくファイルの拡張子で決める
+        m.put("rawLang", s.file().getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".xml") ? "xml" : "java");
         sendJson(ex, 200, m);
     }
 
