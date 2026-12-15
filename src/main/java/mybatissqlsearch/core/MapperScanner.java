@@ -141,11 +141,11 @@ public final class MapperScanner {
                 "Java のソースを読み込み中: " + n + " / " + files.java().size()));
         resolved.addAll(fromJava);
 
-        // JPA のクエリ（Spring Data JPA のリポジトリと、エンティティの名前付きクエリ）
+        // JPA のクエリ（Spring Data JPA のリポジトリ、エンティティと orm.xml の名前付きクエリ、EntityManager に渡したクエリ）
         JpaEntities jpaEntities = new JpaEntities(sources, files.java(), jpaSnakeCase(files.properties()));
         JpaQueryReader jpaReader = new JpaQueryReader(sources, jpaEntities, warnings::add);
         report.accept("JPA のクエリを読み込み中");
-        resolved.addAll(jpaReader.read(files.java()));
+        resolved.addAll(jpaReader.read(files.java(), files.xml()));
 
         LibraryMappers.Result library = LibraryMappers.find(sources, files.java(), config.mybatisPlusNaming());
         LibraryReport.warn(library, warnings);

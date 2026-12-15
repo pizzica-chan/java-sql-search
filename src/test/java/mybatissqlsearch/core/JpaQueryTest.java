@@ -253,4 +253,40 @@ class JpaQueryTest {
         assertEquals(SqlStatement.Source.ANNOTATION,
                 statement(r, "m.OrderRepository.findByUserId").source());
     }
+
+    @Test
+    void ormXmlNamedQueries() throws Exception {
+        repository("List<UserAccount> byCity(String city);");
+        write("src/main/resources/META-INF/orm.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                + "<entity-mappings xmlns=\"https://jakarta.ee/xml/ns/persistence/orm\" version=\"3.0\">\n"
+                + "  <package>d</package>\n"
+                + "  <named-query name=\"Role.byCode\">\n"
+                + "    <query>select r from Role r where r.code = :c</query>\n"
+                + "  </named-query>\n"
+                + "  <named-native-query name=\"Report.monthly\">\n"
+                + "    <query><![CDATA[select count(*) from users where created_at < ?]]></query>\n"
+                + "  </named-native-query>\n"
+                + "  <entity class=\"UserAccount\">\n"
+                + "    <named-query name=\"User.byCity\"><query>select u from User u where u.address.city = :city</query>"
+                + "</named-query>\n"
+                + "  </entity>\n"
+                + "</entity-mappings>\n");
+        write("s/ReportDao.java", "package s; import jakarta.persistence.*;\n"
+                + "public class ReportDao { private EntityManager em;\n"
+                + "  public Object monthly() { return em.createNamedQuery(\"Report.monthly\").getSingleResult(); }\n"
+                + "  public Object role() { return em.createNamedQuery(\"Role.byCode\").getSingleResult(); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        // リポジトリのメソッドと同じ名前の名前付きクエリは、そのメソッドの文にする
+        assertEquals("select u.* from users u where u.city = :city", sql(r, "byCity"));
+        // エンティティの分からない名前付きクエリは、名前の最後の . の前を namespace にする
+        SqlStatement monthly = statement(r, "Report.monthly");
+        assertTrue(monthly.plainSql().contains("from users"), monthly.plainSql());
+        assertEquals(List.of("ReportDao.monthly"), monthly.callers().stream().map(c -> c.method()).toList());
+        assertEquals(7, monthly.startLine());
+        SqlStatement role = statement(r, "d.Role.byCode");
+        assertEquals("select r.* from role r where r.code = :c", role.plainSql().replaceAll("\\s+", " "));
+        assertEquals(List.of("ReportDao.role"), role.callers().stream().map(c -> c.method()).toList());
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("orm.xml") || w.contains("見つからない名前付きクエリ")),
+                r.warnings().toString());
+    }
 }

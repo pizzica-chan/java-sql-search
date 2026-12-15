@@ -86,13 +86,14 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 | 共通のリポジトリ（`@NoRepositoryBean` を付けた `BaseRepository<T, ID>` など） | そこに書いた `@Query` やメソッドの名前のクエリは、継承したリポジトリごとに、そのエンティティのクエリとして読む。これも呼び出し元が見つかったものだけを一覧に出す |
 | `EntityManager` と Hibernate の `Session` の `createQuery`、`createNativeQuery` | 渡した文字列を、Provider の SQL と同じ規則で読む（定数、連結、`StringBuilder` など）。文の namespace は呼んだクラス、id は `byMail@42` のように「メソッドの名前@行」になり、呼んだメソッドが呼び出し元になる。`createNamedQuery` を呼んだ所は、その名前付きクエリの文の呼び出し元にする |
 | `@NamedQuery`、`@NamedNativeQuery` | `UserRepository.findByEmail` のように、リポジトリのメソッドに対応する名前のクエリは、そのメソッドの文として読む。対応するメソッドの無いクエリは、エンティティのクラスを namespace にした文として読む |
+| `orm.xml` の `named-query`、`named-native-query` | ルートの要素が `entity-mappings` の XML を、ファイルの名前にかかわらず読む。エンティティは、`entity` 要素の `class` か、名前の最後の「.」の前（`User.byCity` なら `User`）で決める。決まらないときは、名前の最後の「.」の前を namespace にした文として読む。リポジトリのメソッドとの対応は `@NamedQuery` と同じ |
 
 次のものはまだ読みません。
 
 - `JpaRepository<User, Long>` のように、Spring Data の型の変数から呼んだメソッド。リポジトリの型が分からないので、呼び出し元に出ない
 - `cascade` を書いた関連のエンティティを、`save` や削除で一緒に書き込むこと
 - Criteria API で組み立てたクエリと、`EntityManager` に渡した値の分からない文字列。呼んでいる所を警告に出す
-- `orm.xml` に書いた名前付きクエリとテーブルの対応。`createNamedQuery` に渡した名前の名前付きクエリが見つからないときは、警告に出す
+- `orm.xml` に書いたテーブルと列の対応（`table`、`column` など）。名前付きクエリは読む。`createNamedQuery` に渡した名前の名前付きクエリが見つからないときは、警告に出す
 - フィールドではなく getter にアノテーションを書いたエンティティの列
 - UPDATE と DELETE の JPQL で関連をたどる式。関連のテーブルは文のテーブルに入らないので、「注意」に表示する
 

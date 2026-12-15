@@ -538,4 +538,5 @@
 - 結果: mapper XML の確認では新しい指摘は無かった。JPA の `@Query`、メソッド名から作るクエリ、名前付きクエリを読むようにした（`JpaQueryTest`）
   - そのあと、`JpaRepository` から受け継ぐ `save` や `findById` と、共通のリポジトリに書いたメソッドも、呼び出し元が見つかったものを文にするようにした
   - `EntityManager` の `createQuery`、`createNativeQuery`、`createNamedQuery` も読むようにした。名前が Repository で終わるだけの MyBatis の mapper は、JPA のリポジトリにしない
-  - まだ読まないもの: Criteria API、`orm.xml`、getter にアノテーションを書いたエンティティ。README の「対応する JPA の書き方」に書いた
+  - `orm.xml` の `named-query` と `named-native-query` も読むようにした。テーブルと列の対応は、まだアノテーションからだけ読む
+  - まだ読まないもの: Criteria API、`orm.xml` に書いたテーブルと列の対応、getter にアノテーションを書いたエンティティ。README の「対応する JPA の書き方」に書いた

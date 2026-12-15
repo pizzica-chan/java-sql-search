@@ -100,14 +100,20 @@ public final class JpaQueryReader {
         return entityManager.contains(statement);
     }
 
-    /** 名前付きクエリ（エンティティに書いた @NamedQuery） */
+    /** 名前付きクエリ（エンティティに書いた @NamedQuery と、orm.xml の named-query）。entity は orm.xml で決まらなければ null */
     private record Named(String name, String query, boolean nativeQuery, Path file, int start, int end, String raw,
                          JpaEntities.Entity entity) {
     }
 
-    public List<ResolvedStatement> read(List<Path> javaFiles) {
+    /**
+     * @param xmlFiles 読み込んだフォルダの XML。orm.xml（ルートが entity-mappings）の名前付きクエリを読む
+     */
+    public List<ResolvedStatement> read(List<Path> javaFiles, List<Path> xmlFiles) {
         Map<String, Named> named = new HashMap<>();
         List<Named> namedOrder = new ArrayList<>();
+        for (Path file : xmlFiles) {
+            readOrmXml(file, named, namedOrder);
+        }
         List<JavaSources.TypeLocation> repositories = new ArrayList<>();
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
@@ -153,14 +159,19 @@ public final class JpaQueryReader {
             if (used.contains(n)) {
                 continue;
             }
-            String prefix = n.entity().entityName() + ".";
+            // orm.xml の名前付きクエリは、名前の「エンティティ名.」でエンティティを決める。決まらなければ、名前の最後の . の前を namespace にする
+            int dot = n.name().lastIndexOf('.');
+            String prefix = n.entity() != null ? n.entity().entityName() + "." : dot > 0 ? n.name().substring(0, dot + 1) : "";
             String id = n.name().startsWith(prefix) ? n.name().substring(prefix.length()) : n.name();
+            String namespace = n.entity() != null ? n.entity().className()
+                    : prefix.isEmpty() ? "orm" : prefix.substring(0, prefix.length() - 1);
             List<String> notes = new ArrayList<>();
-            notes.add("エンティティに書いた名前付きクエリ " + n.name() + " です。この名前のメソッドを持つリポジトリが見つからないので、"
-                    + "namespace はエンティティのクラスにしました。呼び出し元は、EntityManager の createNamedQuery に"
-                    + "この名前を渡している所です。");
-            namedKeys.put(n.name(), n.entity().className() + "." + id);
-            out.add(statement(n.file(), n.entity().className(), id, n.query(), n.nativeQuery(), null, n.entity(),
+            notes.add((n.file().toString().endsWith(".xml") ? "orm.xml " : "エンティティ") + "に書いた名前付きクエリ " + n.name()
+                    + " です。この名前のメソッドを持つリポジトリが見つからないので、namespace は"
+                    + (n.entity() != null ? "エンティティのクラスにしました。" : "名前の最後の . の前にしました。")
+                    + "呼び出し元は、EntityManager の createNamedQuery にこの名前を渡している所です。");
+            namedKeys.put(n.name(), namespace + "." + id);
+            out.add(statement(n.file(), namespace, id, n.query(), n.nativeQuery(), null, n.entity(),
                     n.start(), n.end(), n.raw(), notes));
             files.add(n.file());
         }
@@ -506,6 +517,71 @@ public final class JpaQueryReader {
             notes.add("Spring Data JPA は、条件に合うエンティティを読んでから 1 件ずつ削除します。");
         }
         return statement(file, namespace, id, jpql, false, null, entity, start, end, raw, notes);
+    }
+
+    /** orm.xml のルートの要素 */
+    private static final java.util.regex.Pattern ORM_ROOT = java.util.regex.Pattern.compile("<entity-mappings[\\s>]");
+
+    /** orm.xml の named-query と named-native-query を読む。entity 要素の中に書いたものも読む */
+    private void readOrmXml(Path file, Map<String, Named> named, List<Named> order) {
+        String text;
+        try {
+            text = JavaSources.decode(java.nio.file.Files.readAllBytes(file));
+        } catch (java.io.IOException e) {
+            return;
+        }
+        if (!ORM_ROOT.matcher(text).find()) {
+            return;
+        }
+        mybatissqlsearch.xml.XNode root;
+        try {
+            root = mybatissqlsearch.xml.XmlLoader.parseText(text, file.toUri().toString());
+        } catch (java.io.IOException | org.xml.sax.SAXException e) {
+            warn.accept(sources.relative(file) + ": orm.xml を XML として解析できません: " + e.getMessage());
+            return;
+        }
+        String[] lines = text.split("\\r\\n|\\n|\\r", -1);
+        String pkg = root.childElements("package").stream().map(JpaQueryReader::textOf).findFirst().orElse("").trim();
+        readOrmQueries(file, lines, root, null, named, order);
+        for (mybatissqlsearch.xml.XNode e : root.childElements("entity")) {
+            String cls = e.attr("class") == null ? "" : e.attr("class").trim();
+            JpaEntities.Entity entity = entities.byClass(cls.contains(".") || pkg.isEmpty() ? cls : pkg + "." + cls);
+            readOrmQueries(file, lines, e, entity, named, order);
+        }
+    }
+
+    private void readOrmQueries(Path file, String[] lines, mybatissqlsearch.xml.XNode parent,
+                                JpaEntities.Entity entity, Map<String, Named> named, List<Named> order) {
+        for (String element : List.of("named-query", "named-native-query")) {
+            for (mybatissqlsearch.xml.XNode q : parent.childElements(element)) {
+                String name = q.attr("name") == null ? "" : q.attr("name").trim();
+                String query = q.childElements("query").stream().map(JpaQueryReader::textOf).findFirst().orElse("")
+                        .trim();
+                if (name.isEmpty() || query.isEmpty()) {
+                    continue;
+                }
+                JpaEntities.Entity e = entity;
+                if (e == null && name.contains(".")) {
+                    e = entities.byName(name.substring(0, name.lastIndexOf('.')));
+                }
+                Named n = new Named(name, query, element.equals("named-native-query"), file, q.startLine(),
+                        q.endLine(), JavaMapperReader.extract(lines, q.startLine(), q.endLine()), e);
+                if (named.putIfAbsent(name, n) == null) {
+                    order.add(n);
+                } else {
+                    warn.accept(sources.relative(file) + ":" + q.startLine() + ": 名前付きクエリの名前が重複しています: " + name);
+                }
+            }
+        }
+    }
+
+    /** 要素の中の文字 */
+    private static String textOf(mybatissqlsearch.xml.XNode node) {
+        StringBuilder sb = new StringBuilder();
+        for (mybatissqlsearch.xml.XNode c : node.children()) {
+            sb.append(c.isText() ? c.text() : textOf(c));
+        }
+        return sb.toString();
     }
 
     /** エンティティの @NamedQuery、@NamedNativeQuery と、それを並べた @NamedQueries などを読む */
