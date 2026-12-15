@@ -259,6 +259,8 @@ public final class JavaMapperReader {
         Optional<Expression> typeExpr = member(a, "type").or(() -> member(a, "value"));
         String sql = "";
         MethodDeclaration providerBody = null;
+        // if と else で足す句が分かれるときの、分かれ道の側ごとの SQL（最初が表示する SQL）
+        List<String> branchSqls = List.of("");
         if (typeExpr.isEmpty() || !(typeExpr.get() instanceof ClassExpr classExpr)) {
             notes.add("Provider のクラスが指定されていません（設定の defaultSqlProviderType を使う書き方）。SQL を推定できません。");
         } else {
@@ -291,11 +293,13 @@ public final class JavaMapperReader {
                     evaluator.takeGuessed();
                     evaluator.takeBranched();
                     // this は Provider に指定したクラス。親クラスのメソッドから呼ぶ table() なども、子クラスで上書きしたものを使う
-                    sql = evaluator.evalMethod(body, new ExprEvaluator.Ctx(p.unit(), p.type(), body, provider.get()));
+                    ExprEvaluator.Ctx providerCtx = new ExprEvaluator.Ctx(p.unit(), p.type(), body, provider.get());
+                    branchSqls = evaluator.eachIfBranch(() -> evaluator.evalMethod(body, providerCtx));
+                    sql = branchSqls.get(0);
                     boolean guessed = evaluator.takeGuessed();
                     boolean branched = evaluator.takeBranched();
                     notes.add("Provider のメソッド " + p.type().getNameAsString() + "#" + body.getNameAsString()
-                            + " のソースから推定した SQL です。if の中で足す句も、すべて含めています。"
+                            + " のソースから推定した SQL です。else の無い if の中で足す句も、すべて含めています。"
                             + (hasLoop(body) ? "ループの中で足す句は、繰り返しの回数が決まらないので 1 回分だけ含めています。" : "")
                             + (guessed ? "ソースから値が決まらない部分は ${式} の形で残しました。" : "")
                             + (branched ? BRANCHED_NOTE : ""));
@@ -312,7 +316,19 @@ public final class JavaMapperReader {
         if (formatted.startsWith("<script>")) {
             resolved = resolveScript(namespace, formatted, location, databaseId, notes);
         } else {
-            resolved = new SqlResolver.Resolved(formatted, formatted, withAlternatives(formatted, sql));
+            List<String> variants = withAlternatives(formatted, sql);
+            for (String other : branchSqls.subList(1, branchSqls.size())) {
+                String otherFormatted = SqlText.format(resolver.substituteConfig(other));
+                for (String v : withAlternatives(otherFormatted, other)) {
+                    if (!variants.contains(v)) {
+                        variants.add(v);
+                    }
+                }
+            }
+            if (branchSqls.size() > 1) {
+                notes.add(ExprEvaluator.ifBranchesNote(branchSqls.size()));
+            }
+            resolved = new SqlResolver.Resolved(formatted, formatted, variants);
         }
         resolved = withSelectKey(method, ctx, resolved);
         addMethodNotes(method, notes);

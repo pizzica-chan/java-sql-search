@@ -125,18 +125,46 @@ final class ExprEvaluator {
         return g;
     }
 
+    /** if と else で分かれる文字列を、分かれ道の側ごとに読む数の上限 */
+    static final int MAX_IF_BRANCHES = 8;
+
     /**
-     * if と else の両方で同じ変数に足すとき、index 番目の側だけを使うようにする。-1 で、すべての側を使う読み方に戻す。
-     * 分かれ道の側ごとに値を読み、それぞれを SQL の候補にするのに使う
+     * if と else（else if を含む）の両方で同じ変数に足すときに、分かれ道の側ごとに eval で値を読む。k 番目の値は、
+     * それぞれの if の連なりで k 番目の側（足りなければ最後の側）を通ったときの値で、同じ値は 1 つにする。
+     * else の無い if の中で足す値は、どの値にも含める。すべての側をつなげると文にならない
+     * （WHERE a IS NULL JOIN ... や ORDER BY a ASC ORDER BY a DESC）ので、側ごとに SQL の候補にするのに使う
+     *
+     * @return 1 つ以上の値。最初の値は、それぞれの if の最初の側の値
      */
-    void useIfBranch(int index) {
-        ifBranch = index;
-        ifBranches = 0;
+    List<String> eachIfBranch(java.util.function.Supplier<String> eval) {
+        List<String> values = new ArrayList<>();
+        try {
+            useIfBranch(0);
+            values.add(eval.get());
+            int branches = Math.min(ifBranches, MAX_IF_BRANCHES);
+            for (int k = 1; k < branches; k++) {
+                useIfBranch(k);
+                String value = eval.get();
+                if (!values.contains(value)) {
+                    values.add(value);
+                }
+            }
+        } finally {
+            useIfBranch(-1);
+        }
+        return values;
     }
 
-    /** {@link #useIfBranch} を使ってから読んだ値の、いちばん多い分かれ道の数。分かれ道が無ければ 0 */
-    int ifBranches() {
-        return ifBranches;
+    /** {@link #eachIfBranch} で n 通りの値を読んだ文の注記 */
+    static String ifBranchesNote(int n) {
+        return "if と else で足す文字列が分かれるので、分かれ道の側ごとに " + n + " 通りの SQL を作り、"
+                + "すべてのテーブルと列を解析に含めています。表示しているのは、それぞれの if の最初の側の SQL です。";
+    }
+
+    /** if と else の両方で同じ変数に足すとき、index 番目の側だけを使うようにする。-1 で、すべての側を使う読み方に戻す */
+    private void useIfBranch(int index) {
+        ifBranch = index;
+        ifBranches = 0;
     }
 
     /** 前回呼んでから、条件演算子か switch 式でほかの値を捨てたかを返し、記録を消す。 */

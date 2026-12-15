@@ -190,9 +190,6 @@ public final class JpaQueryReader {
         return out;
     }
 
-    /** if と else で分かれる文字列を、分かれ道の側ごとに読む数の上限 */
-    private static final int MAX_IF_BRANCHES = 8;
-
     /** EntityManager と Hibernate の Session の、クエリを作るメソッド */
     private static final java.util.Set<String> QUERY_METHODS = java.util.Set.of("createQuery", "createNativeQuery",
             "createSQLQuery", "createNamedQuery", "createStoredProcedureQuery", "createNamedStoredProcedureQuery");
@@ -267,22 +264,8 @@ public final class JpaQueryReader {
         evaluator.takeGuessed();
         evaluator.takeBranched();
         // if と else で足す文字列が分かれるときは、分かれ道の側ごとに読む（そのままつなげると文にならない）
-        String value;
-        List<String> others = new ArrayList<>();
-        try {
-            evaluator.useIfBranch(0);
-            value = evaluator.eval(call.getArgument(0), ctx).trim();
-            int branches = Math.min(evaluator.ifBranches(), MAX_IF_BRANCHES);
-            for (int k = 1; k < branches; k++) {
-                evaluator.useIfBranch(k);
-                String other = evaluator.eval(call.getArgument(0), ctx).trim();
-                if (!other.equals(value) && !others.contains(other)) {
-                    others.add(other);
-                }
-            }
-        } finally {
-            evaluator.useIfBranch(-1);
-        }
+        List<String> others = new ArrayList<>(evaluator.eachIfBranch(() -> evaluator.eval(call.getArgument(0), ctx).trim()));
+        String value = others.remove(0);
         boolean guessed = evaluator.takeGuessed();
         boolean branched = evaluator.takeBranched();
         String code = line <= lines.length ? lines[line - 1].strip() : "";
@@ -331,8 +314,7 @@ public final class JpaQueryReader {
             for (String other : others) {
                 variants.add(toSql(other, nativeQuery, null, file, notes));
             }
-            notes.add("if と else で足す文字列が分かれるので、分かれ道の側ごとに " + variants.size() + " 通りの SQL を作り、"
-                    + "すべてのテーブルと列を解析に含めています。表示しているのは、それぞれの if の最初の側の SQL です。");
+            notes.add(ExprEvaluator.ifBranchesNote(variants.size()));
             s = new ResolvedStatement(s.file(), s.relativePath(), s.namespace(), s.id(), s.type(), s.databaseId(),
                     s.source(), s.startLine(), s.endLine(), new SqlResolver.Resolved(s.resolved().annotated(),
                     s.resolved().plain(), variants), s.raw(), notes);

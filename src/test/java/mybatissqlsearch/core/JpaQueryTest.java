@@ -290,9 +290,11 @@ class JpaQueryTest {
         assertEquals(List.of("UserDao.active"),
                 statement(r, "d.UserAccount.findActive").callers().stream().map(c -> c.method()).toList());
         // Criteria API のクエリと、見つからない名前付きクエリは警告に出す
-        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("Criteria API") && w.contains("1 か所") && w.contains("s/UserDao.java:16")),
+        // 警告のパスの区切りは OS のもの（Windows では \）なので、/ にそろえて比べる
+        List<String> warnings = r.warnings().stream().map(w -> w.replace('\\', '/')).toList();
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("Criteria API") && w.contains("1 か所") && w.contains("s/UserDao.java:16")),
                 r.warnings().toString());
-        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("見つからない名前付きクエリ")
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("見つからない名前付きクエリ")
                 && w.contains("s/UserDao.java:17")), r.warnings().toString());
         assertTrue(r.warnings().stream().noneMatch(w -> w.contains("UserDao の byMail")), r.warnings().toString());
     }
