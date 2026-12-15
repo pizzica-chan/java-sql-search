@@ -319,4 +319,61 @@ class JpaQueryTest {
                 statement(r, "p.ItemRepository.findByKeyIn").plainSql().replaceAll("\\s+", " "));
         assertTrue(r.warnings().stream().noneMatch(w -> w.contains("Item")), r.warnings().toString());
     }
+
+    @Test
+    void relationsWithoutJoinTableNames() throws Exception {
+        // 片方向の OneToMany に @JoinColumn を書くと、関連先のテーブルの外部キーで結ぶ（spring-petclinic の Owner.pets）
+        write("o/Owner.java", "package o; import jakarta.persistence.*; import java.util.*;\n"
+                + "@Entity @Table(name = \"owners\") public class Owner { @Id private Integer id;\n"
+                + "  @OneToMany(cascade = CascadeType.ALL) @JoinColumn(name = \"owner_id\") private List<Pet> pets;\n"
+                + "  @ManyToMany @JoinTable(name = \"owner_tags\", joinColumns = @JoinColumn(name = \"oid\"),\n"
+                + "      inverseJoinColumns = { @JoinColumn(name = \"tid\") }) private Set<Tag> tags;\n"
+                + "  @ManyToMany private Set<Club> clubs; }");
+        write("o/Pet.java", "package o; import jakarta.persistence.*;\n"
+                + "@Entity @Table(name = \"pets\") public class Pet { @Id private Integer id; private String name; }");
+        write("o/Tag.java", "package o; import jakarta.persistence.*;\n"
+                + "@Entity public class Tag { @Id private Integer id; }");
+        write("o/Club.java", "package o; import jakarta.persistence.*; import java.util.*;\n"
+                + "@Entity public class Club { @Id private Integer id; @ManyToMany(mappedBy = \"clubs\") private Set<Owner> members; }");
+        write("o/OwnerRepository.java", "package o; import org.springframework.data.repository.Repository;\n"
+                + "import org.springframework.data.jpa.repository.Query; import org.springframework.data.domain.*;\n"
+                + "import java.util.*;\n"
+                + "public interface OwnerRepository extends Repository<Owner, Integer> {\n"
+                + "  @Query(\"select o from Owner o join o.pets p where p.name = :n\") List<Owner> byPet(String n);\n"
+                + "  @Query(\"select o from Owner o join o.tags t join o.clubs c\") List<Owner> tagged();\n"
+                + "  List<Owner> findAll();\n"
+                + "  Page<Owner> findAll(Pageable pageable);\n"
+                + "  Owner save(Owner owner); }");
+        write("o/OwnerService.java", "package o; public class OwnerService { private OwnerRepository repo;\n"
+                + "  void run() { repo.findAll(); repo.save(null); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("select o.* from owners o join pets p ON p.owner_id = o.id where p.name = :n",
+                statement(r, "o.OwnerRepository.byPet").plainSql().replaceAll("\\s+", " "));
+        String tagged = statement(r, "o.OwnerRepository.tagged").plainSql().replaceAll("\\s+", " ");
+        // @JoinTable の joinColumns と inverseJoinColumns の列を使う
+        assertTrue(tagged.contains("t.id IN (SELECT jt1.tid FROM owner_tags jt1 WHERE jt1.oid = o.id)"), tagged);
+        // Spring Boot の既定の結合のテーブルは「テーブル_フィールド」、関連を持つ側の列は mappedBy のフィールドの名前から作る
+        assertTrue(tagged.contains("c.id IN (SELECT jt2.clubs_id FROM owners_clubs jt2 WHERE jt2.members_id = o.id)"),
+                tagged);
+        // Repository だけを継承して書いた findAll と save は、受け継ぐメソッドと同じ SQL にし、引数の違う findAll は 1 つにまとめる
+        SqlStatement findAll = statement(r, "o.OwnerRepository.findAll");
+        assertEquals("SELECT x.* FROM owners x", findAll.plainSql().replaceAll("\\s+", " "));
+        assertEquals(List.of("OwnerService.run"), findAll.callers().stream().map(c -> c.method()).toList());
+        String save = statement(r, "o.OwnerRepository.save").plainSql().replaceAll("\\s+", " ");
+        assertTrue(save.contains("UPDATE pets SET owner_id = ? WHERE id = ?"), save);
+        assertTrue(save.contains("INSERT INTO owner_tags (oid, tid) VALUES (?, ?)"), save);
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("重複")), r.warnings().toString());
+    }
+
+    @Test
+    void ormXmlQueryWithoutEntityUsedByQueryName() throws Exception {
+        repository("@Query(name = \"Reports.all\") List<Object> reports();");
+        write("src/main/resources/META-INF/orm.xml", "<entity-mappings>\n"
+                + "  <named-native-query name=\"Reports.all\"><query>select * from reports</query></named-native-query>\n"
+                + "</entity-mappings>\n");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("reports(R)", tables(r, "reports"));
+        assertTrue(statement(r, "r.UserRepository.reports").notes().stream()
+                .anyMatch(n -> n.startsWith("orm.xml に書いた名前付きクエリ Reports.all")), r.warnings().toString());
+    }
 }

@@ -199,6 +199,9 @@ public final class Jpql {
         if (f.column() != null) {
             return alias + "." + targetId + " = " + ownerAlias + "." + f.column();
         }
+        if (f.targetColumn() != null && target != null) {
+            return alias + "." + f.targetColumn() + " = " + ownerAlias + "." + ownerId;
+        }
         if (f.mappedBy() != null && target != null) {
             JpaEntities.Field back = target.field(f.mappedBy());
             if (back != null && back.column() != null) {
@@ -232,8 +235,7 @@ public final class Jpql {
         String jt = "jt" + (++counter);
         String ownerColumn = inverse ? otherColumn : owningColumn;
         String targetColumn = inverse ? owningColumn : otherColumn;
-        notes.add("多対多の関連 " + f.name() + " の結合のテーブル " + table + " を足しました。"
-                + (join.named() ? "" : "テーブルの名前と") + "結合の列の名前は、JPA の既定の名前から推定しています。");
+        notes.add("関連 " + f.name() + " の結合のテーブル " + table + " を足しました。" + join.guessNote());
         // 結合のテーブルは、ON の条件の副問い合わせで使う
         return alias + "." + idColumn(target) + " IN (SELECT " + jt + "." + targetColumn + " FROM " + table + " " + jt
                 + " WHERE " + jt + "." + ownerColumn + " = " + ownerAlias + "." + idColumn(owner) + ")";

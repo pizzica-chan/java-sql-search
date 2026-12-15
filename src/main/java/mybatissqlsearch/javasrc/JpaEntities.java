@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.ArrayInitializerExpr;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import java.nio.file.Path;
@@ -45,10 +46,15 @@ public final class JpaEntities {
      * @param collection コレクションか（OneToMany、ManyToMany、要素のコレクション）
      * @param embedded   埋め込みのクラスのフィールドか（@Embedded、@EmbeddedId）
      * @param mappedBy   OneToMany などの mappedBy に書いた、関連先のフィールドの名前。無ければ null
-     * @param joinTable  ManyToMany の結合のテーブル。無ければ null
+     * @param joinTable  @JoinTable に書いた結合のテーブルの名前。無ければ null
+     * @param joinColumn @JoinTable の joinColumns に書いた、関連を持つ側のエンティティを指す列。無ければ null
+     * @param inverseJoinColumn @JoinTable の inverseJoinColumns に書いた、関連先のエンティティを指す列。無ければ null
+     * @param targetColumn mappedBy を書かない @OneToMany に @JoinColumn を書いたときの、関連先のテーブルの外部キーの列。
+     *                     結合のテーブルを使わず、関連先のテーブルのこの列で結ぶ。無ければ null
      */
     public record Field(String name, String column, String target, boolean collection, boolean embedded,
-                        String mappedBy, String joinTable) {
+                        String mappedBy, String joinTable, String joinColumn, String inverseJoinColumn,
+                        String targetColumn) {
         public boolean relation() {
             return target != null && !embedded;
         }
@@ -378,28 +384,47 @@ public final class JpaEntities {
             embedded = true;
         }
         if (embedded) {
-            return new Field(name, null, qualify(typeName, unit, parts.keySet()), false, true, null, null);
+            return new Field(name, null, qualify(typeName, unit, parts.keySet()), false, true, null, null, null, null,
+                    null);
         }
         if (relation != null) {
             String mappedBy = annotation(anns, relation).flatMap(a -> JavaMapperReader.member(a, "mappedBy"))
                     .map(e -> evaluator.eval(e, ctx)).filter(s -> !s.isBlank()).orElse(null);
             String target = annotation(anns, relation).flatMap(a -> JavaMapperReader.member(a, "targetEntity"))
                     .map(e -> e.toString().replaceFirst("\\.class$", "")).orElse(typeName);
-            String joinTable = annotation(anns, "JoinTable").flatMap(a -> JavaMapperReader.member(a, "name"))
-                    .map(e -> unquote(evaluator.eval(e, ctx))).orElse(null);
+            Optional<AnnotationExpr> joinTableAnn = annotation(anns, "JoinTable");
+            String joinTable = joinTableAnn.flatMap(a -> JavaMapperReader.member(a, "name"))
+                    .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank()).orElse(null);
+            String joinColumn = joinTableAnn.map(a -> joinColumnName(a, "joinColumns", ctx)).orElse(null);
+            String inverseJoinColumn = joinTableAnn.map(a -> joinColumnName(a, "inverseJoinColumns", ctx)).orElse(null);
+            String joinColumnName = annotation(anns, "JoinColumn").flatMap(a -> JavaMapperReader.member(a, "name"))
+                    .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank()).orElse(null);
             String column = null;
+            String targetColumn = null;
             if (mappedBy == null && !relation.endsWith("ToMany")) {
-                column = annotation(anns, "JoinColumn").flatMap(a -> JavaMapperReader.member(a, "name"))
-                        .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank())
-                        .orElse(physical(name) + "_id");
+                column = joinColumnName != null ? joinColumnName : physical(name) + "_id";
+            } else if (mappedBy == null && relation.equals("OneToMany") && joinTableAnn.isEmpty()
+                    && annotation(anns, "JoinColumn").isPresent()) {
+                // 片方向の OneToMany に @JoinColumn を書くと、関連先のテーブルの外部キーの列で結ぶ
+                targetColumn = joinColumnName != null ? joinColumnName : physical(name) + "_id";
             }
             String targetClass = qualifyEntity(target, unit);
-            return new Field(name, column, targetClass, relation.endsWith("ToMany"), false, mappedBy, joinTable);
+            return new Field(name, column, targetClass, relation.endsWith("ToMany"), false, mappedBy, joinTable,
+                    joinColumn, inverseJoinColumn, targetColumn);
         }
         String column = annotation(anns, "Column").flatMap(a -> JavaMapperReader.member(a, "name"))
                 .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank()).orElse(physical(name));
         // @ElementCollection などの要素のコレクションは、ほかのテーブルに入る
-        return new Field(name, collection ? null : column, null, collection, false, null, null);
+        return new Field(name, collection ? null : column, null, collection, false, null, null, null, null, null);
+    }
+
+    /** @JoinTable の joinColumns か inverseJoinColumns に書いた、1 つめの @JoinColumn の name。無ければ null */
+    private String joinColumnName(AnnotationExpr joinTable, String member, ExprEvaluator.Ctx ctx) {
+        return JavaMapperReader.member(joinTable, member).map(e -> e instanceof ArrayInitializerExpr arr
+                        ? arr.getValues().stream().findFirst().orElse(null) : e)
+                .filter(e -> e instanceof AnnotationExpr).map(e -> (AnnotationExpr) e)
+                .flatMap(a -> JavaMapperReader.member(a, "name")).map(e -> unquote(evaluator.eval(e, ctx)))
+                .filter(n -> !n.isBlank()).orElse(null);
     }
 
     /**
@@ -409,8 +434,17 @@ public final class JpaEntities {
      * @param owningColumn 関連を持つ側（mappedBy を書かない側）のエンティティを指す列
      * @param otherColumn  関連先のエンティティを指す列
      * @param named        @JoinTable でテーブルの名前を書いたか
+     * @param columnsNamed @JoinTable の joinColumns と inverseJoinColumns で、両方の列の名前を書いたか
      */
-    public record JoinTable(String table, String owningColumn, String otherColumn, boolean named) {
+    public record JoinTable(String table, String owningColumn, String otherColumn, boolean named,
+                            boolean columnsNamed) {
+
+        /** 名前を推定したところを「注意」に書く文。すべて書いてあれば空 */
+        public String guessNote() {
+            return named && columnsNamed ? "" : named ? "結合の列の名前は、JPA の既定の名前から推定しています。"
+                    : columnsNamed ? "テーブルの名前は、JPA の既定の名前から推定しています。"
+                    : "テーブルの名前と結合の列の名前は、JPA の既定の名前から推定しています。";
+        }
     }
 
     /**
@@ -420,9 +454,18 @@ public final class JpaEntities {
      * @param other  関連先のエンティティ
      */
     public JoinTable joinTable(Entity owning, Field f, Entity other) {
-        String table = f.joinTable() != null ? f.joinTable() : physical(owning.table() + "_" + other.table());
-        return new JoinTable(table, physical(owning.entityName()) + "_" + idColumn(owning),
-                physical(f.name()) + "_" + idColumn(other), f.joinTable() != null);
+        // Spring Boot の既定（SpringImplicitNamingStrategy）はテーブルとフィールドの名前、JPA の既定は 2 つのテーブルの名前
+        String table = f.joinTable() != null ? f.joinTable()
+                : physical(owning.table() + "_" + (snakeCase ? f.name() : other.table()));
+        // 関連を持つ側を指す列は、関連先にこの関連を mappedBy で書いたフィールドがあればその名前、無ければエンティティ名から作る
+        String back = other.fields().entrySet().stream()
+                .filter(x -> !x.getKey().equals(ID_KEY) && f.name().equals(x.getValue().mappedBy()))
+                .map(Map.Entry::getKey).findFirst().orElse(owning.entityName());
+        String owningColumn = f.joinColumn() != null ? f.joinColumn() : physical(back) + "_" + idColumn(owning);
+        String otherColumn = f.inverseJoinColumn() != null ? f.inverseJoinColumn()
+                : physical(f.name()) + "_" + idColumn(other);
+        return new JoinTable(table, owningColumn, otherColumn, f.joinTable() != null,
+                f.joinColumn() != null && f.inverseJoinColumn() != null);
     }
 
     /** 主キーの列。主キーが分からないときと、@EmbeddedId のときは id にする */

@@ -64,6 +64,14 @@ public final class SpringDataMethods {
         return out;
     }
 
+    /**
+     * CrudRepository などが持つメソッドの名前か。リポジトリにこの名前のメソッドを書くと（Repository だけを継承して
+     * findAll を書いたときなど）、Spring Data はクエリを作らず、受け継ぐメソッドと同じ処理を実行する
+     */
+    public static boolean baseMethod(String method) {
+        return METHODS.values().stream().anyMatch(l -> l.contains(method));
+    }
+
     /** Spring Data のインターフェースとして知っている名前か */
     public static boolean known(String simpleName) {
         return METHODS.containsKey(simpleName);
@@ -169,6 +177,16 @@ public final class SpringDataMethods {
             if (e.field(f.getKey()) == null || !field.collection() || field.mappedBy() != null || other == null) {
                 continue;
             }
+            if (field.targetColumn() != null) {
+                // 片方向の OneToMany に @JoinColumn を書くと、関連先のテーブルの外部キーの列を書き換える
+                String table = other.table();
+                String col = field.targetColumn();
+                sqls.add(save ? "UPDATE " + table + " SET " + col + " = ? WHERE " + JpaEntities.idColumn(other) + " = ?"
+                        : "UPDATE " + table + " SET " + col + " = NULL WHERE " + col + " = ?");
+                notes.add("関連 " + field.name() + " の関連先のテーブル " + table + " の外部キーの列 " + col + " も"
+                        + (save ? "書き換えます。" : "空にします。"));
+                continue;
+            }
             // OneToMany も mappedBy を書かなければ、結合のテーブルを使う
             JpaEntities.JoinTable jt = entities.joinTable(e, field, other);
             if (save) {
@@ -177,8 +195,7 @@ public final class SpringDataMethods {
             }
             sqls.add("DELETE FROM " + jt.table() + " WHERE " + jt.owningColumn() + " = ?");
             notes.add("関連 " + field.name() + " の結合のテーブル " + jt.table() + " の行も"
-                    + (save ? "作り直します。" : "削除します。")
-                    + (jt.named() ? "" : "テーブルの名前と") + "結合の列の名前は、JPA の既定の名前から推定しています。");
+                    + (save ? "作り直します。" : "削除します。") + jt.guessNote());
         }
     }
 }

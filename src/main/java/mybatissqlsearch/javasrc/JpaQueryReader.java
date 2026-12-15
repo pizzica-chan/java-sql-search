@@ -363,6 +363,8 @@ public final class JpaQueryReader {
         String namespace = JavaMapperReader.namespace(unit, c);
         String[] lines = sources.text(repo.file()).split("\\r\\n|\\n|\\r", -1);
         java.util.Set<String> declared = new java.util.HashSet<>();
+        // 引数の違う同じ名前のメソッド（findAll() と findAll(Pageable) など）は、呼び出し元を名前で探すので 1 つの文にまとめる
+        Map<String, Integer> byName = new HashMap<>();
         for (MethodDeclaration m : c.getMethods()) {
             declared.add(m.getNameAsString());
             if (m.isDefault() || m.isStatic() || m.getBody().isPresent()) {
@@ -370,7 +372,11 @@ public final class JpaQueryReader {
             }
             try {
                 ResolvedStatement s = readMethod(repo.file(), lines, unit, namespace, entity, m, named, used);
-                if (s != null) {
+                Integer at = byName.get(m.getNameAsString());
+                if (s != null && at != null) {
+                    out.set(at, overload(out.get(at), s));
+                } else if (s != null) {
+                    byName.put(m.getNameAsString(), out.size());
                     out.add(s);
                 }
             } catch (RuntimeException | StackOverflowError e) {
@@ -499,8 +505,9 @@ public final class JpaQueryReader {
             used.add(n);
             namedKeys.putIfAbsent(n.name(), namespace + "." + id);
             List<String> notes = new ArrayList<>();
-            notes.add("エンティティ " + n.entity().entityName() + " に書いた名前付きクエリ " + n.name() + " を実行するメソッドです（"
-                    + sources.relative(n.file()) + ":" + n.start() + "）。");
+            notes.add((n.file().toString().endsWith(".xml") ? "orm.xml"
+                    : "エンティティ " + (n.entity() != null ? n.entity().entityName() : "")) + " に書いた名前付きクエリ "
+                    + n.name() + " を実行するメソッドです（" + sources.relative(n.file()) + ":" + n.start() + "）。");
             return statement(file, namespace, id, n.query(), n.nativeQuery(), null, entity, start, end,
                     raw + "\n\n// ---- " + sources.relative(n.file()) + ":" + n.start() + " ----\n" + n.raw(), notes);
         }
@@ -508,6 +515,9 @@ public final class JpaQueryReader {
             return null;
         }
         String jpql = DerivedQuery.toJpql(id, entity, entities);
+        if (jpql == null && SpringDataMethods.baseMethod(id)) {
+            return baseMethod(file, namespace, id, entity, m, start, end, raw);
+        }
         if (jpql == null) {
             return null;
         }
@@ -518,6 +528,58 @@ public final class JpaQueryReader {
             notes.add("Spring Data JPA は、条件に合うエンティティを読んでから 1 件ずつ削除します。");
         }
         return statement(file, namespace, id, jpql, false, null, entity, start, end, raw, notes);
+    }
+
+    /** 同じ名前のメソッドの文を 1 つにまとめる。SQL が違えば、両方の SQL を文の SQL にする */
+    private static ResolvedStatement overload(ResolvedStatement a, ResolvedStatement b) {
+        List<String> notes = new ArrayList<>(a.notes());
+        String note = "引数の違う同じ名前のメソッドを、1 つの文にまとめました（" + a.startLine() + " 行目と " + b.startLine()
+                + " 行目）。";
+        boolean same = a.resolved().plain().equals(b.resolved().plain());
+        notes.add(note + (same ? "SQL は同じです。" : "SQL はそれぞれのメソッドのものを並べています。"));
+        for (String n : b.notes()) {
+            if (!notes.contains(n)) {
+                notes.add(n);
+            }
+        }
+        SqlResolver.Resolved resolved = a.resolved();
+        if (!same) {
+            List<String> variants = new ArrayList<>(a.resolved().variants());
+            variants.addAll(b.resolved().variants());
+            resolved = new SqlResolver.Resolved(a.resolved().annotated() + ";\n\n" + b.resolved().annotated(),
+                    a.resolved().plain() + ";\n\n" + b.resolved().plain(), variants);
+        }
+        return new ResolvedStatement(a.file(), a.relativePath(), a.namespace(), a.id(), a.type(), a.databaseId(),
+                a.source(), a.startLine(), Math.max(a.endLine(), b.endLine()), resolved, a.raw() + "\n\n" + b.raw(),
+                notes);
+    }
+
+    /** 条件を渡す引数の型（Example、Specification、Querydsl の Predicate） */
+    private static final java.util.Set<String> DYNAMIC_PARAMS = java.util.Set.of("Example", "Specification",
+            "Predicate");
+
+    /**
+     * リポジトリに書いた findAll や save など、CrudRepository などと同じ名前のメソッド。Spring Data はクエリを作らずに
+     * 受け継ぐメソッドと同じ処理を実行するので、その SQL を推定する
+     */
+    private ResolvedStatement baseMethod(Path file, String namespace, String id, JpaEntities.Entity entity,
+                                         MethodDeclaration m, int start, int end, String raw) {
+        boolean dynamic = m.getParameters().stream().anyMatch(p -> p.getType() instanceof ClassOrInterfaceType t
+                && DYNAMIC_PARAMS.contains(t.getNameAsString()));
+        SpringDataMethods.Query q = SpringDataMethods.query(id, entity, entities,
+                dynamic ? java.util.Set.of("JpaRepository") : java.util.Set.of());
+        if (q == null) {
+            return null;
+        }
+        List<String> notes = new ArrayList<>();
+        notes.add("Spring Data の CrudRepository などと同じ名前のメソッド " + id + " です。Spring Data はクエリを作らず、"
+                + "受け継ぐメソッドと同じ処理を実行するので、エンティティ " + entity.entityName()
+                + " のテーブルと列から SQL を推定しました。");
+        notes.addAll(q.notes());
+        String display = SqlText.format(String.join(";\n\n", q.sqls()));
+        List<String> variants = q.sqls().stream().map(SqlText::format).toList();
+        return new ResolvedStatement(file, sources.relative(file), namespace, id, statementType(q.sqls().get(0)), "",
+                SqlStatement.Source.JPA, start, end, new SqlResolver.Resolved(display, display, variants), raw, notes);
     }
 
     /** orm.xml のルートの要素 */
