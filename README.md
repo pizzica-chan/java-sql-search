@@ -84,14 +84,15 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 | `findByEmailAndActiveTrue` のようなメソッド名 | Spring Data と同じ規則で JPQL にして、上と同じく書き換える。`find`、`read`、`get`、`query`、`search`、`stream`、`count`、`exists`、`delete`、`remove` で始まる名前と、`And`、`Or`、`Between`、`LessThan`、`Like`、`In`、`IsNull`、`True`、`IgnoreCase`、`OrderBy`、`First`、`Top10`、`Distinct` などを読む |
 | `save`、`findById`、`findAll`、`deleteById` など、`JpaRepository` や `CrudRepository` から受け継ぐメソッド | エンティティのテーブルと列から、Spring Data JPA が実行する SQL を推定して文にする。`save` は INSERT と UPDATE、削除するメソッドは削除の前に読む SELECT も含め、多対多の関連の結合のテーブルにも書き込む。すべてのリポジトリに同じメソッドが並ばないように、Java のコードに呼び出し元が見つかったものだけを一覧に出す。Example、Specification、Querydsl で条件を渡す呼び出しの条件の列は入らない |
 | 共通のリポジトリ（`@NoRepositoryBean` を付けた `BaseRepository<T, ID>` など） | そこに書いた `@Query` やメソッドの名前のクエリは、継承したリポジトリごとに、そのエンティティのクエリとして読む。これも呼び出し元が見つかったものだけを一覧に出す |
+| `EntityManager` と Hibernate の `Session` の `createQuery`、`createNativeQuery` | 渡した文字列を、Provider の SQL と同じ規則で読む（定数、連結、`StringBuilder` など）。文の namespace は呼んだクラス、id は `byMail@42` のように「メソッドの名前@行」になり、呼んだメソッドが呼び出し元になる。`createNamedQuery` を呼んだ所は、その名前付きクエリの文の呼び出し元にする |
 | `@NamedQuery`、`@NamedNativeQuery` | `UserRepository.findByEmail` のように、リポジトリのメソッドに対応する名前のクエリは、そのメソッドの文として読む。対応するメソッドの無いクエリは、エンティティのクラスを namespace にした文として読む |
 
 次のものはまだ読みません。
 
 - `JpaRepository<User, Long>` のように、Spring Data の型の変数から呼んだメソッド。リポジトリの型が分からないので、呼び出し元に出ない
 - `cascade` を書いた関連のエンティティを、`save` や削除で一緒に書き込むこと
-- `EntityManager` の `createQuery`、`createNativeQuery`、`createNamedQuery` に渡した文字列と、Criteria API で組み立てたクエリ
-- `orm.xml` に書いた名前付きクエリとテーブルの対応
+- Criteria API で組み立てたクエリと、`EntityManager` に渡した値の分からない文字列。呼んでいる所を警告に出す
+- `orm.xml` に書いた名前付きクエリとテーブルの対応。`createNamedQuery` に渡した名前の名前付きクエリが見つからないときは、警告に出す
 - フィールドではなく getter にアノテーションを書いたエンティティの列
 - UPDATE と DELETE の JPQL で関連をたどる式。関連のテーブルは文のテーブルに入らないので、「注意」に表示する
 

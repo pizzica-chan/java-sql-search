@@ -199,4 +199,58 @@ class JpaQueryTest {
         assertTrue(r.statements().stream().noneMatch(s -> s.id().equals("count") || s.id().equals("saveAll")),
                 r.statements().stream().map(SqlStatement::fullId).toList().toString());
     }
+
+    @Test
+    void entityManagerQueries() throws Exception {
+        repository("");
+        write("s/UserDao.java", "package s; import jakarta.persistence.*; import d.*; import java.util.List;\n"
+                + "public class UserDao {\n"
+                + "  @PersistenceContext private EntityManager em;\n"
+                + "  private static final String BY_MAIL = \"select u from User u where u.email = :m\";\n"
+                + "  public List<UserAccount> byMail(String m) {\n"
+                + "    return em.createQuery(BY_MAIL, UserAccount.class).setParameter(\"m\", m).getResultList();\n"
+                + "  }\n"
+                + "  public int purge(boolean all) {\n"
+                + "    StringBuilder sql = new StringBuilder(\"delete from users\");\n"
+                + "    sql.append(\" where active = false\");\n"
+                + "    return em.createNativeQuery(sql.toString()).executeUpdate();\n"
+                + "  }\n"
+                + "  public List<?> active() { return em.createNamedQuery(\"User.findActive\").getResultList(); }\n"
+                + "  public List<?> criteria() {\n"
+                + "    var cq = em.getCriteriaBuilder().createQuery(UserAccount.class);\n"
+                + "    return em.createQuery(cq).getResultList(); }\n"
+                + "  public List<?> missing() { return em.createNamedQuery(\"User.nothing\").getResultList(); }\n"
+                + "}");
+        write("s/UserService.java", "package s;\n"
+                + "public class UserService { private UserDao dao; public void run() { dao.byMail(\"x\"); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        SqlStatement byMail = statement(r, "s.UserDao.byMail@6");
+        assertEquals("select u.* from users u where u.mail = :m", byMail.plainSql().replaceAll("\\s+", " "));
+        assertEquals(List.of("UserDao.byMail"), byMail.callers().stream().map(c -> c.method()).toList());
+        SqlStatement purge = statement(r, "s.UserDao.purge@11");
+        assertEquals("DELETE", purge.type());
+        assertEquals("delete from users where active = false", purge.plainSql().replaceAll("\\s+", " "));
+        // createNamedQuery は、名前付きクエリの文の呼び出し元にする
+        assertEquals(List.of("UserDao.active"),
+                statement(r, "d.UserAccount.findActive").callers().stream().map(c -> c.method()).toList());
+        // Criteria API のクエリと、見つからない名前付きクエリは警告に出す
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("Criteria API") && w.contains("1 か所") && w.contains("s/UserDao.java:16")),
+                r.warnings().toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("見つからない名前付きクエリ")
+                && w.contains("s/UserDao.java:17")), r.warnings().toString());
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("UserDao の byMail")), r.warnings().toString());
+    }
+
+    @Test
+    void myBatisMapperNamedRepositoryIsNotJpa() throws Exception {
+        write("m/OrderRepository.java", "package m; import org.apache.ibatis.annotations.*; import java.util.List;\n"
+                + "@Mapper public interface OrderRepository extends BaseRepository {\n"
+                + "  @Select(\"select * from orders where user_id = #{id}\") List<Object> findByUserId(long id); }");
+        write("m/BaseRepository.java", "package m; public interface BaseRepository { }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals(1, r.statements().stream().filter(s -> s.fullId().equals("m.OrderRepository.findByUserId"))
+                .count());
+        assertEquals(SqlStatement.Source.ANNOTATION,
+                statement(r, "m.OrderRepository.findByUserId").source());
+    }
 }

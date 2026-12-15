@@ -55,7 +55,7 @@ public final class JavaMapperReader {
             "DeleteProvider", "DELETE");
     private static final String MYBATIS_ANNOTATIONS = "org.apache.ibatis.annotations";
     /** 条件演算子と switch 式で、1 つの値だけを使ったときの注記 */
-    private static final String BRANCHED_NOTE = "条件演算子（条件 ? a : b）は条件が成り立つ側の値だけを、switch 式は最初の"
+    static final String BRANCHED_NOTE = "条件演算子（条件 ? a : b）は条件が成り立つ側の値だけを、switch 式は最初の"
             + " case の値だけを使いました。ほかの値で使うテーブルと列は入っていません。";
     /** 文を書くアノテーション（@Select、@SelectProvider、@org.apache.ibatis.annotations.Select など）がありそうか */
     private static final java.util.regex.Pattern STATEMENT_MARK =

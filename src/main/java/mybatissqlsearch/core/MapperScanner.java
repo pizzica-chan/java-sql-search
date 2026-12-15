@@ -144,20 +144,28 @@ public final class MapperScanner {
         // JPA のクエリ（Spring Data JPA のリポジトリと、エンティティの名前付きクエリ）
         JpaEntities jpaEntities = new JpaEntities(sources, files.java(), jpaSnakeCase(files.properties()));
         JpaQueryReader jpaReader = new JpaQueryReader(sources, jpaEntities, warnings::add);
-        if (!jpaEntities.isEmpty()) {
-            report.accept("JPA のクエリを読み込み中");
-            resolved.addAll(jpaReader.read(files.java()));
-        }
+        report.accept("JPA のクエリを読み込み中");
+        resolved.addAll(jpaReader.read(files.java()));
 
         LibraryMappers.Result library = LibraryMappers.find(sources, files.java(), config.mybatisPlusNaming());
         LibraryReport.warn(library, warnings);
 
         report.accept("呼び出し元を探し中");
-        List<String[]> ids = resolved.stream().map(r -> new String[] {r.namespace(), r.id()}).toList();
+        List<String[]> ids = resolved.stream().filter(r -> !jpaReader.fromEntityManager(r))
+                .map(r -> new String[] {r.namespace(), r.id()}).toList();
         CallerFinder finder = new CallerFinder(sources, ids);
         finder.addLibraryMappers(library.mappers().stream().map(LibraryMappers.LibraryMapper::mapper).toList());
         Map<String, List<Caller>> found = finder.find(files.java(), n -> report.accept(
                 "呼び出し元を探し中: " + n + " / " + files.java().size()));
+        // EntityManager の createQuery などを呼んだ場所も、その文の呼び出し元にする
+        jpaReader.callers().forEach((key, list) -> {
+            List<Caller> merged = found.computeIfAbsent(key, k -> new ArrayList<>());
+            for (Caller c : list) {
+                if (merged.stream().noneMatch(m -> m.file().equals(c.file()) && m.line() == c.line())) {
+                    merged.add(c);
+                }
+            }
+        });
         // リポジトリが受け継ぐメソッド（save など）の文は、呼び出し元が見つかったものだけを残す
         resolved.removeIf(r -> jpaReader.inherited(r) && found.getOrDefault(qualify(r.namespace(), r.id()), List.of())
                 .isEmpty());

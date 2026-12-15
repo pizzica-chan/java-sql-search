@@ -20,6 +20,7 @@ import java.util.function.Consumer;
 import mybatissqlsearch.core.ResolvedStatement;
 import mybatissqlsearch.core.SqlResolver;
 import mybatissqlsearch.core.SqlText;
+import mybatissqlsearch.model.Caller;
 import mybatissqlsearch.model.SqlStatement;
 
 /**
@@ -33,6 +34,9 @@ import mybatissqlsearch.model.SqlStatement;
  *   <li>リポジトリが JpaRepository などから受け継ぐメソッド（save、findById など）。{@link SpringDataMethods} で
  *       エンティティのテーブルと列から SQL を作る。呼び出し元の見つからないものは、読み込みの最後に除く
  *       （{@link #inherited(ResolvedStatement)}）</li>
+ *   <li>EntityManager（と Hibernate の Session）の createQuery と createNativeQuery に渡した文字列。文の namespace は
+ *       呼んだクラス、id は「メソッドの名前@行」にし、呼んだ場所を呼び出し元にする。createNamedQuery は、名前付きクエリの文の
+ *       呼び出し元にする（{@link #callers()}）</li>
  * </ul>
  *
  * <p>文の namespace はリポジトリのインターフェースの完全な名前、id はメソッドの名前にする。mapper の文と同じく、
@@ -49,6 +53,13 @@ public final class JpaQueryReader {
     private final Consumer<String> warn;
     private final ExprEvaluator evaluator;
     private int repositoryFiles;
+    /** EntityManager の呼び出しで決まる呼び出し元（文の「namespace.id」から） */
+    private final Map<String, List<Caller>> callers = new java.util.LinkedHashMap<>();
+    /** 名前付きクエリの名前から、それを実行する文の「namespace.id」 */
+    private final Map<String, String> namedKeys = new HashMap<>();
+    /** EntityManager の呼び出しから作った文 */
+    private final java.util.Set<ResolvedStatement> entityManager = java.util.Collections.newSetFromMap(
+            new java.util.IdentityHashMap<>());
     /** 受け継ぐメソッドから作った文 */
     private final java.util.Set<ResolvedStatement> inherited = java.util.Collections.newSetFromMap(
             new java.util.IdentityHashMap<>());
@@ -73,6 +84,22 @@ public final class JpaQueryReader {
         return inherited.contains(statement);
     }
 
+    /**
+     * EntityManager の createQuery などを呼んだ場所。キーは文の「namespace.id」。
+     * Java のコードから文を探す呼び出し元の検索では見つからないので、読み込みでほかの呼び出し元に足す
+     */
+    public Map<String, List<Caller>> callers() {
+        return callers;
+    }
+
+    /**
+     * EntityManager の createQuery などから作った文か。namespace は呼んだクラスで mapper ではないので、
+     * 呼び出し元の検索で mapper として扱わない（そのクラスのメソッドの呼び出しを、SQL の見つからない呼び出しにしない）
+     */
+    public boolean fromEntityManager(ResolvedStatement statement) {
+        return entityManager.contains(statement);
+    }
+
     /** 名前付きクエリ（エンティティに書いた @NamedQuery） */
     private record Named(String name, String query, boolean nativeQuery, Path file, int start, int end, String raw,
                          JpaEntities.Entity entity) {
@@ -86,7 +113,7 @@ public final class JpaQueryReader {
             String text = sources.textOnce(file);
             boolean namedQuery = text.contains("@Named") && text.contains("persistence");
             // 共通のリポジトリ（BaseRepository など）だけを継承したリポジトリは、Spring Data の名前を書かない
-            boolean repository = text.contains("interface")
+            boolean repository = !entities.isEmpty() && text.contains("interface")
                     && (text.contains("springframework.data") || text.contains("Repository"));
             if (!namedQuery && !repository) {
                 continue;
@@ -130,31 +157,165 @@ public final class JpaQueryReader {
             String id = n.name().startsWith(prefix) ? n.name().substring(prefix.length()) : n.name();
             List<String> notes = new ArrayList<>();
             notes.add("エンティティに書いた名前付きクエリ " + n.name() + " です。この名前のメソッドを持つリポジトリが見つからないので、"
-                    + "namespace はエンティティのクラスにしました。EntityManager の createNamedQuery による呼び出しは、"
-                    + "呼び出し元に出ません。");
+                    + "namespace はエンティティのクラスにしました。呼び出し元は、EntityManager の createNamedQuery に"
+                    + "この名前を渡している所です。");
+            namedKeys.put(n.name(), n.entity().className() + "." + id);
             out.add(statement(n.file(), n.entity().className(), id, n.query(), n.nativeQuery(), null, n.entity(),
                     n.start(), n.end(), n.raw(), notes));
             files.add(n.file());
         }
+        readEntityManagerCalls(javaFiles, out, files);
         repositoryFiles = files.size();
         return out;
     }
 
+    /** EntityManager と Hibernate の Session の、クエリを作るメソッド */
+    private static final java.util.Set<String> QUERY_METHODS = java.util.Set.of("createQuery", "createNativeQuery",
+            "createSQLQuery", "createNamedQuery");
+    /** JPQL か SQL の文らしいか（Criteria API の CriteriaQuery などを渡した呼び出しを除く） */
+    private static final java.util.regex.Pattern QUERY_WORD = java.util.regex.Pattern.compile(
+            "(?i)^\\s*\\(?\\s*(select|from|update|delete|insert|with|merge|call)\\b");
+
+    /** EntityManager の createQuery などに渡した文字列を読む。読めない呼び出しは数えて警告する */
+    private void readEntityManagerCalls(List<Path> javaFiles, List<ResolvedStatement> out, java.util.Set<Path> files) {
+        List<String> unreadable = new ArrayList<>();
+        List<String> unknownNames = new ArrayList<>();
+        for (Path file : javaFiles) {
+            String text = sources.textOnce(file);
+            if (!(text.contains("createQuery") || text.contains("createNativeQuery") || text.contains("createSQLQuery")
+                    || text.contains("createNamedQuery"))
+                    || !(text.contains("persistence") || text.contains("hibernate"))) {
+                continue;
+            }
+            Optional<CompilationUnit> unit;
+            try {
+                unit = sources.parse(file);
+            } catch (RuntimeException | StackOverflowError e) {
+                continue;
+            }
+            if (unit.isEmpty()) {
+                continue;
+            }
+            String[] lines = text.split("\\r\\n|\\n|\\r", -1);
+            for (com.github.javaparser.ast.expr.MethodCallExpr call
+                    : unit.get().findAll(com.github.javaparser.ast.expr.MethodCallExpr.class)) {
+                if (!QUERY_METHODS.contains(call.getNameAsString()) || call.getArguments().isEmpty()
+                        || call.getScope().isEmpty()) {
+                    continue;
+                }
+                try {
+                    readEntityManagerCall(file, lines, unit.get(), call, out, files, unreadable, unknownNames);
+                } catch (RuntimeException | StackOverflowError e) {
+                    unreadable.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
+                }
+            }
+        }
+        if (!unreadable.isEmpty()) {
+            warn.accept("EntityManager の createQuery などに、文字列ではないクエリ（Criteria API の CriteriaQuery など）か、"
+                    + "値の分からない文字列を渡している所が " + unreadable.size() + " か所あります（" + places(unreadable)
+                    + "）。そのクエリのテーブルと列は、検索と CRUD 表に出ません");
+        }
+        if (!unknownNames.isEmpty()) {
+            warn.accept("見つからない名前付きクエリを createNamedQuery に渡している所が " + unknownNames.size() + " か所あります（"
+                    + places(unknownNames) + "）。orm.xml に書いた名前付きクエリは読まないので、そのテーブルと列は、"
+                    + "検索と CRUD 表に出ません");
+        }
+    }
+
+    private static String places(List<String> list) {
+        return String.join("、", list.subList(0, Math.min(3, list.size()))) + (list.size() > 3 ? " ほか" : "");
+    }
+
+    private void readEntityManagerCall(Path file, String[] lines, CompilationUnit unit,
+                                       com.github.javaparser.ast.expr.MethodCallExpr call, List<ResolvedStatement> out,
+                                       java.util.Set<Path> files, List<String> unreadable, List<String> unknownNames) {
+        int line = call.getBegin().map(p -> p.line).orElse(1);
+        int endLine = call.getEnd().map(p -> p.line).orElse(line);
+        TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
+        MethodDeclaration method = call.findAncestor(MethodDeclaration.class).orElse(null);
+        String methodName = call.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class)
+                .map(c -> c.getNameAsString()).orElse("<init>");
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
+        evaluator.takeGuessed();
+        evaluator.takeBranched();
+        String value = evaluator.eval(call.getArgument(0), ctx).trim();
+        boolean guessed = evaluator.takeGuessed();
+        boolean branched = evaluator.takeBranched();
+        String code = line <= lines.length ? lines[line - 1].strip() : "";
+        Caller caller = new Caller(file, sources.relative(file), line,
+                (type == null ? "" : type.getNameAsString() + ".") + methodName, code);
+        if (call.getNameAsString().equals("createNamedQuery")) {
+            String key = namedKeys.get(value);
+            if (key == null) {
+                unknownNames.add(sources.relative(file) + ":" + line);
+            } else {
+                callers.computeIfAbsent(key, k -> new ArrayList<>()).add(caller);
+            }
+            return;
+        }
+        if (call.getArgument(0) instanceof com.github.javaparser.ast.expr.ClassExpr) {
+            // CriteriaBuilder の createQuery(User.class) は、クエリを組み立て始めるだけ
+            return;
+        }
+        if (value.isEmpty() || !QUERY_WORD.matcher(value).find()) {
+            unreadable.add(sources.relative(file) + ":" + line);
+            return;
+        }
+        boolean nativeQuery = !call.getNameAsString().equals("createQuery");
+        String namespace = type == null ? "" : JavaMapperReader.namespace(unit, type);
+        String id = methodName + "@" + line;
+        List<String> notes = new ArrayList<>();
+        notes.add(nativeQuery ? "EntityManager の " + call.getNameAsString() + " に渡した SQL です。"
+                : "EntityManager の createQuery に渡した JPQL を、テーブルと列の名前の SQL に置き換えて解析しています。");
+        if (guessed) {
+            notes.add("クエリの文字列に、ソースから値が決まらない部分があります。その部分は ${式} の形で残しました。");
+        }
+        if (branched) {
+            notes.add(JavaMapperReader.BRANCHED_NOTE);
+        }
+        ResolvedStatement s = statement(file, namespace, id, value, nativeQuery, null, null, line, endLine,
+                JavaMapperReader.extract(lines, line, endLine), notes);
+        entityManager.add(s);
+        out.add(s);
+        files.add(file);
+        callers.computeIfAbsent(namespace + "." + id, k -> new ArrayList<>()).add(caller);
+    }
+
     /**
-     * Spring Data のリポジトリか。Repository、CrudRepository、JpaRepository などを継承したインターフェースと、
-     * それを継承したインターフェース（共通のリポジトリ）を継承したインターフェース
+     * Spring Data のリポジトリか。Repository、CrudRepository、JpaRepository など、Spring Data のインターフェースを継承した
+     * インターフェースと、それを継承したインターフェース（共通のリポジトリ）を継承したインターフェース。
+     * 名前が Repository で終わるだけの MyBatis の mapper は含めない
      */
     private boolean isRepository(ClassOrInterfaceDeclaration c, CompilationUnit unit) {
-        for (ClassOrInterfaceType t : c.getExtendedTypes()) {
-            String name = t.getNameAsString();
-            if (name.endsWith("Repository") || name.endsWith("RepositoryImplementation")
-                    || Imports.of(unit).single(name) != null
-                    && Imports.of(unit).single(name).startsWith("org.springframework.data.")) {
+        return isRepository(c, unit, new java.util.HashSet<>());
+    }
+
+    private boolean isRepository(ClassOrInterfaceDeclaration c, CompilationUnit unit, java.util.Set<String> seen) {
+        for (AnnotationExpr a : c.getAnnotations()) {
+            if (a.getName().getIdentifier().equals("RepositoryDefinition")) {
                 return true;
             }
         }
-        for (AnnotationExpr a : c.getAnnotations()) {
-            if (a.getName().getIdentifier().equals("RepositoryDefinition")) {
+        Imports imports = Imports.of(unit);
+        for (ClassOrInterfaceType t : c.getExtendedTypes()) {
+            String name = t.getNameAsString();
+            String full = t.getScope().isPresent() ? t.getNameWithScope() : imports.single(name);
+            if (full != null && full.startsWith("org.springframework.data.")) {
+                return true;
+            }
+            // import した型は、そのパッケージの型だけを探す
+            String pkg = full != null && full.contains(".") ? full.substring(0, full.lastIndexOf('.'))
+                    : unit.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
+            Optional<JavaSources.TypeLocation> base = !seen.add(name) ? Optional.empty()
+                    : sources.findType(name, pkg).filter(loc -> full == null || loc.unit().getPackageDeclaration()
+                            .map(p -> p.getNameAsString()).orElse("").equals(pkg));
+            if (base.isPresent()) {
+                if (base.get().type() instanceof ClassOrInterfaceDeclaration b && b.isInterface()
+                        && isRepository(b, base.get().unit(), seen)) {
+                    return true;
+                }
+            } else if (full == null && imports.stars().stream().anyMatch(p -> p.startsWith("org.springframework.data."))) {
+                // import org.springframework.data.jpa.repository.* のように * で import した Spring Data の型
                 return true;
             }
         }
@@ -324,6 +485,7 @@ public final class JpaQueryReader {
         Named n = name == null ? null : named.get(name);
         if (n != null) {
             used.add(n);
+            namedKeys.putIfAbsent(n.name(), namespace + "." + id);
             List<String> notes = new ArrayList<>();
             notes.add("エンティティ " + n.entity().entityName() + " に書いた名前付きクエリ " + n.name() + " を実行するメソッドです（"
                     + sources.relative(n.file()) + ":" + n.start() + "）。");
