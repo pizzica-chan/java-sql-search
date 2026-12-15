@@ -548,3 +548,11 @@
   - spring-data-examples の jpa で確かめて、次を足した。`@Procedure` と `@NamedStoredProcedureQuery` のストアドプロシージャ（前は SQL の見つからない呼び出しの警告に出ていた）、Specification を渡す `update`、Spring Data Envers の `findRevisions`、ベクトル検索の `Near` と `Within`（前は `embeddingNear` という無い列にしていた）
   - spring-data-examples のように、いくつものアプリを 1 つのフォルダに置くと、同じ名前のエンティティ（`Customer` が 6 つ）の最初の 1 つで JPQL を書き換え、別のアプリのテーブルと列にしていた。リポジトリのエンティティか、近いフォルダのエンティティを選ぶようにした。同じ名前の名前付きクエリも、エンティティごとに分けて持つようにした。エンティティを namespace にした名前付きクエリの文があると、エンティティの setter の呼び出しを「SQL の見つからない呼び出し」の警告に出していたのも直した
   - まだ読まないもの: Criteria API、`orm.xml` に書いたテーブルと列の対応。README の「対応する JPA の書き方」に書いた
+
+## 2026-12-15 公開されている MyBatis と JPA のアプリでの確認
+
+- 範囲: spring-boot-realworld-example-app（MyBatis）、eladmin（JPA）、mall（MyBatis と MyBatis Generator）を読み込み、呼び出し元の無い文と警告を見た
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: realworld と eladmin では、すべての文に呼び出し元があり、警告も推定で読んだ文も無かった。eladmin の `@ManyToMany` の結合のテーブル（`sys_users_roles`）も `save` と JPQL の文に入っていた
+  - mall の `PmsProductServiceImpl` は、`dao.getClass().getMethod("insertList", List.class).invoke(dao, list)` のように、リフレクションで 7 つの DAO の `insertList` を呼んでいた。この 7 つの文には呼び出し元が無く、影響範囲にも入らず、警告も出ていなかった。リフレクションで探すメソッドを呼び出し元にし、`Object` の引数の DAO は、同じクラスの中でそのメソッドを呼んだ所で渡した値の型から決めるようにした（`ReflectionCallTest`）。決まらないときは、型が決まらない呼び出しの警告に出す
+  - 呼び出しの木（`CallGraph`）には、リフレクションの呼び出しを足していない。影響範囲は呼び出し元から始めるので、上の変更で `create` や `update` から API までたどれる。`${...}` の値（`VariableTracer`）は、`invoke` に渡す値を `Object` の配列として読むことになるので、たどっていない

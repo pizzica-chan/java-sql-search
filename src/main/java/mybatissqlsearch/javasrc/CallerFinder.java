@@ -1140,6 +1140,9 @@ public final class CallerFinder {
                 if (found.isEmpty() && call.getScope().isPresent()) {
                     noteUnresolved(unit.get(), call.getScope().get(), call.getNameAsString(), call);
                 }
+                for (String fullId : reflectiveTargets(unit.get(), call)) {
+                    addCaller(out, fullId, callerAt(call));
+                }
                 if (undeterminedSessionId(unit.get(), call)) {
                     undeterminedIds.add(callerAt(call));
                 }
@@ -1442,6 +1445,88 @@ public final class CallerFinder {
             }
         }
         pending.clear();
+    }
+
+    /** リフレクションでメソッドを探すメソッドの名前（dao.getClass().getMethod("insertList", List.class)） */
+    private static final Set<String> REFLECT_METHODS = Set.of("getMethod", "getDeclaredMethod");
+
+    /**
+     * リフレクションで mapper のメソッドを探す呼び出し（{@code UserMapper.class.getMethod("insert", User.class)} や
+     * {@code dao.getClass().getMethod("insertList", List.class)}）の呼び出し先の文。探したメソッドは、そのあとの
+     * {@code invoke} で呼ぶものとする。{@code dao} が {@code Object} の型の引数なら、同じクラスの中でそのメソッドを
+     * 呼んだ所で渡した値の型から mapper を決める。決まらなければ、型の決まらない呼び出しとして警告に出す
+     */
+    private Set<String> reflectiveTargets(CompilationUnit unit, MethodCallExpr call) {
+        if (!REFLECT_METHODS.contains(call.getNameAsString()) || call.getArguments().isEmpty()
+                || call.getScope().isEmpty()) {
+            return Set.of();
+        }
+        String name = constant(unit, call.getArgument(0), call);
+        if (name == null || !allIds.contains(name)) {
+            return Set.of();
+        }
+        Set<String> types = new LinkedHashSet<>();
+        Expression scope = call.getScope().get();
+        if (scope instanceof com.github.javaparser.ast.expr.ClassExpr c) {
+            types.add(Declarations.typeName(c.getType()));
+        } else if (scope instanceof MethodCallExpr gc && gc.getNameAsString().equals("getClass")
+                && gc.getArguments().isEmpty() && gc.getScope().isPresent()) {
+            Expression target = gc.getScope().get();
+            String type = typeOf(target, call);
+            if (type != null && !type.isEmpty() && !type.equals(VAR_UNKNOWN) && !type.equals("Object")
+                    && !type.equals("java.lang.Object")) {
+                types.add(type);
+            } else if (target instanceof NameExpr n) {
+                types.addAll(argumentTypes(n.getNameAsString(), call));
+            }
+        } else {
+            return Set.of();
+        }
+        Set<String> result = new LinkedHashSet<>();
+        for (String type : types) {
+            for (String ns : namespaces(unit, typeVariableBound(type, call))) {
+                result.addAll(callTargets(ns, name));
+            }
+        }
+        if (result.isEmpty()) {
+            untypedCalls.add(callerAt(call));
+        }
+        return result;
+    }
+
+    /**
+     * メソッドの引数の名前 param に、同じクラスの中でそのメソッドを呼んだ所が渡した値の型。
+     * 型の決まらない値を渡した所が 1 つでもあれば、すべての型は分からないので空
+     */
+    private Set<String> argumentTypes(String param, Node at) {
+        MethodDeclaration md = at.findAncestor(MethodDeclaration.class).orElse(null);
+        TypeDeclaration<?> owner = md == null ? null : md.findAncestor(TypeDeclaration.class).orElse(null);
+        if (owner == null) {
+            return Set.of();
+        }
+        int index = -1;
+        for (int i = 0; i < md.getParameters().size(); i++) {
+            if (md.getParameter(i).getNameAsString().equals(param)) {
+                index = i;
+            }
+        }
+        if (index < 0 || md.getParameter(index).isVarArgs()) {
+            return Set.of();
+        }
+        Set<String> types = new LinkedHashSet<>();
+        for (MethodCallExpr site : owner.findAll(MethodCallExpr.class)) {
+            if (!site.getNameAsString().equals(md.getNameAsString())
+                    || site.getArguments().size() != md.getParameters().size()
+                    || site.getScope().isPresent() && !(site.getScope().get() instanceof ThisExpr)) {
+                continue;
+            }
+            String type = typeOf(site.getArgument(index), site);
+            if (type == null || type.isEmpty() || type.equals(VAR_UNKNOWN)) {
+                return Set.of();
+            }
+            types.add(type);
+        }
+        return types;
     }
 
     /**
