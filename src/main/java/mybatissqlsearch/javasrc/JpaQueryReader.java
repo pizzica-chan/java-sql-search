@@ -791,11 +791,37 @@ public final class JpaQueryReader {
                 start, end, new SqlResolver.Resolved(sql, sql, variants), raw, notes);
     }
 
+    /** Hibernate のネイティブ SQL の、既定のスキーマとカタログの置き場所 */
+    private static final java.util.regex.Pattern HIBERNATE_SCHEMA = java.util.regex.Pattern.compile(
+            "\\{h-(?:schema|catalog|domain)\\}");
+
+    /** LIKE の後ろの、% を前か後ろに付けたパラメーター（Spring Data の書き方） */
+    private static final java.util.regex.Pattern LIKE_WILDCARD = java.util.regex.Pattern.compile(
+            "(?i)(\\bLIKE\\s*)(?:%(\\?\\d*|:[A-Za-z_]\\w*)%?|(?=[:?])(\\?\\d*|:[A-Za-z_]\\w*)%)");
+
     private String toSql(String query, boolean nativeQuery, JpaEntities.Entity entity, List<String> notes) {
         String text = query;
         if (entity != null) {
             text = ENTITY_NAME.matcher(text).replaceAll(java.util.regex.Matcher.quoteReplacement(
                     nativeQuery ? entity.table() : entity.entityName()));
+        }
+        // Spring Data は LIKE の %:name% の % を外し、値の前後に付けて渡す。そのままでは構文解析できないので同じように外す
+        java.util.regex.Matcher like = LIKE_WILDCARD.matcher(text);
+        if (like.find()) {
+            text = like.replaceAll(m -> java.util.regex.Matcher.quoteReplacement(
+                    m.group(1) + (m.group(2) != null ? m.group(2) : m.group(3))));
+            String note = "LIKE のパラメーターの前後の %（%:name% など）は、Spring Data が値に付けて渡すので、外して解析しています。";
+            if (!notes.contains(note)) {
+                notes.add(note);
+            }
+        }
+        if (nativeQuery && HIBERNATE_SCHEMA.matcher(text).find()) {
+            // Hibernate は {h-schema} を既定のスキーマの名前とドットに置き換える。スキーマは分からないので外す
+            text = HIBERNATE_SCHEMA.matcher(text).replaceAll("");
+            String note = "Hibernate の {h-schema} などは、既定のスキーマの名前になるので、外して解析しています。";
+            if (!notes.contains(note)) {
+                notes.add(note);
+            }
         }
         if (nativeQuery) {
             return SqlText.format(text.replaceAll("[:?]#\\{(?:[^{}]|\\{[^{}]*\\})*\\}", "?"));

@@ -99,6 +99,28 @@ class JpaQueryTest {
     }
 
     @Test
+    void springDataLikeWildcardsAndHibernateSchema() throws Exception {
+        repository("@Query(\"select u from User u where u.displayName like %:name% or u.email like ?2%\")\n"
+                + "List<UserAccount> search(String name, String mail);\n"
+                + "@Query(value = \"select * from {h-schema}users u where u.mail like %?1\", nativeQuery = true)\n"
+                + "List<UserAccount> nativeSearch(String mail);\n"
+                + "@Query(\"select u from User u where u.displayName like '%a%' and u.email like concat('%', :m, '%')\")\n"
+                + "List<UserAccount> literal(String m);");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        // Spring Data は % を値に付けて渡すので、% を外すと構文解析できる
+        assertEquals("select u.* from users u where u.display_name like :name or u.mail like ?2", sql(r, "search"));
+        assertTrue(statement(r, "r.UserRepository.search").analysis().parsed()
+                && !statement(r, "r.UserRepository.search").analysis().heuristic());
+        assertEquals("select * from users u where u.mail like ?1", sql(r, "nativeSearch"));
+        assertEquals("users(R)", tables(r, "nativeSearch"));
+        assertTrue(statement(r, "r.UserRepository.nativeSearch").notes().stream().anyMatch(n -> n.contains("h-schema")));
+        // 文字列の中の % と、関数で付ける % はそのまま
+        assertEquals("select u.* from users u where u.display_name like '%a%' and u.mail like concat('%', :m, '%')",
+                sql(r, "literal"));
+        assertTrue(statement(r, "r.UserRepository.literal").notes().stream().noneMatch(n -> n.contains("LIKE")));
+    }
+
+    @Test
     void manyToManyAddsJoinTable() throws Exception {
         repository("@Query(\"select new d.Dto(u.email, r.code) from User u join u.roles r\")\n"
                 + "List<Object> dtos();");
