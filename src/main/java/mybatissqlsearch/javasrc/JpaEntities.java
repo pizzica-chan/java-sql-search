@@ -3,6 +3,7 @@ package mybatissqlsearch.javasrc;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
@@ -250,14 +251,29 @@ public final class JpaEntities {
 
     /** 親クラス（@MappedSuperclass と @Entity）のフィールドから順に集める */
     private void collectFields(JavaSources.TypeLocation loc, Map<String, Field> out, Set<TypeDeclaration<?>> seen) {
+        collectFields(loc, out, seen, propertyAccess(loc));
+    }
+
+    /**
+     * @param propertyAccess getter に書いたアノテーションで列を決めるか（JPA の AccessType.PROPERTY）。
+     *                       クラスに @Access を書いたときは、そのクラスだけ @Access に従う
+     */
+    private void collectFields(JavaSources.TypeLocation loc, Map<String, Field> out, Set<TypeDeclaration<?>> seen,
+                               boolean propertyAccess) {
         if (!seen.add(loc.type())) {
             return;
         }
-        parent(loc).ifPresent(p -> collectFields(p, out, seen));
+        parent(loc).ifPresent(p -> collectFields(p, out, seen, propertyAccess));
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(loc.unit(), loc.type(), null);
-        boolean propertyAccess = loc.type().getMembers().stream().noneMatch(m -> m instanceof FieldDeclaration)
-                && !loc.type().getMethods().isEmpty();
-        if (propertyAccess) {
+        Boolean declared = declaredAccess(loc.type());
+        if (declared != null ? declared : propertyAccess) {
+            for (MethodDeclaration m : loc.type().getMethods()) {
+                String name = propertyName(m);
+                if (name == null || annotation(m.getAnnotations(), "Transient").isPresent()) {
+                    continue;
+                }
+                put(out, field(m.getAnnotations(), name, m.getType(), loc.unit(), ctx), m.getAnnotations());
+            }
             return;
         }
         for (FieldDeclaration fd : loc.type().getFields()) {
@@ -265,20 +281,88 @@ public final class JpaEntities {
                 continue;
             }
             for (VariableDeclarator v : fd.getVariables()) {
-                Field f = field(fd, v, loc.unit(), ctx);
-                out.put(f.name(), f);
-                if (annotation(fd.getAnnotations(), "Id").isPresent()
-                        || annotation(fd.getAnnotations(), "EmbeddedId").isPresent()) {
-                    out.put(ID_KEY, f);
-                }
+                put(out, field(fd.getAnnotations(), v.getNameAsString(), v.getType(), loc.unit(), ctx),
+                        fd.getAnnotations());
             }
         }
     }
 
-    private Field field(FieldDeclaration fd, VariableDeclarator v, CompilationUnit unit, ExprEvaluator.Ctx ctx) {
-        List<AnnotationExpr> anns = fd.getAnnotations();
-        String name = v.getNameAsString();
-        Type type = v.getType();
+    private static void put(Map<String, Field> out, Field f, List<AnnotationExpr> anns) {
+        out.put(f.name(), f);
+        if (annotation(anns, "Id").isPresent() || annotation(anns, "EmbeddedId").isPresent()) {
+            out.put(ID_KEY, f);
+        }
+    }
+
+    /** 列の対応を書くアノテーション。埋め込みのクラスで、getter とフィールドのどちらに書いたかを見るのに使う */
+    private static final Set<String> MAPPING_MARKS = Set.of("Column", "Basic", "Lob", "Enumerated", "Temporal",
+            "Embedded", "JoinColumn", "ManyToOne", "OneToOne", "OneToMany", "ManyToMany", "ElementCollection");
+
+    /**
+     * getter のアノテーションで列を決めるか。JPA の規則と同じく、@Id か @EmbeddedId を getter に書いたら getter、
+     * フィールドに書いたらフィールドにする。親クラスのものも見る。@Id の無い埋め込みのクラスでは、列の対応を
+     * getter にだけ書いていれば getter にする
+     */
+    private boolean propertyAccess(JavaSources.TypeLocation loc) {
+        Boolean declared = declaredAccess(loc.type());
+        if (declared != null) {
+            return declared;
+        }
+        boolean fieldMapping = false;
+        boolean getterMapping = false;
+        Set<TypeDeclaration<?>> seen = new java.util.HashSet<>();
+        for (JavaSources.TypeLocation cur = loc; cur != null && seen.add(cur.type()); cur = parent(cur).orElse(null)) {
+            for (FieldDeclaration fd : cur.type().getFields()) {
+                if (hasId(fd.getAnnotations())) {
+                    return false;
+                }
+                fieldMapping |= fd.getAnnotations().stream()
+                        .anyMatch(a -> MAPPING_MARKS.contains(a.getName().getIdentifier()));
+            }
+            for (MethodDeclaration m : cur.type().getMethods()) {
+                if (propertyName(m) == null) {
+                    continue;
+                }
+                if (hasId(m.getAnnotations())) {
+                    return true;
+                }
+                getterMapping |= m.getAnnotations().stream()
+                        .anyMatch(a -> MAPPING_MARKS.contains(a.getName().getIdentifier()));
+            }
+        }
+        return getterMapping && !fieldMapping;
+    }
+
+    private static boolean hasId(List<AnnotationExpr> anns) {
+        return annotation(anns, "Id").isPresent() || annotation(anns, "EmbeddedId").isPresent();
+    }
+
+    /** クラスに書いた @Access。PROPERTY なら true、FIELD なら false、書いていなければ null */
+    private static Boolean declaredAccess(TypeDeclaration<?> t) {
+        return annotation(t.getAnnotations(), "Access").map(a -> a.toString().contains("PROPERTY") ? Boolean.TRUE
+                : a.toString().contains("FIELD") ? Boolean.FALSE : null).orElse(null);
+    }
+
+    /** getter（getName() と isActive()）のプロパティの名前。getter でなければ null */
+    private static String propertyName(MethodDeclaration m) {
+        if (m.isStatic() || !m.getParameters().isEmpty() || m.getType().isVoidType()) {
+            return null;
+        }
+        String n = m.getNameAsString();
+        String rest = n.startsWith("get") ? n.substring(3)
+                : n.startsWith("is") && m.getType().asString().equals("boolean") ? n.substring(2) : "";
+        if (rest.isEmpty() || !Character.isUpperCase(rest.charAt(0))) {
+            return null;
+        }
+        // java.beans.Introspector.decapitalize と同じく、URL のように先頭の 2 文字が大文字ならそのままにする
+        if (rest.length() > 1 && Character.isUpperCase(rest.charAt(1))) {
+            return rest;
+        }
+        return Character.toLowerCase(rest.charAt(0)) + rest.substring(1);
+    }
+
+    private Field field(List<AnnotationExpr> anns, String name, Type type, CompilationUnit unit,
+                        ExprEvaluator.Ctx ctx) {
         String relation = null;
         for (AnnotationExpr a : anns) {
             if (RELATIONS.contains(a.getName().getIdentifier())) {

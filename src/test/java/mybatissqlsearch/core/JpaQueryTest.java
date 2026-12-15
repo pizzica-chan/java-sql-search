@@ -291,4 +291,32 @@ class JpaQueryTest {
         assertTrue(r.warnings().stream().noneMatch(w -> w.contains("orm.xml") || w.contains("見つからない名前付きクエリ")),
                 r.warnings().toString());
     }
+
+    @Test
+    void propertyAccessEntities() throws Exception {
+        // @Id を getter に書いたエンティティは、getter のアノテーションで列を決める
+        write("p/Item.java", "package p; import jakarta.persistence.*;\n"
+                + "@Entity @Table(name = \"items\") public class Item {\n"
+                + "  private Long key; private String title; private boolean onSale; private Spec spec;\n"
+                + "  @Id @Column(name = \"item_id\") public Long getKey() { return key; }\n"
+                + "  @Column(name = \"item_title\") public String getTitle() { return title; }\n"
+                + "  public boolean isOnSale() { return onSale; }\n"
+                + "  @Embedded public Spec getSpec() { return spec; }\n"
+                + "  @Transient public String getLabel() { return title; }\n"
+                + "  public static Item of() { return null; } }");
+        write("p/Spec.java", "package p; import jakarta.persistence.*;\n"
+                + "@Embeddable public class Spec { private int w;\n"
+                + "  @Column(name = \"width_mm\") public int getWidth() { return w; } }");
+        write("p/ItemRepository.java", "package p; import org.springframework.data.jpa.repository.*; import java.util.List;\n"
+                + "public interface ItemRepository extends JpaRepository<Item, Long> {\n"
+                + "  @Query(\"select i from Item i where i.title = :t and i.onSale = true and i.spec.width > 10\")\n"
+                + "  List<Item> sale(String t);\n"
+                + "  List<Item> findByKeyIn(List<Long> keys); }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("select i.* from items i where i.item_title = :t and i.on_sale = true and i.width_mm > 10",
+                statement(r, "p.ItemRepository.sale").plainSql().replaceAll("\\s+", " "));
+        assertEquals("SELECT x.* FROM items x WHERE x.item_id IN (?1)",
+                statement(r, "p.ItemRepository.findByKeyIn").plainSql().replaceAll("\\s+", " "));
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("Item")), r.warnings().toString());
+    }
 }

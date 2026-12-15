@@ -539,4 +539,5 @@
   - そのあと、`JpaRepository` から受け継ぐ `save` や `findById` と、共通のリポジトリに書いたメソッドも、呼び出し元が見つかったものを文にするようにした
   - `EntityManager` の `createQuery`、`createNativeQuery`、`createNamedQuery` も読むようにした。名前が Repository で終わるだけの MyBatis の mapper は、JPA のリポジトリにしない
   - `orm.xml` の `named-query` と `named-native-query` も読むようにした。テーブルと列の対応は、まだアノテーションからだけ読む
-  - まだ読まないもの: Criteria API、`orm.xml` に書いたテーブルと列の対応、getter にアノテーションを書いたエンティティ。README の「対応する JPA の書き方」に書いた
+  - `@Id` を getter に書いたエンティティ（JPA の AccessType.PROPERTY）は、getter のアノテーションで列を決めるようにした。前は列を 1 つも読まず、JPQL のフィールドの名前がそのまま列の名前になっていた
+  - まだ読まないもの: Criteria API、`orm.xml` に書いたテーブルと列の対応。README の「対応する JPA の書き方」に書いた

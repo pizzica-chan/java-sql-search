@@ -76,7 +76,7 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 
 | 書き方 | 扱い |
 |---|---|
-| `@Entity`、`@Table`、`@Column`、`@JoinColumn`、`@JoinTable` | テーブルと列の名前を読む。`@MappedSuperclass` と、`SINGLE_TABLE` の継承の親クラスのフィールドも読む。`@Embedded` と `@Embeddable` のフィールドは、埋め込んだエンティティの列にする。`@Transient` と `static` のフィールドは列にしない |
+| `@Entity`、`@Table`、`@Column`、`@JoinColumn`、`@JoinTable` | テーブルと列の名前を読む。`@MappedSuperclass` と、`SINGLE_TABLE` の継承の親クラスのフィールドも読む。`@Embedded` と `@Embeddable` のフィールドは、埋め込んだエンティティの列にする。`@Transient` と `static` のフィールドは列にしない。JPA の規則と同じく、`@Id` を getter に書いたエンティティ（と `@Access(AccessType.PROPERTY)` のクラス）は、`getTitle()` や `isActive()` の getter のアノテーションで列を決める |
 | テーブルと列の名前を書かないとき | 読み込むフォルダに Spring Boot の設定ファイル（application.properties や application.yml）があれば、Spring Boot の既定の規則で `userName` を `user_name` にする。設定ファイルに `PhysicalNamingStrategyStandardImpl` を書いたときと、設定ファイルが無いときは、クラスとフィールドの名前のままにする。テーブルの名前をこの規則で決めたときは、どちらの規則を使ったかを「注意」に表示する |
 | `@Query` の JPQL | エンティティをテーブルに、`u.name` のようなフィールドを列に書き換える。`u.department.name` のように関連をたどる式は、関連のテーブルを LEFT JOIN でつなぐ。`JOIN u.roles r` のような関連の JOIN は、`@JoinColumn` の列か、`@ManyToMany` の中間のテーブルでつなぐ。`JOIN FETCH` の `FETCH`、`SELECT new Dto(...)` のクラス名は取り除く。`IS EMPTY` は `IS NULL` に、`MEMBER OF` は `=` に書き換えて構文解析する。このとき関連のテーブルは文のテーブルに入らないので、「注意」に表示する |
 | `@Query(nativeQuery = true)` | SQL をそのまま使う。`countQuery` に書いた SQL も、同じ文の SQL として検索とテーブルの対象にする |
@@ -94,7 +94,6 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 - `cascade` を書いた関連のエンティティを、`save` や削除で一緒に書き込むこと
 - Criteria API で組み立てたクエリと、`EntityManager` に渡した値の分からない文字列。呼んでいる所を警告に出す
 - `orm.xml` に書いたテーブルと列の対応（`table`、`column` など）。名前付きクエリは読む。`createNamedQuery` に渡した名前の名前付きクエリが見つからないときは、警告に出す
-- フィールドではなく getter にアノテーションを書いたエンティティの列
 - UPDATE と DELETE の JPQL で関連をたどる式。関連のテーブルは文のテーブルに入らないので、「注意」に表示する
 
 ## 起動と終了
