@@ -17,6 +17,9 @@ final class DerivedQuery {
     private static final Pattern METHOD = Pattern.compile(
             "^(find|read|get|query|search|stream|count|exists|delete|remove)((?:(?!By)\\p{Lu}[a-z0-9]*)*)By(\\p{Lu}\\w*)?$");
     private static final Pattern LIMIT = Pattern.compile("(?:First|Top)(\\d*)");
+    /** ベクトル検索の Near と Within の条件に書く、距離の関数の名前 */
+    public static final String VECTOR_DISTANCE = "vector_distance";
+
     /** 比べ方の語尾と、JPQL の条件。長い語尾から順に並べる。%s に列を入れ、? はパラメーターにする */
     private static final String[][] OPERATORS = {
         {"IsNotNull", "%s IS NOT NULL"}, {"NotNull", "%s IS NOT NULL"},
@@ -32,6 +35,9 @@ final class DerivedQuery {
         {"IsNotEmpty", "%s IS NOT EMPTY"}, {"NotEmpty", "%s IS NOT EMPTY"},
         {"IsEmpty", "%s IS EMPTY"}, {"Empty", "%s IS EMPTY"},
         {"IsBetween", "%s BETWEEN ? AND ?"}, {"Between", "%s BETWEEN ? AND ?"},
+        // Spring Data JPA 4 のベクトル検索。実際の関数（cosine_distance など）は Score の型とデータベースで決まる
+        {"IsNear", VECTOR_DISTANCE + "(%s, ?) <= ?"}, {"Near", VECTOR_DISTANCE + "(%s, ?) <= ?"},
+        {"IsWithin", VECTOR_DISTANCE + "(%s, ?) <= ?"}, {"Within", VECTOR_DISTANCE + "(%s, ?) <= ?"},
         {"IsLessThanEqual", "%s <= ?"}, {"LessThanEqual", "%s <= ?"},
         {"IsLessThan", "%s < ?"}, {"LessThan", "%s < ?"},
         {"IsGreaterThanEqual", "%s >= ?"}, {"GreaterThanEqual", "%s >= ?"},

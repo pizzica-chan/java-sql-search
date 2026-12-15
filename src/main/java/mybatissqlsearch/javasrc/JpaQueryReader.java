@@ -647,6 +647,10 @@ public final class JpaQueryReader {
         if (id.startsWith("delete") || id.startsWith("remove")) {
             notes.add("Spring Data JPA は、条件に合うエンティティを読んでから 1 件ずつ削除します。");
         }
+        if (jpql.contains(DerivedQuery.VECTOR_DISTANCE + "(")) {
+            notes.add("Near と Within のベクトル検索の条件は、" + DerivedQuery.VECTOR_DISTANCE + " という関数で書きました。"
+                    + "実際の関数（cosine_distance など）は、Score の型とデータベースで決まります。");
+        }
         return statement(file, namespace, id, jpql, false, null, entity, start, end, raw, notes);
     }
 

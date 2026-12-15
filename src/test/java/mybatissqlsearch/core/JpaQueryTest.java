@@ -138,6 +138,7 @@ class JpaQueryTest {
                 + "long countByDepartmentName(String name);\n"
                 + "void deleteByDisplayNameIn(List<String> names);\n"
                 + "boolean existsByEmail(String email);\n"
+                + "List<UserAccount> searchTop10ByActiveTrueAndDisplayNameNear(Object vector, Object score);\n"
                 + "default void helper() { }");
         LoadResult r = MapperScanner.load(dir, null, true);
         assertEquals("SELECT x.* FROM users x WHERE x.mail = ?1 AND x.active = TRUE ORDER BY x.created_at DESC",
@@ -149,6 +150,11 @@ class JpaQueryTest {
         assertEquals("DELETE", statement(r, "r.UserRepository.deleteByDisplayNameIn").type());
         assertEquals("users(R)", tables(r, "existsByEmail"));
         assertTrue(r.statements().stream().noneMatch(s -> s.id().equals("helper")));
+        // ベクトル検索の Near は、距離の関数の条件にする
+        assertEquals("SELECT x.* FROM users x WHERE x.active = TRUE AND vector_distance(x.display_name, ?1) <= ?2 LIMIT 10",
+                sql(r, "searchTop10ByActiveTrueAndDisplayNameNear"));
+        assertTrue(statement(r, "r.UserRepository.searchTop10ByActiveTrueAndDisplayNameNear").analysis().columns()
+                .containsKey("users.display_name"));
     }
 
     @Test
