@@ -27,7 +27,8 @@ class MybatisPlusNamingTest {
     private static Map<String, String> tables(LoadResult r) {
         Map<String, String> m = new TreeMap<>();
         for (LibraryType t : r.libraryTypes()) {
-            m.put(t.type(), String.valueOf(t.tables()));
+            // MPJBaseMapper を継承した mapper は、MyBatis-Plus と mybatis-plus-join の両方の型になる
+            m.merge(t.type(), String.valueOf(t.tables()), (a, b) -> a + " / " + b);
         }
         return m;
     }
@@ -39,7 +40,7 @@ class MybatisPlusNamingTest {
         // Wrapper の apply と inSql に書いた SQL の from と join のテーブルを足す（Files.exists は見ない）
         String wrapper = "order_line, orders, stock, warehouse]";
         assertEquals(Map.of("p.UserMapper", "[app.users, " + wrapper, "p.ItemMapper", "[s1.item, " + wrapper,
-                "p.OrderMapper", "null"), tables(r));
+                "p.OrderMapper", "null / [s1.order, " + wrapper), tables(r));
         LibraryType user = r.libraryTypes().stream().filter(t -> t.type().equals("p.UserMapper")).findFirst()
                 .orElseThrow();
         // mapper に書いたメソッドは、ライブラリが作る文のメソッドに入れない。SQL を推定して一覧に入れた selectById も
@@ -50,12 +51,13 @@ class MybatisPlusNamingTest {
         // 推定した SQL にも schema を付ける
         assertEquals(Map.of("p.UserMapper.selectById", "SELECT id FROM app.users WHERE id = ?",
                 "p.ItemMapper.selectList", "SELECT id FROM s1.item"), sqls(r));
-        // mybatis-plus-join の MPJBaseMapper も、ライブラリの型として見つける
+        // mybatis-plus-join の MPJBaseMapper も、ライブラリの型として見つける。MPJBaseMapper は BaseMapper を継承するので、
+        // OrderMapper は MyBatis-Plus の mapper にも数える
         assertEquals(java.util.List.of("MyBatis-Plus", "MyBatis-Plus-Join"), r.libraries());
         assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("SQL の見つからない mapper の呼び出し: UserMapper の")
                 && w.contains("findWithOrders は UserMapper に書いたメソッドで、ライブラリが作る文ではありません")),
                 r.warnings().toString());
-        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("MyBatis-Plus の BaseMapper を継承した mapper が 2 個")
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("MyBatis-Plus の BaseMapper を継承した mapper が 3 個")
                 && w.contains("（order_line、orders、stock、warehouse）は、推定した SQL に入っていません")),
                 r.warnings().toString());
     }

@@ -6,6 +6,7 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -52,10 +53,17 @@ public final class LibraryMappers {
         return find(sources, javaFiles, TableNaming.DEFAULT);
     }
 
-    /** 見つけた型。エンティティはテーブル名の作り方の設定をすべてのファイルから探してから、テーブル名にする */
+    /**
+     * 見つけた型。エンティティはテーブル名の作り方の設定をすべてのファイルから探してから、テーブル名にする
+     *
+     * @param entityParam エンティティが型変数のとき（{@code BaseMapperPlus<T> extends BaseMapper<T>} のような自前の共通の型）、
+     *                    その型変数の番号。エンティティの型を書いたときは -1
+     */
     private record Found(String name, String base, Library library, String relativePath, boolean mapper,
-                         String entity, String entityPackage, Set<String> declaredMethods) {
+                         String entity, String entityPackage, Set<String> declaredMethods, int entityParam) {
     }
+
+    private static final String BASE_MAPPER = "com.baomidou.mybatisplus.core.mapper.BaseMapper";
 
     /** SQL を書く MyBatis の注釈。これを付けたメソッドは、ライブラリが作る文ではない */
     private static final Set<String> SQL_ANNOTATIONS = Set.of("Select", "Insert", "Update", "Delete",
@@ -95,6 +103,7 @@ public final class LibraryMappers {
             }
             findTypes(unit.get(), sources.relative(file), found);
         }
+        found = withSubtypes(sources, javaFiles, found);
         TableNaming effective = naming.unknown() || namingInCode == null ? naming : naming.asUnknown(namingInCode);
         List<LibraryMapper> mappers = new ArrayList<>();
         List<LibraryMapper> services = new ArrayList<>();
@@ -120,10 +129,11 @@ public final class LibraryMappers {
                     ? type.getNameAsString() : pkg + "." + type.getNameAsString());
             List<ClassOrInterfaceType> bases = new ArrayList<>(type.getExtendedTypes());
             bases.addAll(type.getImplementedTypes());
+            Set<Library> seen = new HashSet<>();
             for (ClassOrInterfaceType ext : bases) {
                 String base = resolve(unit, ext.getNameWithScope());
                 Library lib = Library.of(base);
-                if (lib == null) {
+                if (lib == null || seen.contains(lib)) {
                     continue;
                 }
                 String simple = base.substring(base.lastIndexOf('.') + 1);
@@ -141,20 +151,149 @@ public final class LibraryMappers {
                     String imported = resolve(unit, entity);
                     entityPackage = imported.contains(".") ? imported.substring(0, imported.lastIndexOf('.')) : pkg;
                 }
-                Set<String> declared = new TreeSet<>();
-                // ライブラリが作る文と同じ名前で、本体も SQL の注釈も無いメソッド（@Sharding を付けるために書き直した
-                // selectById など）は、ライブラリが作る文のままなので、書いたメソッドにしない
-                type.getMethods().forEach(m -> {
-                    if (m.getBody().isPresent() || !lib.generatedMethods().contains(m.getNameAsString())
-                            || m.getAnnotations().stream().anyMatch(a -> SQL_ANNOTATIONS.contains(
-                                    a.getNameAsString().substring(a.getNameAsString().lastIndexOf('.') + 1)))) {
-                        declared.add(m.getNameAsString());
-                    }
-                });
-                found.add(new Found(name, base, lib, relativePath, mapper, entity, entityPackage, Set.copyOf(declared)));
-                break;
+                seen.add(lib);
+                found.add(new Found(name, base, lib, relativePath, mapper, entity, entityPackage,
+                        declaredMethods(type, lib, Set.of()), typeParameter(type, entity)));
+                // mybatis-plus-join の MPJBaseMapper は BaseMapper を継承するので、BaseMapper の文も作る
+                if (mapper && lib == Library.MYBATIS_PLUS_JOIN && simple.equals("MPJBaseMapper")
+                        && seen.add(Library.MYBATIS_PLUS)) {
+                    found.add(new Found(name, BASE_MAPPER, Library.MYBATIS_PLUS, relativePath, true, entity,
+                            entityPackage, declaredMethods(type, Library.MYBATIS_PLUS, Set.of()),
+                            typeParameter(type, entity)));
+                }
             }
         }
+    }
+
+    /**
+     * 型に書いたメソッドの名前に、inherited を足したもの。ライブラリが作る文と同じ名前で、SQL の注釈の無いメソッドは、
+     * 書いたメソッドにしない。本体の無いもの（@Sharding を付けるために書き直した selectById など）はライブラリが作る文の
+     * ままで、default メソッド（引数の無い selectList() から selectList(wrapper) を呼ぶものなど）はたいてい、名前が同じで
+     * 引数の違うメソッドなので、ライブラリが作る文も残す
+     */
+    private static Set<String> declaredMethods(ClassOrInterfaceDeclaration type, Library lib, Set<String> inherited) {
+        Set<String> declared = new TreeSet<>(inherited);
+        type.getMethods().forEach(m -> {
+            if (!lib.generatedMethods().contains(m.getNameAsString())
+                    || m.getAnnotations().stream().anyMatch(a -> SQL_ANNOTATIONS.contains(
+                            a.getNameAsString().substring(a.getNameAsString().lastIndexOf('.') + 1)))) {
+                declared.add(m.getNameAsString());
+            }
+        });
+        return Set.copyOf(declared);
+    }
+
+    /** name が type の型変数なら、その番号。そうでなければ -1 */
+    private static int typeParameter(ClassOrInterfaceDeclaration type, String name) {
+        for (int i = 0; i < type.getTypeParameters().size(); i++) {
+            if (type.getTypeParameter(i).getNameAsString().equals(name)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * エンティティを型変数にした自前の共通の型（{@code BaseMapperPlus<T, V> extends BaseMapper<T>} や、
+     * {@code BaseServiceImpl<M, T> extends ServiceImpl<M, T>}）を継承した型を探して、found に足す。継承した型があれば、
+     * 共通の型そのものは found から外す（エンティティが分からず、テーブル不明の mapper になるため）。
+     * 共通の型に書いたメソッド（default メソッドなど）は、継承した型に書いたメソッドにも入れる
+     */
+    private static List<Found> withSubtypes(JavaSources sources, List<Path> javaFiles, List<Found> found) {
+        List<Found> result = new ArrayList<>(found);
+        List<Found> generic = found.stream().filter(f -> f.entityParam() >= 0).toList();
+        Set<String> expanded = new TreeSet<>();
+        for (int round = 0; round < 5 && !generic.isEmpty(); round++) {
+            List<Found> next = new ArrayList<>();
+            for (Found g : generic) {
+                if (!expanded.add(g.name())) {
+                    continue;
+                }
+                String simple = g.name().substring(g.name().lastIndexOf('.') + 1);
+                boolean hasSubs = false;
+                for (Path file : javaFiles) {
+                    String text = sources.textOnce(file);
+                    if (!text.contains(simple)) {
+                        continue;
+                    }
+                    Optional<CompilationUnit> unit;
+                    try {
+                        unit = sources.parseOnce(file);
+                    } catch (RuntimeException | StackOverflowError e) {
+                        continue;
+                    }
+                    if (unit.isEmpty()) {
+                        continue;
+                    }
+                    String pkg = unit.get().getPackageDeclaration().map(d -> d.getNameAsString()).orElse("");
+                    for (ClassOrInterfaceDeclaration type : unit.get().findAll(ClassOrInterfaceDeclaration.class)) {
+                        if (g.mapper() && !type.isInterface()) {
+                            continue;
+                        }
+                        String name = type.getFullyQualifiedName().orElse(pkg.isEmpty()
+                                ? type.getNameAsString() : pkg + "." + type.getNameAsString());
+                        List<ClassOrInterfaceType> bases = new ArrayList<>(type.getExtendedTypes());
+                        bases.addAll(type.getImplementedTypes());
+                        for (ClassOrInterfaceType ext : bases) {
+                            if (name.equals(g.name()) || !refersTo(unit.get(), ext.getNameWithScope(), g.name())) {
+                                continue;
+                            }
+                            List<Type> args = ext.getTypeArguments().map(List::copyOf).orElse(List.of());
+                            String entity = null;
+                            String entityPackage = null;
+                            if (g.entityParam() < args.size() && args.get(g.entityParam()) instanceof ClassOrInterfaceType t) {
+                                entity = t.getNameAsString();
+                                String imported = resolve(unit.get(), entity);
+                                entityPackage = imported.contains(".")
+                                        ? imported.substring(0, imported.lastIndexOf('.')) : pkg;
+                            }
+                            Found sub = new Found(name, g.base(), g.library(), sources.relative(file), g.mapper(),
+                                    entity, entityPackage, declaredMethods(type, g.library(), g.declaredMethods()),
+                                    typeParameter(type, entity));
+                            add(result, sub);
+                            hasSubs = true;
+                            if (sub.entityParam() >= 0) {
+                                next.add(sub);
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (hasSubs) {
+                    result.remove(g);
+                }
+            }
+            generic = next;
+        }
+        return result;
+    }
+
+    /**
+     * found に f を足す。同じ型を同じライブラリでもう見つけていれば（BaseMapperPlus と MPJBaseMapper の両方を継承した
+     * mapper など）、書いたメソッドを合わせる
+     */
+    private static void add(List<Found> found, Found f) {
+        for (int i = 0; i < found.size(); i++) {
+            Found old = found.get(i);
+            if (old.name().equals(f.name()) && old.library() == f.library()) {
+                Set<String> declared = new TreeSet<>(old.declaredMethods());
+                declared.addAll(f.declaredMethods());
+                found.set(i, new Found(old.name(), old.base(), old.library(), old.relativePath(), old.mapper(),
+                        old.entity() != null ? old.entity() : f.entity(),
+                        old.entity() != null ? old.entityPackage() : f.entityPackage(), Set.copyOf(declared),
+                        old.entityParam()));
+                return;
+            }
+        }
+        found.add(f);
+    }
+
+    /** ソースに書いた型の名前 written が、fqn の型を指すか。名指しの import、同じパッケージ、* の import から決める */
+    private static boolean refersTo(CompilationUnit unit, String written, String fqn) {
+        if (written.contains(".")) {
+            return written.equals(fqn);
+        }
+        return Imports.of(unit).resolve(written, fqn::equals) != null;
     }
 
     /** 型の名前を、import からパッケージ付きの名前にする。* の import は、ライブラリのパッケージのものだけを使う */

@@ -23,10 +23,11 @@ import mybatissqlsearch.model.UnresolvedCall;
 public record Gaps(List<String> libraries, int unresolvedCalls, int routines, int routinesOutside) {
 
     public static Gaps of(LoadResult r, SearchQuery query) {
-        Map<String, LibraryType> typeOf = new HashMap<>();
+        // MyBatis-Plus と mybatis-plus-join の両方の型になる mapper（MPJBaseMapper を継承したもの）もある
+        Map<String, List<LibraryType>> typesOf = new HashMap<>();
         Set<String> libraries = new TreeSet<>();
         for (LibraryType t : r.libraryTypes()) {
-            typeOf.put(t.type(), t);
+            typesOf.computeIfAbsent(t.type(), k -> new java.util.ArrayList<>()).add(t);
             if (t.tables() == null || query.mayUseTables(t.tables())) {
                 libraries.add(t.library());
             }
@@ -34,8 +35,13 @@ public record Gaps(List<String> libraries, int unresolvedCalls, int routines, in
         int calls = 0;
         for (UnresolvedCall u : r.unresolvedCalls()) {
             // ライブラリが作る文（selectById など）の呼び出しだけ、テーブルが分かる。mapper に書いたメソッドは分からない
-            LibraryType t = u.stringId() ? null : typeOf.get(u.namespace());
-            List<String> tables = t != null && t.generatedMethods().contains(u.method()) ? t.tables() : null;
+            List<String> tables = null;
+            for (LibraryType t : u.stringId() ? List.<LibraryType>of() : typesOf.getOrDefault(u.namespace(), List.of())) {
+                if (t.generatedMethods().contains(u.method())) {
+                    tables = t.tables();
+                    break;
+                }
+            }
             if (tables == null || query.mayUseTables(tables)) {
                 calls += u.callers().size();
             }

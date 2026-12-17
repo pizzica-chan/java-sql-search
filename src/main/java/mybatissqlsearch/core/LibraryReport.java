@@ -35,7 +35,7 @@ final class LibraryReport {
     static List<LibraryType> libraryTypes(LibraryMappers.Result library, Map<String, Set<String>> made) {
         List<LibraryType> out = new ArrayList<>();
         for (LibraryMappers.LibraryMapper m : library.mappers()) {
-            Set<String> inferred = made.getOrDefault(m.mapper(), Set.of());
+            Set<String> inferred = m.entity() != null ? made.getOrDefault(m.mapper(), Set.of()) : Set.of();
             LibraryType t = libraryType(m, library.wrapperTables(), inferred);
             if (inferred.isEmpty() || !t.generatedMethods().isEmpty()) {
                 out.add(t);
@@ -69,7 +69,7 @@ final class LibraryReport {
     /** ライブラリの型を継承した mapper とサービスのクラスと、MyBatis Generator の Example のクラスがあれば、読めない部分があることを警告する */
     static void warn(LibraryMappers.Result library, Map<String, Set<String>> made, List<String> warnings) {
         List<LibraryMappers.LibraryMapper> inferred = library.mappers().stream()
-                .filter(m -> made.containsKey(m.mapper())).toList();
+                .filter(m -> m.entity() != null && made.containsKey(m.mapper())).toList();
         if (!inferred.isEmpty()) {
             warnings.add("MyBatis-Plus の BaseMapper を継承した mapper が " + inferred.size() + " 個あります（"
                     + typeNames(inferred, library) + "）。受け継ぐメソッド（selectById など）の文は、エンティティの"
@@ -79,7 +79,7 @@ final class LibraryReport {
                     + wrapperNote(library));
         }
         List<LibraryMappers.LibraryMapper> rest = library.mappers().stream()
-                .filter(m -> !made.containsKey(m.mapper())).toList();
+                .filter(m -> m.entity() == null || !made.containsKey(m.mapper())).toList();
         groupByLibrary(rest).forEach((lib, list) -> warnings.add(lib.label() + " の型を継承した mapper が "
                 + list.size() + " 個あります（" + typeNames(list, library) + "）。継承するだけでライブラリが作る文（"
                 + lib.exampleMethod() + " など）は、"
@@ -173,8 +173,10 @@ final class LibraryReport {
                     List.copyOf(e.getValue())));
         }
         Map<String, LibraryMappers.LibraryMapper> libraryOf = new HashMap<>();
+        // MyBatis-Plus とほかのライブラリの両方を継承した mapper（MPJBaseMapper を継承したもの）では、
+        // MyBatis-Plus の文は SQL を推定して一覧に入れたので、見つからない呼び出しはほかのライブラリの文として書く
         for (LibraryMappers.LibraryMapper m : library.mappers()) {
-            libraryOf.put(m.mapper(), m);
+            libraryOf.merge(m.mapper(), m, (old, now) -> old.library() == Library.MYBATIS_PLUS ? now : old);
         }
         Map<String, List<UnresolvedCall>> byMapper = new LinkedHashMap<>();
         for (UnresolvedCall u : out) {

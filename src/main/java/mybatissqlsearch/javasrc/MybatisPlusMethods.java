@@ -33,6 +33,39 @@ public final class MybatisPlusMethods {
             "selectCount", "selectList", "selectMaps", "selectObjs", "selectPage", "selectMapsPage",
             "selectWithCursor");
 
+    /** MyBatis-Plus の Db（静的なメソッドで、エンティティの mapper の文を実行する）のクラス */
+    public static final String DB_CLASS = "com.baomidou.mybatisplus.extension.toolkit.Db";
+
+    /**
+     * Db のメソッドが、エンティティの mapper で実行する BaseMapper のメソッド。saveOrUpdate は id で探してから insert か
+     * updateById を実行する。バージョンで名前が違うもの（deleteByIds と deleteBatchIds）は両方を入れる
+     */
+    public static final java.util.Map<String, List<String>> DB_METHODS = java.util.Map.ofEntries(
+            java.util.Map.entry("save", List.of("insert")),
+            java.util.Map.entry("saveBatch", List.of("insert")),
+            java.util.Map.entry("saveOrUpdate", List.of("selectById", "insert", "updateById")),
+            java.util.Map.entry("saveOrUpdateBatch", List.of("selectById", "insert", "updateById")),
+            java.util.Map.entry("removeById", List.of("deleteById")),
+            java.util.Map.entry("removeByIds", List.of("deleteByIds", "deleteBatchIds")),
+            java.util.Map.entry("removeByMap", List.of("deleteByMap")),
+            java.util.Map.entry("remove", List.of("delete")),
+            java.util.Map.entry("updateById", List.of("updateById")),
+            java.util.Map.entry("updateBatchById", List.of("updateById")),
+            java.util.Map.entry("update", List.of("update")),
+            java.util.Map.entry("getById", List.of("selectById")),
+            java.util.Map.entry("getOne", List.of("selectOne", "selectList")),
+            java.util.Map.entry("getMap", List.of("selectMaps")),
+            java.util.Map.entry("getObj", List.of("selectObjs")),
+            java.util.Map.entry("list", List.of("selectList")),
+            java.util.Map.entry("listByIds", List.of("selectByIds", "selectBatchIds")),
+            java.util.Map.entry("listByMap", List.of("selectByMap")),
+            java.util.Map.entry("listMaps", List.of("selectMaps")),
+            java.util.Map.entry("listObjs", List.of("selectObjs")),
+            java.util.Map.entry("count", List.of("selectCount")),
+            java.util.Map.entry("exists", List.of("exists", "selectCount")),
+            java.util.Map.entry("page", List.of("selectPage")),
+            java.util.Map.entry("pageMaps", List.of("selectMapsPage")));
+
     private static final String WRAPPER_NOTE = "Wrapper で組み立てる条件（eq や like など）の列は入っていません。";
     private static final String MAP_NOTE = "Map のキーで決める条件の列は入っていません。";
 

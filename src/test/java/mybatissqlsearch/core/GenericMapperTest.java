@@ -41,11 +41,10 @@ class GenericMapperTest {
 
     @Test
     void callsThroughTheBaseInterfaceReachEveryMapperThatHasTheStatement() {
-        // BaseMapper の default メソッドと、BaseMapper<?> の変数とメソッドの型変数からの呼び出し
-        assertEquals(List.of("BaseMapper.mustFind", "AbstractCrudService.get", "ItemService.c"),
-                callers("x.m.ItemMapper.findById"));
-        assertEquals(List.of("BaseMapper.mustFind", "AbstractCrudService.get", "UserService.a"),
-                callers("x.m.UserMapper.findById"));
+        // BaseMapper<?> の変数とメソッドの型変数からの呼び出し。BaseMapper の default メソッド mustFind の中の
+        // findById(id) は、mustFind を呼んだ所の呼び出し元にするので（どこからも呼んでいない）、呼び出し元に入れない
+        assertEquals(List.of("AbstractCrudService.get", "ItemService.c"), callers("x.m.ItemMapper.findById"));
+        assertEquals(List.of("AbstractCrudService.get", "UserService.a"), callers("x.m.UserMapper.findById"));
         assertEquals(List.of("Generic.d", "Mid.total", "UserService.b", "Util.countOf"),
                 callers("x.m.UserMapper.count"));
     }
@@ -54,7 +53,7 @@ class GenericMapperTest {
     void typeVariablesAreBoundByTheTypeArgumentsOfSubclasses() {
         // AbstractCrudService の M は、ItemService が ItemMapper に、Mid を通して UserCrud が UserMapper にする。
         // OrderMapper にする子クラスは無いので、AbstractCrudService.get は OrderMapper の呼び出し元にしない
-        assertEquals(List.of("BaseMapper.mustFind"), callers("x.m.OrderMapper.findById"));
+        assertEquals(List.of(), callers("x.m.OrderMapper.findById"));
     }
 
     @Test

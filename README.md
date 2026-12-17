@@ -84,8 +84,10 @@ MyBatis-Plus の `BaseMapper` を継承した mapper の `selectById`、`insert`
 | `@Version` | `updateById` の条件に足す（`OptimisticLockerInnerInterceptor` を設定したときだけ付く条件なので、「注意」に書く） |
 | `ServiceImpl` の `baseMapper` と `getBaseMapper()` | 型引数の mapper の呼び出しとして、呼び出し元に出す |
 | mapper に書いたメソッド | XML かアノテーションに SQL を書いたメソッドは、その文を使う。`@Sharding` などを付けるために `User selectById(Long id);` と書き直しただけのメソッドは、MyBatis-Plus が作る文のままなので推定する |
+| 自前の共通の mapper | `interface BaseMapperPlus<T, V> extends BaseMapper<T>` のように、型引数を持つ共通の mapper を間に挟んだ `interface UserMapper extends BaseMapperPlus<User, UserVo>` も、型引数からエンティティを決めて推定する。mybatis-plus-join の `MPJBaseMapper` を継承した mapper も、`BaseMapper` を継承するので同じに推定する。共通の mapper に `selectList()` のような同じ名前の default メソッドを書いても、MyBatis-Plus が作る文はそのまま推定する |
+| 共通の mapper の default メソッド | `selectVoById(id)` のように、共通の mapper の default メソッドの中から `selectById` などを呼ぶとき、default メソッドを呼んだ所を、それを呼んだ mapper の文の呼び出し元にする。default メソッドの中で `Db.saveBatch(list)` のように MyBatis-Plus の `Db` を呼ぶときは、`Db` のメソッドが使う mapper のメソッド（`saveBatch` なら `insert`）の呼び出し元にする |
 
-Wrapper や Map で渡す条件の列（`eq`、`like` など）、`UpdateWrapper` の `set` で足す列は分からないので、文に入りません。そのことは文の「注意」に表示します。値が null のフィールドの列を SQL から外すことも、文の「注意」に書きます。`IService` と `ServiceImpl` から受け継ぐメソッド（`getById`、`list`、`save` など）、`SqlInjector` で足したメソッド、MyBatis-Plus 以外のライブラリ（mybatis-plus-join など）が作る文は、まだ文にしません。これらは警告に出します。
+Wrapper や Map で渡す条件の列（`eq`、`like` など）、`UpdateWrapper` の `set` で足す列は分からないので、文に入りません。そのことは文の「注意」に表示します。値が null のフィールドの列を SQL から外すことも、文の「注意」に書きます。`IService` と `ServiceImpl` から受け継ぐメソッド（`getById`、`list`、`save` など）、サービスから直接呼んだ `Db` のメソッド、`userMapper.lambda().eq(...).exists()` のように mapper から作る Wrapper のメソッドの呼び出し、`SqlInjector` で足したメソッド、MyBatis-Plus 以外のライブラリ（mybatis-plus-join など）が作る文は、まだ文にしません。これらは警告に出します。
 
 ## 対応する JPA の書き方
 

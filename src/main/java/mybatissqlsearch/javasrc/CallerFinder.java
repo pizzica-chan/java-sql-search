@@ -111,6 +111,16 @@ public final class CallerFinder {
     /** ライブラリの型を継承した mapper（namespace） */
     private final Set<String> libraryMappers = new HashSet<>();
     /**
+     * 型変数を持ち、文を持たない共通の mapper インターフェース（{@code BaseMapperPlus<T, V> extends BaseMapper<T>}）の
+     * default メソッド。インターフェースの名前ごと、メソッドの名前ごとに持つ。この default メソッドの中で呼ぶ文は、
+     * 継承したすべての mapper の文になるので、default メソッドの中ではなく、default メソッドを呼んだ所の呼び出し元にする
+     */
+    private final Map<String, Map<String, List<MethodDeclaration>>> commonDefaults = new HashMap<>();
+    /** mapper インターフェースが継承したインターフェース（mapper XML の無い継承元も入れる） */
+    private final Map<String, Set<String>> extendsOf = new HashMap<>();
+    /** commonDefaults のメソッドの名前 */
+    private final Set<String> commonDefaultNames = new HashSet<>();
+    /**
      * ライブラリの型を継承した mapper の default メソッドから this::count のように呼ぶ、SQL の見つからない文。
      * 同じ名前の default メソッドがあっても、ライブラリの文を呼ぶので除かない（MyBatis Dynamic SQL の countFrom(this::count, ...)）
      */
@@ -331,43 +341,68 @@ public final class CallerFinder {
      * Mapper&lt;T&gt; のようにフォルダの外にあるもの）も、その型の変数から呼ぶ呼び出しを見つけられるように、mapper の名前に加える
      */
     private void findMapperBases(List<Path> javaFiles) {
-        for (Path file : javaFiles) {
-            String name = file.getFileName().toString();
-            String simple = name.endsWith(".java") ? name.substring(0, name.length() - 5) : name;
-            if (!namespacesBySimple.containsKey(simple)) {
-                continue;
-            }
-            Optional<CompilationUnit> unit;
-            try {
-                unit = sources.parseOnce(file);
-            } catch (RuntimeException | StackOverflowError e) {
-                continue;
-            }
-            if (unit.isEmpty()) {
-                continue;
-            }
-            for (ClassOrInterfaceDeclaration type : unit.get().findAll(ClassOrInterfaceDeclaration.class,
-                    ClassOrInterfaceDeclaration::isInterface)) {
-                String fqn = type.getFullyQualifiedName().orElse(null);
-                if (fqn == null || !idsByNamespace.containsKey(fqn) && !superOf.containsKey(fqn)) {
+        Set<String> bases = new HashSet<>();
+        superOf.values().forEach(bases::addAll);
+        // 継承元のファイルが継承した mapper のファイルより先に来ることがあるので、新しい継承元が見つからなくなるまで繰り返す
+        Set<Path> done = new HashSet<>();
+        for (int round = 0; round < 5; round++) {
+            int known = namespacesBySimple.size();
+            for (Path file : javaFiles) {
+                if (done.contains(file)) {
                     continue;
                 }
-                if (type.getTypeParameters().isNonEmpty()) {
-                    genericMappers.add(fqn);
+                String name = file.getFileName().toString();
+                String simple = name.endsWith(".java") ? name.substring(0, name.length() - 5) : name;
+                if (!namespacesBySimple.containsKey(simple)) {
+                    continue;
                 }
-                for (ClassOrInterfaceType ext : type.getExtendedTypes()) {
-                    String base = resolveTypeName(unit.get(), ext.getNameWithScope());
-                    if (base.equals(fqn)) {
+                done.add(file);
+                Optional<CompilationUnit> unit;
+                try {
+                    unit = sources.parseOnce(file);
+                } catch (RuntimeException | StackOverflowError e) {
+                    continue;
+                }
+                if (unit.isEmpty()) {
+                    continue;
+                }
+                for (ClassOrInterfaceDeclaration type : unit.get().findAll(ClassOrInterfaceDeclaration.class,
+                        ClassOrInterfaceDeclaration::isInterface)) {
+                    String fqn = type.getFullyQualifiedName().orElse(null);
+                    if (fqn == null || !idsByNamespace.containsKey(fqn) && !superOf.containsKey(fqn)
+                            && !bases.contains(fqn) && !subsOf.containsKey(fqn)) {
                         continue;
                     }
-                    subsOf.computeIfAbsent(base, k -> new LinkedHashSet<>()).add(fqn);
-                    if (ext.getTypeArguments().isPresent()) {
-                        genericMappers.add(base);
+                    if (type.getTypeParameters().isNonEmpty()) {
+                        genericMappers.add(fqn);
+                        if (idsByNamespace.getOrDefault(fqn, Set.of()).isEmpty()) {
+                            for (MethodDeclaration m : type.getMethods()) {
+                                if (m.isDefault() && m.getBody().isPresent()) {
+                                    commonDefaults.computeIfAbsent(fqn, k -> new HashMap<>())
+                                            .computeIfAbsent(m.getNameAsString(), k -> new ArrayList<>()).add(m);
+                                    commonDefaultNames.add(m.getNameAsString());
+                                }
+                            }
+                        }
                     }
-                    if (!idsByNamespace.containsKey(base)) {
-                        namespacesBySimple.computeIfAbsent(ext.getNameAsString(), k -> new LinkedHashSet<>()).add(base);
+                    for (ClassOrInterfaceType ext : type.getExtendedTypes()) {
+                        String base = resolveTypeName(unit.get(), ext.getNameWithScope());
+                        if (base.equals(fqn)) {
+                            continue;
+                        }
+                        subsOf.computeIfAbsent(base, k -> new LinkedHashSet<>()).add(fqn);
+                        extendsOf.computeIfAbsent(fqn, k -> new LinkedHashSet<>()).add(base);
+                        if (ext.getTypeArguments().isPresent()) {
+                            genericMappers.add(base);
+                        }
+                        if (!idsByNamespace.containsKey(base)) {
+                            namespacesBySimple.computeIfAbsent(ext.getNameAsString(), k -> new LinkedHashSet<>()).add(base);
+                        }
                     }
                 }
+            }
+            if (namespacesBySimple.size() == known) {
+                break;
             }
         }
         for (Map.Entry<String, Set<String>> e : superOf.entrySet()) {
@@ -378,14 +413,22 @@ public final class CallerFinder {
         mapperNames = namesPattern();
     }
 
-    /** ソースに書いた型の名前を、import とパッケージからパッケージ付きの名前にする（クラスが見つからなくても決める） */
-    private static String resolveTypeName(CompilationUnit unit, String name) {
+    /**
+     * ソースに書いた型の名前を、import とパッケージからパッケージ付きの名前にする。* の import の型は、フォルダに
+     * そのファイルがあるときだけ選ぶ。どこにも無ければ、同じパッケージの型とする（クラスが見つからなくても決める）
+     */
+    private String resolveTypeName(CompilationUnit unit, String name) {
         if (name.contains(".")) {
             return name;
         }
         Imports imports = Imports.of(unit);
         String single = imports.single(name);
-        return single != null ? single : imports.samePackage(name);
+        if (single != null) {
+            return single;
+        }
+        String found = imports.resolve(name, fqn -> sources.hasTypeFile(
+                fqn.contains(".") ? fqn.substring(0, fqn.lastIndexOf('.')) : "", name));
+        return found != null ? found : imports.samePackage(name);
     }
 
     /**
@@ -393,6 +436,16 @@ public final class CallerFinder {
      * 型変数を持つ継承元（BaseMapper&lt;T&gt;）や mapper XML の無い継承元なら、継承した mapper の同じ id の文
      */
     private Set<String> callTargets(String namespace, String method) {
+        return callTargets(namespace, method, new HashSet<>());
+    }
+
+    /**
+     * {@link #callTargets(String, String)} の本体。文が無く、共通の mapper インターフェースの default メソッドなら、
+     * その中で呼ぶ文（this.selectById(id) など）を、namespace の mapper の文として返す
+     *
+     * @param expanded 中を調べた default メソッドの名前（呼び合う default メソッドで止まらなくならないように）
+     */
+    private Set<String> callTargets(String namespace, String method, Set<String> expanded) {
         Set<String> result = new LinkedHashSet<>(statementsOf(namespace, method, 0));
         if (genericMappers.contains(namespace) || !idsByNamespace.containsKey(namespace)) {
             Set<String> seen = new HashSet<>();
@@ -408,7 +461,55 @@ public final class CallerFinder {
                 queue.addAll(subsOf.getOrDefault(sub, Set.of()));
             }
         }
+        if (result.isEmpty() && commonDefaultNames.contains(method) && expanded.size() < 20 && expanded.add(method)) {
+            for (MethodDeclaration m : commonDefaultsOf(namespace, method)) {
+                for (MethodCallExpr inner : m.findAll(MethodCallExpr.class)) {
+                    if (inner.getScope().isEmpty() || inner.getScope().get() instanceof ThisExpr) {
+                        result.addAll(callTargets(namespace, inner.getNameAsString(), expanded));
+                    } else if (isMybatisPlusDb(inner.getScope().get())) {
+                        // Db.saveBatch(entityList) は、エンティティの mapper（ここでは namespace の mapper）の insert を実行する
+                        for (String name : MybatisPlusMethods.DB_METHODS.getOrDefault(inner.getNameAsString(), List.of())) {
+                            result.addAll(callTargets(namespace, name, expanded));
+                        }
+                    }
+                }
+                for (MethodReferenceExpr ref : m.findAll(MethodReferenceExpr.class)) {
+                    if (ref.getScope() instanceof ThisExpr) {
+                        result.addAll(callTargets(namespace, ref.getIdentifier(), expanded));
+                    }
+                }
+            }
+        }
         return result;
+    }
+
+    /** 式が MyBatis-Plus の Db のクラスか */
+    private static boolean isMybatisPlusDb(Expression scope) {
+        if (scope instanceof FieldAccessExpr f) {
+            return f.toString().equals(MybatisPlusMethods.DB_CLASS);
+        }
+        if (!(scope instanceof NameExpr n) || !n.getNameAsString().equals("Db")) {
+            return false;
+        }
+        return scope.findCompilationUnit().map(u -> Imports.of(u).resolve("Db", MybatisPlusMethods.DB_CLASS::equals))
+                .isPresent();
+    }
+
+    /** namespace の mapper か、その継承元の共通の mapper インターフェースに書いた、method の名前の default メソッド */
+    private List<MethodDeclaration> commonDefaultsOf(String namespace, String method) {
+        List<MethodDeclaration> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>(List.of(namespace));
+        while (!queue.isEmpty() && seen.size() < 50) {
+            String ns = queue.poll();
+            if (!seen.add(ns)) {
+                continue;
+            }
+            out.addAll(commonDefaults.getOrDefault(ns, Map.of()).getOrDefault(method, List.of()));
+            queue.addAll(superOf.getOrDefault(ns, Set.of()));
+            queue.addAll(extendsOf.getOrDefault(ns, Set.of()));
+        }
+        return out;
     }
 
     /** namespace の mapper の、method の名前の文。その mapper に無ければ、継承元の文。 */
@@ -536,7 +637,7 @@ public final class CallerFinder {
         }
         String type = typeOf(scope, at);
         if (type == null || type.isEmpty() || type.equals(VAR_UNKNOWN)) {
-            if (allIds.contains(method) && maybeMapper(scope)) {
+            if ((allIds.contains(method) || commonDefaultNames.contains(method)) && maybeMapper(scope)) {
                 untypedCalls.add(callerAt(at));
             }
             return;
@@ -574,7 +675,8 @@ public final class CallerFinder {
         java.util.regex.Matcher m = MEMBER_CALL.matcher(text);
         while (m.find()) {
             String name = m.group(1) != null ? m.group(1) : m.group(2);
-            if (allIds.contains(name) || SESSION_METHODS.contains(name) || wrapperNames.contains(name)) {
+            if (allIds.contains(name) || SESSION_METHODS.contains(name) || wrapperNames.contains(name)
+                    || commonDefaultNames.contains(name)) {
                 return true;
             }
         }
@@ -1160,8 +1262,9 @@ public final class CallerFinder {
                     String own = ref.findAncestor(TypeDeclaration.class)
                             .flatMap(t -> ((TypeDeclaration<?>) t).getFullyQualifiedName())
                             .map(n -> nestedByDotted.getOrDefault(n, n)).orElse(null);
-                    targets = own != null && (idsByNamespace.containsKey(own) || superOf.containsKey(own)
-                            || subsOf.containsKey(own)) ? callTargets(own, ref.getIdentifier()) : List.of();
+                    targets = own != null && !commonDefaults.containsKey(own) && (idsByNamespace.containsKey(own)
+                            || superOf.containsKey(own) || subsOf.containsKey(own))
+                            ? callTargets(own, ref.getIdentifier()) : List.of();
                     if (targets.isEmpty() && libraryMappers.contains(own)
                             && !OBJECT_METHODS.contains(ref.getIdentifier())) {
                         String key = own + "#" + ref.getIdentifier();
@@ -1581,7 +1684,9 @@ public final class CallerFinder {
             String own = call.findAncestor(TypeDeclaration.class)
                     .flatMap(t -> ((TypeDeclaration<?>) t).getFullyQualifiedName())
                     .map(n -> nestedByDotted.getOrDefault(n, n)).orElse(null);
-            if (own != null && (idsByNamespace.containsKey(own) || superOf.containsKey(own) || subsOf.containsKey(own))) {
+            // 共通の mapper インターフェースの default メソッドの中の呼び出しは、default メソッドを呼んだ所の呼び出し元にする
+            if (own != null && !commonDefaults.containsKey(own)
+                    && (idsByNamespace.containsKey(own) || superOf.containsKey(own) || subsOf.containsKey(own))) {
                 callTargets(own, method).forEach(f -> result.put(f, ""));
             }
         }
@@ -1645,7 +1750,7 @@ public final class CallerFinder {
 
     /** scope の式の型が mapper なら、method の名前の文（namespace.id）。 */
     private Set<String> mapperTargets(CompilationUnit unit, Expression scope, String method, Node at) {
-        if (!allIds.contains(method)) {
+        if (!allIds.contains(method) && !commonDefaultNames.contains(method)) {
             return Set.of();
         }
         // 宣言の見つからない名前は、親クラスのフィールドかもしれないので、すべてのファイルを調べてから決める

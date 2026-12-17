@@ -570,3 +570,17 @@
   - `ServiceImpl<ItemMapper, Item>` の中の `baseMapper.selectById(id)` を、`BaseMapper` を継承したすべての mapper の `selectById` の呼び出しにしていた。フィールドの名前の `baseMapper` から `BaseMapper` の型と推定していたためで、前から XML に `selectById` を書いた mapper があると起きていた。ライブラリのサービスが持つ mapper の名前では、名前から型を推定しないようにした（`CallerFinder`）。呼び出しの木（`CallGraph`）は親クラスのフィールドの型を推定しないので、同じことは起きていなかった（`MybatisPlusMethodsTest` の影響範囲で確かめた）
   - `@Sharding` を付けるために `User selectById(Long id);` と書き直しただけのメソッド（mybatis-plus-sample-sharding）を、mapper に書いたメソッドとして扱い、ライブラリが作る文ではないと警告していた。SQL の注釈も本体も無いメソッドは、ライブラリが作る文のままとした
   - まだ文にしないもの: `IService` と `ServiceImpl` から受け継ぐメソッド、`SqlInjector` で足したメソッド、Wrapper で組み立てる条件の列。README の「MyBatis-Plus の BaseMapper から受け継ぐメソッド」に書いた
+
+## 2026-12-17 RuoYi-Vue-Plus での確認と、自前の共通 mapper を挟んだ MyBatis-Plus の mapper
+
+- 観点: 技術的な正しさ（調べ漏れ）
+- 範囲: RuoYi-Vue-Plus（dromara）を読み込み、警告、呼び出し元、影響範囲を見た。ほかの公開アプリ（eladmin、mall、litemall など）で文の数が変わらないことも確かめた
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: `BaseMapper` を受け継ぐメソッドの文が 7 件しか出ていなかった。直したあとは 346 件
+  - `interface SysUserMapper extends BaseMapperPlus<SysUser, SysUserVo>` のように、自前の共通の mapper を挟んだ mapper を MyBatis-Plus の mapper と見ていなかった。ライブラリの型を最初に 1 つ見つけたところで探すのをやめていたためと、共通の mapper のエンティティが型変数のままだったため。共通の mapper を継承した型を探し、その型引数からエンティティを決めるようにした（`LibraryMappers`）。`MPJBaseMapper` を継承した mapper も `BaseMapper` を継承したものとして数える
+  - 共通の mapper に書いた `selectList()` の default メソッドを mapper に書いたメソッドと見て、MyBatis-Plus が作る `selectList` を推定していなかった。ライブラリが作るメソッドと同じ名前の default メソッドは、SQL の注釈が無ければ、ライブラリが作る文を隠さないようにした
+  - 設定のクラスの javadoc に書いた `DynamicTableNameInnerInterceptor` という名前を、テーブル名を動的に変える設定と見て、すべてのテーブルを推定できないことにしていた。`getDynamicTableName()` という名前のメソッドにも一致していた。コメントを除いた本文を見るようにし、名前の一致を厳しくした（`MybatisPlusTables`）
+  - サービスから `selectVoById(id)` のような共通の mapper の default メソッドを呼んだ所が、どの文の呼び出し元にもなっていなかった。default メソッドの中で呼ぶ `selectById` などの文の呼び出し元にした。default メソッドの中で呼ぶ `Db.saveBatch` などは、`Db` が使う mapper のメソッドの呼び出し元にした（`CallerFinder`、`MybatisPlusMethods.DB_METHODS`）
+  - 共通の mapper のファイルを、それを継承した mapper のファイルより先に読むと、共通の mapper と見ていなかった。`import a.*;` で共通の mapper を import した mapper も見つけていなかった。継承の関係が変わらなくなるまで読み直し、`*` の import からも型を決めるようにした（`CallerFinder`）
+  - テストは `MybatisPlusCommonMapperTest`
+  - まだ呼び出し元にしないもの: `userMapper.lambda().eq(...).exists()` のように mapper から作る Wrapper のメソッドの呼び出し（警告に出る）、サービスから直接呼んだ `Db` のメソッド、`IService` と `ServiceImpl` から受け継ぐメソッド

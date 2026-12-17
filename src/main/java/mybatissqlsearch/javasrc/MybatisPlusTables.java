@@ -28,7 +28,7 @@ public final class MybatisPlusTables {
 
     /** テーブル名の作り方を Java のコードで変える、MyBatis-Plus の設定と部品 */
     private static final Pattern NAMING_IN_CODE = Pattern.compile(
-            "\\b(?:setTablePrefix|setTableFormat|setTableUnderline)\\s*\\(|DynamicTableName|TableNameHandler");
+            "\\b(?:setTablePrefix|setTableFormat|setTableUnderline)\\s*\\(|DynamicTableName(?:InnerInterceptor|Parser)|TableNameHandler");
 
     /**
      * MyBatis-Plus がエンティティからテーブル名を作る設定（application.yml の mybatis-plus.global-config.db-config）。
@@ -92,9 +92,45 @@ public final class MybatisPlusTables {
     private MybatisPlusTables() {
     }
 
-    /** ソースがテーブル名の作り方を Java のコードで変えているか（setTablePrefix、DynamicTableNameInnerInterceptor など） */
+    /**
+     * ソースがテーブル名の作り方を Java のコードで変えているか（setTablePrefix、DynamicTableNameInnerInterceptor など）。
+     * コメントに書いた名前（設定のクラスの説明にある「DynamicTableNameInnerInterceptor 动态表名插件」など）は見ない
+     */
     static boolean setsNamingInCode(String text) {
-        return NAMING_IN_CODE.matcher(text).find() || text.contains("DbConfig") && text.contains("setSchema(");
+        if (!NAMING_IN_CODE.matcher(text).find() && !(text.contains("DbConfig") && text.contains("setSchema("))) {
+            return false;
+        }
+        String code = withoutComments(text);
+        return NAMING_IN_CODE.matcher(code).find() || code.contains("DbConfig") && code.contains("setSchema(");
+    }
+
+    /** Java のソースから、行末までのコメントと範囲のコメントを除いたもの。文字列と文字のリテラルの中はそのままにする */
+    static String withoutComments(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        int i = 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '/') {
+                while (i < text.length() && text.charAt(i) != '\n') {
+                    i++;
+                }
+            } else if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '*') {
+                int end = text.indexOf("*/", i + 2);
+                i = end < 0 ? text.length() : end + 2;
+                out.append(' ');
+            } else if (c == '"' || c == '\'') {
+                int start = i++;
+                while (i < text.length() && text.charAt(i) != c && text.charAt(i) != '\n') {
+                    i += text.charAt(i) == '\\' ? 2 : 1;
+                }
+                i = Math.min(i + 1, text.length());
+                out.append(text, start, i);
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
     }
 
     /**
