@@ -140,6 +140,39 @@ class JdbcQueryTest {
                     }
                 }
                 """);
+        write("d/VisitDao.java", """
+                package d;
+                import java.util.Map;
+                import javax.sql.DataSource;
+                import org.springframework.jdbc.core.simple.SimpleJdbcCall;
+                import org.springframework.jdbc.core.simple.SimpleJdbcInsert;
+                public class VisitDao {
+                    private static final String TABLE = "visits";
+                    private final SimpleJdbcInsert insertVisit;
+                    private final SimpleJdbcInsert insertTag;
+                    private final SimpleJdbcCall archive;
+                    private final SimpleJdbcInsert unknown;
+                    public VisitDao(DataSource ds, String table) {
+                        this.insertVisit = new SimpleJdbcInsert(ds).withTableName(TABLE).usingGeneratedKeyColumns("id");
+                        insertTag = new SimpleJdbcInsert(ds).withSchemaName("app").withTableName("tags")
+                                .usingColumns("visit_id", "name");
+                        this.archive = new SimpleJdbcCall(ds).withProcedureName("archive_visits");
+                        this.unknown = new SimpleJdbcInsert(ds).withTableName(table);
+                    }
+                    public Number add(Map<String, Object> v) {
+                        return insertVisit.executeAndReturnKey(v);
+                    }
+                    public void tag(Map<String, Object> t) {
+                        insertTag.execute(t);
+                    }
+                    public void archive() {
+                        archive.execute();
+                    }
+                    public void other(Map<String, Object> t) {
+                        unknown.execute(t);
+                    }
+                }
+                """);
         write("d/Jobs.java", """
                 package d;
                 import java.sql.Connection;
@@ -179,27 +212,32 @@ class JdbcQueryTest {
             assertEquals(1, s.callers().size(), s.fullId());
             assertEquals(s.id().substring(0, s.id().indexOf('@')),
                     s.callers().get(0).method().substring(s.callers().get(0).method().indexOf('.') + 1), s.fullId());
-            sqlByMethod.put(s.callers().get(0).method(), s.type() + " " + s.tables());
+            sqlByMethod.merge(s.callers().get(0).method(), s.type() + " " + s.tables(), (a, b) -> a + " / " + b);
         }
-        assertEquals(Map.of(
-                "UserDao.all", "SELECT users(R)",
-                "UserDao.rename", "UPDATE users(U)",
-                "UserDao.insert", "INSERT users(C)",
-                "UserDao.search", "SELECT users(R)",
-                "OrderDao.count", "SELECT orders(R)",
-                "LogDao.clear", "DELETE logs(D)",
-                "ItemDao.name", "SELECT items(R)",
-                "ItemDao.purge", "UPDATE stock(U), items(R)",
-                "ItemDao.prices", "SELECT items(R)"), sqlByMethod.entrySet().stream()
-                .filter(e -> !e.getKey().equals("ItemDao.purge") || e.getValue().startsWith("UPDATE"))
-                .collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));
-        // purge は DELETE と UPDATE の 2 つの文
-        assertEquals(2, result.statements().stream().filter(s -> s.id().startsWith("purge@")).count());
+        assertEquals(new TreeMap<>(Map.ofEntries(
+                Map.entry("UserDao.all", "SELECT users(R)"),
+                Map.entry("UserDao.rename", "UPDATE users(U)"),
+                Map.entry("UserDao.insert", "INSERT users(C)"),
+                Map.entry("UserDao.search", "SELECT users(R)"),
+                Map.entry("OrderDao.count", "SELECT orders(R)"),
+                Map.entry("LogDao.clear", "DELETE logs(D)"),
+                Map.entry("ItemDao.name", "SELECT items(R)"),
+                // DELETE と UPDATE の 2 つの文
+                Map.entry("ItemDao.purge", "DELETE items(D) / UPDATE stock(U), items(R)"),
+                Map.entry("ItemDao.prices", "SELECT items(R)"),
+                Map.entry("VisitDao.add", "INSERT visits(C)"),
+                Map.entry("VisitDao.tag", "INSERT app.tags(C)"),
+                // ストアドプロシージャを呼ぶ文。プロシージャの中で使うテーブルは分からない
+                Map.entry("VisitDao.archive", "SELECT "))), sqlByMethod);
         assertEquals("SELECT id, name, email FROM users ORDER BY name",
                 statement("d.UserDao.all@17").plainSql().replaceAll("\\s+", " ").trim());
         // StringBuilder の append を読む。else の無い if の中で足す条件も含める
         SqlStatement search = statement("d.UserDao.search@37");
         assertTrue(search.plainSql().contains(":name") && search.plainSql().contains("active = 1"), search.plainSql());
+        // SimpleJdbcInsert と SimpleJdbcCall は、変数に入れたところで呼んだ withTableName などから SQL を推定する
+        assertEquals("INSERT INTO visits VALUES (?)", statement("d.VisitDao.add@20").plainSql().trim());
+        assertEquals("INSERT INTO app.tags (visit_id, name) VALUES (?, ?)", statement("d.VisitDao.tag@23").plainSql().trim());
+        assertEquals("{call archive_visits}", statement("d.VisitDao.archive@26").plainSql().trim());
     }
 
     @Test
@@ -207,10 +245,12 @@ class JdbcQueryTest {
         SearchQuery query = SearchQuery.compile("source:jdbc table:items", new SearchQuery.Options(SearchQuery.Mode.ALL,
                 false, false, false, Set.of("SELECT", "INSERT", "UPDATE", "DELETE")));
         assertEquals(4, result.statements().stream().filter(query::matches).count());
-        // 引数で受け取った SQL を渡す jdbc.execute(sql) は警告に出す。Executor の execute は数えない
+        // 引数で受け取った SQL を渡す jdbc.execute(sql) と、引数で受け取ったテーブルの SimpleJdbcInsert は警告に出す。
+        // Executor の execute は数えない
         List<String> jdbc = result.warnings().stream().filter(w -> w.startsWith("JDBC か JdbcTemplate に")).toList();
         assertEquals(1, jdbc.size(), result.warnings()::toString);
-        assertTrue(jdbc.get(0).contains("1 か所") && jdbc.get(0).contains("UserDao.java:40"), jdbc.get(0));
+        assertTrue(jdbc.get(0).contains("合わせて 2 か所") && jdbc.get(0).contains("UserDao.java:40")
+                && jdbc.get(0).contains("VisitDao.java:29"), jdbc.get(0));
     }
 
     @Test

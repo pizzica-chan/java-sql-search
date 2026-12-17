@@ -612,3 +612,11 @@
   - 引数で受け取った SQL のように、値の分からない文字列を渡した所は警告に出す
   - サンプルの図書館に、`JdbcTemplate` で集計する `LoanReportDao` を足した
   - まだ読まないもの: R2DBC の `DatabaseClient`、jOOQ のように Java のコードで SQL を組み立てるライブラリ
+
+## 2026-12-17 spring-framework-petclinic での JDBC の確認
+
+- 観点: 技術的な正しさ（調べ漏れ）
+- 範囲: spring-framework-petclinic の JDBC の実装（`JdbcOwnerRepositoryImpl` など）を読み込み、JDBC の文と呼び出し元を見た
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: `NamedParameterJdbcTemplate` に渡した 13 の SQL は読めていた。`SimpleJdbcInsert` の `executeAndReturnKey` で owners、pets、visits に行を足す所は、SQL を書かないので文にならず、警告も出ていなかった
+  - 変数に入れたところで呼んだ `withTableName` などから、Spring が作る INSERT と、`SimpleJdbcCall` のプロシージャの呼び出しを推定して文にした（`JdbcQueryReader`、`JdbcQueryTest`）。テーブルの名前が分からないときは警告に出す

@@ -128,6 +128,7 @@ mapper も JPA も使わず、JDBC や Spring の `JdbcTemplate` に SQL を渡�
 | `java.sql` の `Connection` の `prepareStatement`、`prepareCall` と、`Statement` の `executeQuery`、`executeUpdate`、`execute`、`addBatch` | 渡した文字列を SQL にする。`ps.executeQuery()` のように引数の無い呼び出しは、`prepareStatement` で読んだので数えない |
 | Spring の `JdbcTemplate`、`NamedParameterJdbcTemplate` の `query`、`queryForObject`、`queryForList`、`update`、`batchUpdate`、`execute` など | 最初の引数の文字列を SQL にする。`:name` のパラメーターもそのまま読む。`JdbcDaoSupport` の `getJdbcTemplate()` から呼んだものも読む |
 | Spring の `JdbcClient` の `sql` | 渡した文字列を SQL にする |
+| Spring の `SimpleJdbcInsert` と `SimpleJdbcCall` の `execute`、`executeAndReturnKey` など | SQL を書かないので、変数に入れたところ（フィールドの初期値か、コンストラクターなどでの代入）で呼んだ `withTableName`、`withSchemaName`、`usingColumns`、`withProcedureName` から、Spring が作る SQL を推定する。`usingColumns` が無ければ、INSERT の列は実行するときに決まるので入らない（「注意」に表示する）。テーブルの名前が分からないときは警告に出す |
 | `jdbcTemplate.update(con -> con.prepareStatement(sql, ...), keyHolder)` | 型を書かないラムダの引数を `Connection` として、`prepareStatement` に渡した SQL を読む |
 | 渡す文字列 | `EntityManager` の `createNativeQuery` と同じく、定数、`+` でつないだ文字列、`StringBuilder` の `append` から読む。`if` と `else` で足す文字列が分かれるときは、分かれ道の側ごとに SQL を作る。`CREATE TABLE` などのテーブルを作る SQL は、mapper XML の `<update>` と同じく UPDATE の文にする |
 | 呼んだ変数の型 | 変数やフィールドの宣言から決める。親クラスで宣言したフィールドのように宣言が見つからないときは、`jdbcTemplate` のような名前から決める |
