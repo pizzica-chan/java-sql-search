@@ -83,11 +83,12 @@ MyBatis-Plus の `BaseMapper` を継承した mapper の `selectById`、`insert`
 | `@TableLogic` と `logic-delete-field` | 削除するメソッドは論理削除の列を更新する UPDATE にし、読む・更新する・削除するメソッドの条件に「論理削除されていない」条件を足す。値は `@TableLogic` の `value` と `delval`、`logic-delete-value` と `logic-not-delete-value` から読む |
 | `@Version` | `updateById` の条件に足す（`OptimisticLockerInnerInterceptor` を設定したときだけ付く条件なので、「注意」に書く） |
 | `ServiceImpl` の `baseMapper` と `getBaseMapper()` | 型引数の mapper の呼び出しとして、呼び出し元に出す |
+| `IService` と `ServiceImpl` から受け継ぐメソッド | `userService.getById(id)` のように、サービスが受け継ぐメソッド（`getById`、`list`、`saveBatch` など）を呼んだ所を、実装のクラスの型引数の mapper の文（`selectById`、`selectList`、`insert` など）の呼び出し元にする。`IUserService` のようなインターフェースの型の変数、実装のクラスの中の `getById(id)` と `super.updateById(u)`、自前の共通の `BaseServiceImpl<M, T>` を挟んだクラスも同じにする。実装のクラスが同じメソッドを書き直したときは、そのメソッドの呼び出しにする。`lambdaQuery()` や `query()` で条件を組み立てて実行する呼び出しは、続けて呼ぶメソッドで文が決まるので、「SQL の見つからない mapper の呼び出し」の警告に出す |
 | mapper に書いたメソッド | XML かアノテーションに SQL を書いたメソッドは、その文を使う。`@Sharding` などを付けるために `User selectById(Long id);` と書き直しただけのメソッドは、MyBatis-Plus が作る文のままなので推定する |
 | 自前の共通の mapper | `interface BaseMapperPlus<T, V> extends BaseMapper<T>` のように、型引数を持つ共通の mapper を間に挟んだ `interface UserMapper extends BaseMapperPlus<User, UserVo>` も、型引数からエンティティを決めて推定する。mybatis-plus-join の `MPJBaseMapper` を継承した mapper も、`BaseMapper` を継承するので同じに推定する。共通の mapper に `selectList()` のような同じ名前の default メソッドを書いても、MyBatis-Plus が作る文はそのまま推定する |
 | 共通の mapper の default メソッド | `selectVoById(id)` のように、共通の mapper の default メソッドの中から `selectById` などを呼ぶとき、default メソッドを呼んだ所を、それを呼んだ mapper の文の呼び出し元にする。default メソッドの中で `Db.saveBatch(list)` のように MyBatis-Plus の `Db` を呼ぶときは、`Db` のメソッドが使う mapper のメソッド（`saveBatch` なら `insert`）の呼び出し元にする |
 
-Wrapper や Map で渡す条件の列（`eq`、`like` など）、`UpdateWrapper` の `set` で足す列は分からないので、文に入りません。そのことは文の「注意」に表示します。値が null のフィールドの列を SQL から外すことも、文の「注意」に書きます。`IService` と `ServiceImpl` から受け継ぐメソッド（`getById`、`list`、`save` など）、サービスから直接呼んだ `Db` のメソッド、`userMapper.lambda().eq(...).exists()` のように mapper から作る Wrapper のメソッドの呼び出し、`SqlInjector` で足したメソッド、MyBatis-Plus 以外のライブラリ（mybatis-plus-join など）が作る文は、まだ文にしません。これらは警告に出します。
+Wrapper や Map で渡す条件の列（`eq`、`like` など）、`UpdateWrapper` の `set` で足す列は分からないので、文に入りません。そのことは文の「注意」に表示します。値が null のフィールドの列を SQL から外すことも、文の「注意」に書きます。サービスから直接呼んだ `Db` のメソッド、`userMapper.lambda().eq(...).exists()` のように mapper から作る Wrapper のメソッドの呼び出し、`SqlInjector` で足したメソッド、MyBatis-Plus 以外のライブラリ（mybatis-plus-join など）が作る文は、まだ文にしません。これらは警告に出します。
 
 ## 対応する JPA の書き方
 
@@ -481,7 +482,7 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 - Kotlin のソース（`.kt`）。その中に書いた mapper の SQL と mapper の呼び出しは、一覧、呼び出し元、影響範囲に出ない
 - MyBatis-Plus、mybatis-plus-join、MyBatis-Flex、通用 Mapper（tk.mybatis）、MyBatis Mapper（io.mybatis）、MyBatis Dynamic SQL の型を継承した mapper。継承するだけでライブラリが作る文（MyBatis-Plus の `selectById` など）は、SQL がソースに無いので、一覧と CRUD 表に出ない。MyBatis-Plus の `BaseMapper` から受け継ぐメソッドは、エンティティから SQL を推定して一覧と CRUD 表に入れる（[MyBatis-Plus の BaseMapper から受け継ぐメソッド](#mybatis-plus-の-basemapper-から受け継ぐメソッド)）。推定した mapper は、推定したテーブルと一緒に警告に出す
 - MyBatis Generator の Example のクラス。Example で組み立てる条件（`andNameEqualTo` など）の列は、SQL に `${criterion.condition}` としか書かれないので、列の検索と列の使われ方の表に出ない
-- MyBatis-Plus の `IService` と `ServiceImpl` を継承したクラス。継承したメソッド（`getById`、`list`、`save` など）はライブラリの中で mapper の文を呼ぶので、その呼び出しは呼び出し元、影響範囲、CRUD 表に出ない
+- MyBatis-Plus の `IService` と `ServiceImpl` を継承した型。受け継ぐメソッド（`getById`、`list`、`save` など）を呼んだ所は、型引数の mapper の文の呼び出し元にする。mapper の文を推定できないとき（テーブルを推定できないときなど）は、その呼び出しは呼び出し元、影響範囲、CRUD 表に出ない
 - SQL の見つからない mapper の呼び出し（[呼び出し元](#呼び出し元)）。mapper ごとに、呼んでいるメソッドと呼んでいる所を書く。この呼び出しで使うテーブルは検索と CRUD 表に出ない
 - 文の id の値が決まらない SqlSession の呼び出し（メソッドの戻り値や引数から組み立てた id と、条件演算子の片方の値）。その呼び出しは文の呼び出し元と影響範囲に入らない
 - 型が決まらない式から、文の id と同じ名前のメソッドを呼んでいる所のうち、式に mapper か dao の語があるもの（`factory.getBean("userMapper").findAll()` など）と、リフレクションで探すメソッドのうち、相手の型が決まらないもの（`dao.getClass().getMethod("insertList", List.class)` の `dao` が `Object` で、渡した所から型を決められないとき）。mapper の呼び出しなら、文の呼び出し元と影響範囲に入らない。Mockito の `verify(...)` と `when(...)` から呼ぶ所は、モックを確かめるだけで SQL を実行しないので数えない

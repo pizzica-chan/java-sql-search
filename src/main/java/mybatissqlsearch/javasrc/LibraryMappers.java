@@ -297,7 +297,7 @@ public final class LibraryMappers {
     }
 
     /** 型の名前を、import からパッケージ付きの名前にする。* の import は、ライブラリのパッケージのものだけを使う */
-    private static String resolve(CompilationUnit unit, String name) {
+    static String resolve(CompilationUnit unit, String name) {
         if (name.contains(".")) {
             return name;
         }

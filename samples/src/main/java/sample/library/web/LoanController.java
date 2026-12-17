@@ -25,6 +25,12 @@ public class LoanController {
         this.loanService = loanService;
     }
 
+    /** ServiceImpl から受け継ぐ list() を呼ぶ */
+    @GetMapping
+    public List<Loan> all() {
+        return loanService.list();
+    }
+
     @GetMapping("/{id}")
     public Loan get(@PathVariable long id) {
         return loanService.find(id);

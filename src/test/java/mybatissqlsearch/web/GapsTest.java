@@ -33,8 +33,8 @@ class GapsTest {
 
     @Test
     void searchWithoutTablesCountsEverything() {
-        // UserMapper 4、OrderMapper 1、CountMapper 1、ItemMapper 1、文字列の id 2
-        assertEquals(Map.of("libraries", List.of("MyBatis Dynamic SQL", "MyBatis-Plus"), "unresolvedCalls", 9,
+        // UserMapper 5（UserServiceImpl の getById を含む）、OrderMapper 1、CountMapper 1、ItemMapper 1、文字列の id 2
+        assertEquals(Map.of("libraries", List.of("MyBatis Dynamic SQL", "MyBatis-Plus"), "unresolvedCalls", 10,
                 "routines", 0, "routinesOutside", 0),
                 gaps("email"));
     }
@@ -42,10 +42,10 @@ class GapsTest {
     @Test
     void tableConditionKeepsOnlyMatchingLibraryStatements() {
         // OrderMapper（t_order_line）の 1 か所を除く
-        assertEquals(Map.of("libraries", List.of("MyBatis Dynamic SQL", "MyBatis-Plus"), "unresolvedCalls", 8,
+        assertEquals(Map.of("libraries", List.of("MyBatis Dynamic SQL", "MyBatis-Plus"), "unresolvedCalls", 9,
                 "routines", 0, "routinesOutside", 0),
                 gaps("update:users"));
-        // UserMapper（users）の 4 か所を除く。列の条件のテーブルでも決める
+        // UserMapper（users）の 5 か所を除く。列の条件のテーブルでも決める
         assertEquals(Map.of("libraries", List.of("MyBatis Dynamic SQL", "MyBatis-Plus"), "unresolvedCalls", 5,
                 "routines", 0, "routinesOutside", 0),
                 gaps("where:t_order_line.id"));
@@ -53,7 +53,7 @@ class GapsTest {
         assertEquals(Map.of("libraries", List.of("MyBatis Dynamic SQL"), "unresolvedCalls", 4,
                 "routines", 0, "routinesOutside", 0), gaps("table:items"));
         // テーブルを付けない列の条件と、除く条件では決めない
-        assertEquals(9, gaps("where:id -table:users").get("unresolvedCalls"));
+        assertEquals(10, gaps("where:id -table:users").get("unresolvedCalls"));
     }
 
     @Test

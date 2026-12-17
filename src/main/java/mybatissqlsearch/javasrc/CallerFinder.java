@@ -121,6 +121,20 @@ public final class CallerFinder {
     /** commonDefaults のメソッドの名前 */
     private final Set<String> commonDefaultNames = new HashSet<>();
     /**
+     * MyBatis-Plus のサービスの型（IService や ServiceImpl を継承した、読み込んだフォルダの型）ごとの、その型の実装の
+     * クラスと、クラスが使う mapper の namespace。クラスの mapper は ServiceImpl&lt;UserMapper, User&gt; のように、
+     * 親クラスの型引数に書いた mapper
+     */
+    private final Map<String, Map<String, Set<String>>> serviceImpls = new HashMap<>();
+    /** サービスの型の単純名ごとの、パッケージ付きの名前 */
+    private final Map<String, Set<String>> servicesBySimple = new HashMap<>();
+    /** サービスのクラスごとの、継承した型（パッケージ付きの名前） */
+    private final Map<String, Set<String>> serviceParents = new HashMap<>();
+    /** サービスのクラスごとの、本体を書いたメソッドの「名前/引数の数」 */
+    private final Map<String, Set<String>> serviceOwnMethods = new HashMap<>();
+    /** サービスの型の単純名のどれかに一致する。サービスが無ければ null */
+    private Pattern serviceNames;
+    /**
      * ライブラリの型を継承した mapper の default メソッドから this::count のように呼ぶ、SQL の見つからない文。
      * 同じ名前の default メソッドがあっても、ライブラリの文を呼ぶので除かない（MyBatis Dynamic SQL の countFrom(this::count, ...)）
      */
@@ -265,6 +279,17 @@ public final class CallerFinder {
                     .add(ns);
         }
         this.mapperNames = namesPattern();
+    }
+
+    /**
+     * {@link #find} で見つけた、MyBatis-Plus のサービスの型ごとの、実装のクラスが使う mapper の namespace。
+     * 受け継ぐメソッドを呼んだ所は、この mapper の文の呼び出し元にした
+     */
+    public Map<String, Set<String>> serviceMappers() {
+        Map<String, Set<String>> out = new LinkedHashMap<>();
+        serviceImpls.forEach((service, impls) -> impls.values()
+                .forEach(ns -> out.computeIfAbsent(service, k -> new LinkedHashSet<>()).addAll(ns)));
+        return out;
     }
 
     /** {@link #find} で見つけた、SQL の見つからない mapper の呼び出し */
@@ -414,6 +439,194 @@ public final class CallerFinder {
     }
 
     /**
+     * MyBatis-Plus のサービスの型を探す。IService や ServiceImpl を継承した型と、それを継承した型（IUserService や、
+     * 自前の共通の BaseServiceImpl&lt;M, T&gt; を継承した UserServiceImpl）。継承した型が後のファイルにあることもあるので、
+     * 新しいサービスの型が見つからなくなるまで繰り返す
+     */
+    private void findServices(List<Path> javaFiles) {
+        Set<String> services = new HashSet<>();
+        Set<String> classes = new HashSet<>();
+        Map<String, Set<String>> mappersOf = new HashMap<>();
+        Set<String> names = new HashSet<>(Set.of("IService", "ServiceImpl", "MPJBaseService", "MPJBaseServiceImpl"));
+        Set<Path> done = new HashSet<>();
+        for (int round = 0; round < 5; round++) {
+            Pattern extendsName = Pattern.compile("\\b(?:extends|implements)\\b[^{;]*\\b(?:"
+                    + names.stream().map(Pattern::quote).collect(Collectors.joining("|")) + ")\\b");
+            boolean found = false;
+            for (Path file : javaFiles) {
+                if (done.contains(file)) {
+                    continue;
+                }
+                String text = sources.textOnce(file);
+                if (!extendsName.matcher(text).find()) {
+                    continue;
+                }
+                Optional<CompilationUnit> unit;
+                try {
+                    unit = sources.parseOnce(file);
+                } catch (RuntimeException | StackOverflowError e) {
+                    continue;
+                }
+                if (unit.isEmpty()) {
+                    continue;
+                }
+                for (ClassOrInterfaceDeclaration type : unit.get().findAll(ClassOrInterfaceDeclaration.class)) {
+                    String fqn = type.getFullyQualifiedName().orElse(null);
+                    if (fqn == null || services.contains(fqn)) {
+                        continue;
+                    }
+                    List<ClassOrInterfaceType> bases = new ArrayList<>(type.getExtendedTypes());
+                    bases.addAll(type.getImplementedTypes());
+                    Set<String> parents = new LinkedHashSet<>();
+                    boolean service = false;
+                    for (ClassOrInterfaceType base : bases) {
+                        String name = serviceBase(unit.get(), base.getNameWithScope());
+                        parents.add(name);
+                        Library lib = Library.of(name);
+                        service |= services.contains(name) || (lib == Library.MYBATIS_PLUS
+                                || lib == Library.MYBATIS_PLUS_JOIN) && name.contains("Service");
+                    }
+                    if (!service) {
+                        continue;
+                    }
+                    services.add(fqn);
+                    names.add(type.getNameAsString());
+                    servicesBySimple.computeIfAbsent(type.getNameAsString(), k -> new LinkedHashSet<>()).add(fqn);
+                    serviceParents.put(fqn, parents);
+                    done.add(file);
+                    found = true;
+                    if (type.isInterface()) {
+                        continue;
+                    }
+                    classes.add(fqn);
+                    if (type.getExtendedTypes().isNonEmpty()) {
+                        for (Type arg : type.getExtendedTypes(0).getTypeArguments().orElse(new NodeList<>())) {
+                            mappersOf.computeIfAbsent(fqn, k -> new LinkedHashSet<>())
+                                    .addAll(namespaces(unit.get(), Declarations.typeName(arg)));
+                        }
+                    }
+                    Set<String> own = new HashSet<>();
+                    for (MethodDeclaration md : type.getMethods()) {
+                        if (md.getBody().isPresent() && !md.isStatic()) {
+                            own.add(md.getNameAsString() + "/" + md.getParameters().size());
+                        }
+                    }
+                    serviceOwnMethods.put(fqn, own);
+                }
+            }
+            if (!found) {
+                break;
+            }
+        }
+        // クラスの mapper（親クラスの型引数に無ければ、親クラスの mapper）を、クラスとその継承元のサービスの型に入れる
+        for (String cls : classes) {
+            Set<String> mappers = serviceMapper(cls, classes, mappersOf, 0);
+            if (mappers.isEmpty()) {
+                continue;
+            }
+            java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>(List.of(cls));
+            Set<String> seen = new HashSet<>();
+            while (!queue.isEmpty() && seen.size() < 50) {
+                String t = queue.poll();
+                if (!seen.add(t) || !services.contains(t)) {
+                    continue;
+                }
+                serviceImpls.computeIfAbsent(t, k -> new LinkedHashMap<>()).put(cls, mappers);
+                queue.addAll(serviceParents.getOrDefault(t, Set.of()));
+            }
+        }
+        if (!servicesBySimple.isEmpty()) {
+            serviceNames = Pattern.compile("\\b(?:" + servicesBySimple.keySet().stream().map(Pattern::quote)
+                    .collect(Collectors.joining("|")) + ")\\b");
+        }
+    }
+
+    /** サービスのクラスの、親クラスの型引数に書いた mapper。無ければ、読み込んだフォルダの親クラスの mapper */
+    private Set<String> serviceMapper(String cls, Set<String> classes, Map<String, Set<String>> mappersOf, int depth) {
+        Set<String> own = mappersOf.getOrDefault(cls, Set.of());
+        if (!own.isEmpty() || depth > 10) {
+            return own;
+        }
+        for (String parent : serviceParents.getOrDefault(cls, Set.of())) {
+            if (classes.contains(parent)) {
+                return serviceMapper(parent, classes, mappersOf, depth + 1);
+            }
+        }
+        return Set.of();
+    }
+
+    /**
+     * サービスの型が継承した型の名前を、パッケージ付きの名前にする。読み込んだフォルダの型を先に探し、無ければ
+     * ライブラリのパッケージの * の import から決める（import com.baomidou.mybatisplus.extension.service.*;）
+     */
+    private String serviceBase(CompilationUnit unit, String name) {
+        String resolved = resolveTypeName(unit, name);
+        int dot = resolved.lastIndexOf('.');
+        if (Library.of(resolved) != null
+                || sources.hasTypeFile(dot < 0 ? "" : resolved.substring(0, dot), resolved.substring(dot + 1))) {
+            return resolved;
+        }
+        String library = LibraryMappers.resolve(unit, name);
+        return Library.of(library) != null ? library : resolved;
+    }
+
+    /**
+     * MyBatis-Plus のサービスの型の変数から、サービスが受け継ぐメソッド（getById、saveBatch など）を呼んだときに動く文。
+     * 実装のクラスが同じ名前と引数の数のメソッドを書いていれば、そのクラスの分は除く（書いたメソッドの中の呼び出しを、
+     * そのメソッドの呼び出し元として探す）
+     *
+     * @return 実装のクラスの mapper の namespace と、そこで実行する BaseMapper のメソッドの名前。文は callTargets で探す
+     */
+    private Map<String, List<String>> serviceCalls(String service, String method, int args) {
+        List<String> mapperMethods = MybatisPlusMethods.SERVICE_METHODS.get(method);
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        if (mapperMethods == null) {
+            return out;
+        }
+        for (Map.Entry<String, Set<String>> impl : serviceImpls.getOrDefault(service, Map.of()).entrySet()) {
+            if (!overrides(impl.getKey(), method + "/" + args, 0)) {
+                impl.getValue().forEach(ns -> out.put(ns, mapperMethods));
+            }
+        }
+        return out;
+    }
+
+    /** サービスのクラスか、読み込んだフォルダの親クラスが、そのメソッドを書いているか */
+    private boolean overrides(String cls, String signature, int depth) {
+        if (serviceOwnMethods.getOrDefault(cls, Set.of()).contains(signature)) {
+            return true;
+        }
+        if (depth > 10) {
+            return false;
+        }
+        for (String parent : serviceParents.getOrDefault(cls, Set.of())) {
+            if (serviceOwnMethods.containsKey(parent) && overrides(parent, signature, depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 式の型がサービスの型なら、そのパッケージ付きの名前。違えば null */
+    private String serviceType(CompilationUnit unit, Expression scope, Node at) {
+        String type = typeOf(scope, at);
+        if (type == null || type.isEmpty() || type.equals(VAR_UNKNOWN)) {
+            return null;
+        }
+        if (serviceImpls.containsKey(type)) {
+            return type;
+        }
+        String simple = type.substring(type.lastIndexOf('.') + 1);
+        Set<String> candidates = servicesBySimple.getOrDefault(simple, Set.of());
+        Imports imports = Imports.of(unit);
+        String resolved = imports.resolve(simple, candidates::contains);
+        if (resolved != null) {
+            return resolved;
+        }
+        return imports.single(simple) == null && candidates.size() == 1 ? candidates.iterator().next() : null;
+    }
+
+    /**
      * ソースに書いた型の名前を、import とパッケージからパッケージ付きの名前にする。* の import の型は、フォルダに
      * そのファイルがあるときだけ選ぶ。どこにも無ければ、同じパッケージの型とする（クラスが見つからなくても決める）
      */
@@ -534,6 +747,7 @@ public final class CallerFinder {
         }
         findSubInterfaces(javaFiles);
         findMapperBases(javaFiles);
+        findServices(javaFiles);
         findIdWrappers(javaFiles);
         Map<String, Set<Integer>> classTyped = new HashMap<>();
         Map<String, Set<Integer>> valueTyped = new HashMap<>();
@@ -568,7 +782,8 @@ public final class CallerFinder {
             }
             // mapper の名前が出てこず、文の id や SqlSession のメソッドと同じ名前のメソッドも呼んでいないファイルは解析しない。
             // Mappers.user().findById(id) のように、mapper の名前を書かずに呼ぶファイルもある
-            if (!mapperNames.matcher(text).find() && !callsStatementName(text)) {
+            if (!mapperNames.matcher(text).find() && !callsStatementName(text)
+                    && (serviceNames == null || !serviceNames.matcher(text).find())) {
                 if (text.contains("extends")) {
                     subclassCandidates.add(file);
                 }
@@ -1690,7 +1905,52 @@ public final class CallerFinder {
                 callTargets(own, method).forEach(f -> result.put(f, ""));
             }
         }
+        if (!serviceImpls.isEmpty() && (MybatisPlusMethods.SERVICE_METHODS.containsKey(method)
+                || MybatisPlusMethods.SERVICE_CHAINS.contains(method))) {
+            serviceTargets(unit, call, result);
+        }
         return result;
+    }
+
+    /**
+     * MyBatis-Plus のサービスの型の変数か、サービスのクラスの中から、サービスが受け継ぐメソッドを呼んだ所を、実装の
+     * クラスの mapper の文の呼び出し元にする（userService.getById(id) は UserMapper.selectById）。文の無いものと、
+     * lambdaQuery() のように続けて呼ぶメソッドで文が決まるものは、SQL の見つからない呼び出しにする
+     */
+    private void serviceTargets(CompilationUnit unit, MethodCallExpr call, Map<String, String> result) {
+        String method = call.getNameAsString();
+        Expression scope = call.getScope().orElse(null);
+        String service;
+        if (scope == null || scope instanceof ThisExpr || isSuper(scope)) {
+            service = call.findAncestor(TypeDeclaration.class)
+                    .flatMap(t -> ((TypeDeclaration<?>) t).getFullyQualifiedName())
+                    .filter(serviceImpls::containsKey).orElse(null);
+        } else {
+            service = serviceType(unit, scope, call);
+        }
+        if (service == null) {
+            return;
+        }
+        int args = call.getArguments().size();
+        if (MybatisPlusMethods.SERVICE_CHAINS.contains(method)
+                && (args == 0 || !MybatisPlusMethods.SERVICE_METHODS.containsKey(method))) {
+            boolean own = serviceImpls.get(service).keySet().stream()
+                    .anyMatch(c -> overrides(c, method + "/" + args, 0));
+            if (!own) {
+                addCaller(unresolved, service + "#" + method, callerAt(call));
+            }
+            return;
+        }
+        for (Map.Entry<String, List<String>> e : serviceCalls(service, method, args).entrySet()) {
+            Set<String> found = new LinkedHashSet<>();
+            for (String mapperMethod : e.getValue()) {
+                found.addAll(callTargets(e.getKey(), mapperMethod));
+            }
+            found.forEach(f -> result.put(f, ""));
+            if (found.isEmpty()) {
+                addCaller(unresolved, e.getKey() + "#" + e.getValue().get(0), callerAt(call));
+            }
+        }
     }
 
     /**

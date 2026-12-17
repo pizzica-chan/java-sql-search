@@ -14,7 +14,7 @@
 ## 読み込み
 
 1. `build.bat` でビルドし、`target\dist\start.bat` でアプリを起動する
-2. フォルダの欄にこのリポジトリの `samples` フォルダを入れて「読み込み」を押す。94 件の文を読み込む（`StarMapper` と `DerivedMapper` で 25 件、ショップで 42 件、会員で 14 件、図書館で 13 件）。警告は、図書館の `LoanMapper` が MyBatis-Plus の `BaseMapper` を継承していることの 1 つだけが出る
+2. フォルダの欄にこのリポジトリの `samples` フォルダを入れて「読み込み」を押す。95 件の文を読み込む（`StarMapper` と `DerivedMapper` で 25 件、ショップで 42 件、会員で 14 件、図書館で 14 件）。警告は、図書館の `LoanMapper` が MyBatis-Plus の `BaseMapper` を継承していることと、`LoanService` が `ServiceImpl` を継承していることの 2 つだけが出る
 
 ## 列の使われ方の表
 
@@ -150,7 +150,7 @@
 
 ## JPA と MyBatis-Plus
 
-図書館のコードは、MyBatis の mapper XML を使わない。本と著者は JPA のエンティティ（`Book`、`Author`）で、Spring Data JPA のリポジトリと `EntityManager` から読み書きする。貸し出しは MyBatis-Plus のエンティティ（`Loan`）で、`BaseMapper` を継承した `LoanMapper` から読み書きする。どの文も、詳細の「呼び出し元」に次のメソッドが出る。
+図書館のコードは、MyBatis の mapper XML を使わない。本と著者は JPA のエンティティ（`Book`、`Author`）で、Spring Data JPA のリポジトリと `EntityManager` から読み書きする。貸し出しは MyBatis-Plus のエンティティ（`Loan`）で、`BaseMapper` を継承した `LoanMapper` と、`ServiceImpl` を継承した `LoanService` から読み書きする。どの文も、詳細の「呼び出し元」に次のメソッドが出る。
 
 | 文 | 呼び出し元 | 確かめる書き方 |
 |---|---|---|
@@ -165,16 +165,17 @@
 | `LoanMapper.insert`、`updateById` | `LoanService.lend`、`LoanService.extend` | 列の名前を書かない `bookId` と `dueOn` は `book_id` と `due_on` に、`@TableField("member_code")` の `member` は `member_code` になる |
 | `LoanMapper.deleteById` | `LoanService.giveBack` | 論理削除なので、`deleted` を更新する UPDATE になる |
 | `LoanMapper.findOverdue` | `LoanService.overdue` | アノテーションに SQL を書いたメソッド |
+| `LoanMapper.selectList` | `LoanController.all` | `LoanService` が `ServiceImpl` から受け継ぐ `list()` は、型引数の `LoanMapper` の `selectList` を実行する |
 
 | 検索欄に入れる条件 | 一致する文 |
 |---|---|
 | `source:jpa` | 8 件。リポジトリの 6 件と `EntityManager` の 2 件 |
-| `source:mp` | 4 件。`selectById`、`insert`、`updateById`、`deleteById` |
+| `source:mp` | 5 件。`selectById`、`selectList`、`insert`、`updateById`、`deleteById` |
 | `table:authors` | 2 件。`findByAuthorName` と `findByName` |
 | `table:books table:loans` | 1 件。`titlesOnLoan@23` |
 | `update:loans` | 2 件。`updateById` と `deleteById` |
 | `where:authors.author_name` | 2 件。`findByAuthorName` と `findByName` |
 | `order:books.published_year` | 1 件。`findByTitleContainingOrderByPublishedYearDesc` |
-| `where:loans.deleted` | 5 件。`findOverdue`、`titlesOnLoan@23` と、論理削除の条件の付く `selectById`、`updateById`、`deleteById` |
+| `where:loans.deleted` | 6 件。`findOverdue`、`titlesOnLoan@23` と、論理削除の条件の付く `selectById`、`selectList`、`updateById`、`deleteById` |
 
-`table:books|loans|authors` で「影響範囲」を押すと、13 件の文から `BookController` と `LoanController` の 12 の API が出る。
+`table:books|loans|authors` で「影響範囲」を押すと、14 件の文から `BookController` と `LoanController` の 13 の API が出る。

@@ -179,6 +179,8 @@ public final class MapperScanner {
         // JPA のリポジトリの部品の実装で処理するメソッドと、SQL を持たない flush は、SQL の見つからない呼び出しにしない
         finder.unresolvedCalls().keySet().removeIf(k -> jpaReader.implementedMethods().contains(k)
                 || jpaReader.noSqlMethod(k));
+        Map<String, Set<String>> serviceMappers = finder.serviceMappers();
+        LibraryReport.warnServices(library, made, serviceMappers, warnings);
         List<UnresolvedCall> unresolved = LibraryReport.unresolvedCalls(finder.unresolvedCalls(), library, warnings);
         LibraryReport.undeterminedIds(finder.undeterminedIdCalls(), warnings);
         LibraryReport.untypedCalls(finder.untypedCalls(), warnings);
@@ -220,7 +222,8 @@ public final class MapperScanner {
         report.accept("読み込み完了");
         return new LoadResult(root, statements, mappers.size(), javaReader.mapperFileCount() + jpaReader.fileCount(),
                 new ArrayList<>(warnings), List.copyOf(files.java()), List.copyOf(xmlBeans), files.all(), unresolved,
-                library.exampleClasses().size(), files.kotlin().size(), LibraryReport.libraryTypes(library, made));
+                library.exampleClasses().size(), files.kotlin().size(),
+                LibraryReport.libraryTypes(library, made, serviceMappers));
     }
 
     /**

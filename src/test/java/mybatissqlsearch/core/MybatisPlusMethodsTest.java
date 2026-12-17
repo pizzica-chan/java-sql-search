@@ -267,8 +267,9 @@ class MybatisPlusMethodsTest {
                 result.warnings().toString());
         assertTrue(result.warnings().stream().noneMatch(w -> w.startsWith("MyBatis-Plus の型を継承した mapper")),
                 result.warnings().toString());
-        // Wrapper に SQL を書いていないので、mapper のメソッドはどれも画面の注記に数えない。サービスは数える
-        assertEquals(List.of("s.ItemService"), result.libraryTypes().stream().map(t -> t.type()).toList());
+        // Wrapper に SQL を書いていないので、mapper のメソッドはどれも画面の注記に数えない。ItemService が受け継ぐ
+        // メソッドの呼び出しは ItemMapper の文の呼び出し元にするので、サービスも数えない
+        assertEquals(List.of(), result.libraryTypes().stream().map(t -> t.type()).toList());
     }
 
     @Test

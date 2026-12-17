@@ -584,3 +584,17 @@
   - 共通の mapper のファイルを、それを継承した mapper のファイルより先に読むと、共通の mapper と見ていなかった。`import a.*;` で共通の mapper を import した mapper も見つけていなかった。継承の関係が変わらなくなるまで読み直し、`*` の import からも型を決めるようにした（`CallerFinder`）
   - テストは `MybatisPlusCommonMapperTest`
   - まだ呼び出し元にしないもの: `userMapper.lambda().eq(...).exists()` のように mapper から作る Wrapper のメソッドの呼び出し（警告に出る）、サービスから直接呼んだ `Db` のメソッド、`IService` と `ServiceImpl` から受け継ぐメソッド
+
+## 2026-12-17 MyBatis-Plus の IService と ServiceImpl から受け継ぐメソッド
+
+- 観点: 技術的な正しさ（調べ漏れ）
+- 範囲: mybatis-plus-samples と RuoYi-Vue-Plus の確認で残した、サービスから受け継ぐメソッドの呼び出し
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: `userService.getById(id)` のように、`IService` と `ServiceImpl` から受け継ぐメソッドを呼んだ所は、どの文の呼び出し元にもならず、サービスの型を継承していることだけを警告に出していた。MyBatis-Plus を使うアプリでは、コントローラーからサービスのこのメソッドを呼ぶことが多く、影響範囲が API まで届いていなかった
+  - サービスを継承した型を探し、実装のクラスの型引数の mapper を決めるようにした（`CallerFinder.findServices`）。自前の共通の `BaseServiceImpl<M, T>` を挟んだクラスと、`*` の import で継承したものも見つける。受け継ぐメソッドを呼んだ所は、そのメソッドが使う mapper のメソッド（`getById` なら `selectById`、`saveBatch` なら `insert`）の呼び出し元にする。対応は `MybatisPlusMethods.SERVICE_METHODS` に書き、`Db` のメソッドと同じ表を使う
+  - 実装のクラスが同じ名前と引数の数のメソッドを書き直したときは、そのメソッドの呼び出しとして、mapper の文の呼び出し元にしない
+  - `lambdaQuery()`、`query()`、`lambdaUpdate()` などで条件を組み立てて実行する呼び出しは、続けて呼ぶメソッドで文が決まるので、「SQL の見つからない mapper の呼び出し」の警告に出す
+  - mapper の文を推定できたサービスは、ライブラリの型の警告と画面の「ここに入っていません」の注記で数えない。推定できないとき（テーブルを推定できないときなど）は、これまでどおり警告と注記に出す（`LibraryReport.warnServices`）
+  - 影響範囲は呼び出し元から始めるので、`CallGraph` には足さずに API までたどれる
+  - テストは `MybatisPlusServiceTest`。サンプルの図書館の `LoanService` も `ServiceImpl` を継承させ、`list()` を呼ぶ API を足した
+  - まだ呼び出し元にしないもの: サービスから直接呼んだ `Db` のメソッド、`userMapper.lambda()` のように mapper から作る Wrapper のメソッドの呼び出し

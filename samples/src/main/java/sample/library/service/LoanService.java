@@ -1,14 +1,18 @@
 package sample.library.service;
 
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import java.time.LocalDate;
 import java.util.List;
 import org.springframework.stereotype.Service;
 import sample.library.domain.Loan;
 import sample.library.mapper.LoanMapper;
 
-/** MyBatis-Plus の mapper を呼ぶサービス */
+/**
+ * MyBatis-Plus の mapper を呼ぶサービス。ServiceImpl を継承しているので、受け継ぐ list() なども呼べる。
+ * list() は LoanMapper の selectList を実行する
+ */
 @Service
-public class LoanService {
+public class LoanService extends ServiceImpl<LoanMapper, Loan> {
 
     private final LoanMapper loanMapper;
 

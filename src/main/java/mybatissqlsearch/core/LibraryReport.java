@@ -30,9 +30,12 @@ final class LibraryReport {
      * 画面の注記で使う、ライブラリの型ごとの、ライブラリが作る文のテーブル（Wrapper に書いた SQL のテーブルも足す）と
      * メソッド。SQL を推定して一覧に入れたメソッド（made）は除き、除いて残らない mapper は返さない
      *
-     * @param made mapper ごとの、SQL を推定して文にしたメソッド（MyBatis-Plus の BaseMapper から受け継ぐ selectById など）
+     * @param made           mapper ごとの、SQL を推定して文にしたメソッド（MyBatis-Plus の BaseMapper から受け継ぐ selectById など）
+     * @param serviceMappers サービスの型ごとの、実装のクラスが使う mapper。受け継ぐメソッドを呼んだ所は、その mapper の文の
+     *                       呼び出し元にしたので、mapper の文をすべて推定したサービスは返さない
      */
-    static List<LibraryType> libraryTypes(LibraryMappers.Result library, Map<String, Set<String>> made) {
+    static List<LibraryType> libraryTypes(LibraryMappers.Result library, Map<String, Set<String>> made,
+                                          Map<String, Set<String>> serviceMappers) {
         List<LibraryType> out = new ArrayList<>();
         for (LibraryMappers.LibraryMapper m : library.mappers()) {
             Set<String> inferred = m.entity() != null ? made.getOrDefault(m.mapper(), Set.of()) : Set.of();
@@ -42,7 +45,9 @@ final class LibraryReport {
             }
         }
         for (LibraryMappers.LibraryMapper m : library.services()) {
-            out.add(libraryType(m, library.wrapperTables(), Set.of()));
+            if (!covered(m, made, serviceMappers)) {
+                out.add(libraryType(m, library.wrapperTables(), Set.of()));
+            }
         }
         return out;
     }
@@ -85,18 +90,45 @@ final class LibraryReport {
                 + lib.exampleMethod() + " など）は、"
                 + "SQL がソースに無いので、一覧と CRUD 表に出ません。この文を呼んでいる所は、「SQL の見つからない mapper の呼び出し」"
                 + "の警告に出します" + tableNote(lib, library)));
-        groupByLibrary(library.services()).forEach((lib, list) -> warnings.add(lib.label() + " のサービスの型（"
-                + list.stream().map(m -> simpleName(m.base())).distinct().collect(Collectors.joining("、"))
-                + "）を継承したクラスが " + list.size() + " 個あります（" + typeNames(list, library)
-                + "）。継承したメソッド（getById、list、save など）は、"
-                + "ライブラリの中で mapper の文を呼ぶので、その呼び出しは呼び出し元、影響範囲、CRUD 表に出ません"
-                + tableNote(lib, library)));
         if (!library.exampleClasses().isEmpty()) {
             warnings.add("MyBatis Generator の Example のクラスが " + library.exampleClasses().size() + " 個あります（"
                     + library.exampleClasses().get(0) + (library.exampleClasses().size() > 1 ? " ほか" : "")
                     + "）。Example で組み立てる条件（andNameEqualTo など）の列は、SQL には ${criterion.condition} としか"
                     + "書かれないので、列の検索と列の使われ方の表に出ません");
         }
+    }
+
+    /**
+     * ライブラリのサービスの型（MyBatis-Plus の IService、ServiceImpl）を継承したクラスとインターフェースがあれば、
+     * 受け継ぐメソッドの呼び出しをどう扱ったかを警告に書く。実装のクラスの mapper の文をすべて推定したものは、
+     * 受け継ぐメソッドを呼んだ所をその文の呼び出し元にした。そうでないものは、呼び出し元、影響範囲、CRUD 表に出ない
+     */
+    static void warnServices(LibraryMappers.Result library, Map<String, Set<String>> made,
+                             Map<String, Set<String>> serviceMappers, List<String> warnings) {
+        List<LibraryMappers.LibraryMapper> covered = library.services().stream()
+                .filter(m -> covered(m, made, serviceMappers)).toList();
+        if (!covered.isEmpty()) {
+            warnings.add("MyBatis-Plus のサービスの型（IService、ServiceImpl）を継承した型が " + covered.size() + " 個あります（"
+                    + typeNames(covered, library) + "）。受け継ぐメソッド（getById、list、save など）を呼んだ所は、"
+                    + "実装のクラスの型引数の mapper の文（selectById、selectList、insert など）の呼び出し元にしました。"
+                    + "lambdaQuery() や query() で条件を組み立てて実行する呼び出しは、どの文を実行するかを決めていないので、"
+                    + "「SQL の見つからない mapper の呼び出し」の警告に出します");
+        }
+        List<LibraryMappers.LibraryMapper> rest = library.services().stream()
+                .filter(m -> !covered(m, made, serviceMappers)).toList();
+        groupByLibrary(rest).forEach((lib, list) -> warnings.add(lib.label() + " のサービスの型（"
+                + list.stream().map(m -> simpleName(m.base())).distinct().collect(Collectors.joining("、"))
+                + "）を継承したクラスが " + list.size() + " 個あります（" + typeNames(list, library)
+                + "）。継承したメソッド（getById、list、save など）は、"
+                + "ライブラリの中で mapper の文を呼ぶので、その呼び出しは呼び出し元、影響範囲、CRUD 表に出ません"
+                + tableNote(lib, library)));
+    }
+
+    /** サービスの型の実装のクラスの mapper が分かり、その mapper の受け継ぐメソッドの文を推定したか */
+    private static boolean covered(LibraryMappers.LibraryMapper service, Map<String, Set<String>> made,
+                                   Map<String, Set<String>> serviceMappers) {
+        Set<String> mappers = serviceMappers.getOrDefault(service.mapper(), Set.of());
+        return service.library() == Library.MYBATIS_PLUS && !mappers.isEmpty() && made.keySet().containsAll(mappers);
     }
 
     /** 見つけた順のまま、ライブラリごとに分ける */
@@ -178,6 +210,11 @@ final class LibraryReport {
         for (LibraryMappers.LibraryMapper m : library.mappers()) {
             libraryOf.merge(m.mapper(), m, (old, now) -> old.library() == Library.MYBATIS_PLUS ? now : old);
         }
+        Set<String> services = new java.util.HashSet<>();
+        for (LibraryMappers.LibraryMapper m : library.services()) {
+            libraryOf.putIfAbsent(m.mapper(), m);
+            services.add(m.mapper());
+        }
         Map<String, List<UnresolvedCall>> byMapper = new LinkedHashMap<>();
         for (UnresolvedCall u : out) {
             byMapper.computeIfAbsent((u.stringId() ? "id:" : "") + u.namespace(), k -> new ArrayList<>()).add(u);
@@ -192,6 +229,10 @@ final class LibraryReport {
             LibraryMappers.LibraryMapper lib = first.stringId() ? null : libraryOf.get(first.namespace());
             String reason = first.stringId() ? "jar の中の mapper の文か、id の誤りかもしれません"
                     : lib == null ? "ライブラリが作る文か、jar の中の mapper の文かもしれません"
+                    : services.contains(first.namespace()) ? simpleName(first.namespace()) + " は "
+                            + lib.library().label() + " の " + simpleName(lib.base()) + " を継承したサービスです。"
+                            + "続けて呼ぶメソッド（list() や update() など）で実行する文が決まるので、どの文の呼び出しかを"
+                            + "決めていません"
                     : libraryReason(simpleName(first.namespace()), lib, list);
             warnings.add((first.stringId()
                     ? "SQL の見つからない文の id: " + first.namespace() + " の " + methods + " を SqlSession に渡しています"
