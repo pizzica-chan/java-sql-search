@@ -103,10 +103,10 @@ class SamplesTest {
 
     @Test
     void loading() {
-        assertEquals(95, statements().size());
+        assertEquals(96, statements().size());
         assertEquals(42, statements().stream().filter(s -> s.namespace().contains(".shop.")).count());
         assertEquals(14, statements().stream().filter(s -> s.namespace().contains(".member.")).count());
-        assertEquals(14, statements().stream().filter(s -> s.namespace().contains(".library.")).count());
+        assertEquals(15, statements().stream().filter(s -> s.namespace().contains(".library.")).count());
         // 図書館の LoanMapper が MyBatis-Plus の BaseMapper を、LoanService が ServiceImpl を継承することだけを警告に出す
         assertEquals(2, result.warnings().size(), result.warnings()::toString);
         assertTrue(result.warnings().get(0).startsWith(
@@ -130,7 +130,7 @@ class SamplesTest {
     }
 
     @Test
-    void libraryWithJpaAndMybatisPlus() {
+    void libraryWithJpaMybatisPlusAndJdbc() {
         Map<String, Set<String>> expected = new TreeMap<>();
         expected.put("BookRepository.findById", Set.of("BookService.find"));
         expected.put("BookRepository.save", Set.of("BookService.register"));
@@ -145,6 +145,8 @@ class SamplesTest {
         expected.put("LoanMapper.updateById", Set.of("LoanService.extend"));
         expected.put("LoanMapper.deleteById", Set.of("LoanService.giveBack"));
         expected.put("LoanMapper.findOverdue", Set.of("LoanService.overdue"));
+        // JdbcTemplate に渡した SQL は、渡したメソッドが呼び出し元になる
+        expected.put("LoanReportDao.loansByTitle@23", Set.of("LoanReportDao.loansByTitle"));
         // ServiceImpl から受け継ぐ list() は、型引数の LoanMapper の selectList を実行する
         expected.put("LoanMapper.selectList", Set.of("LoanController.all"));
         assertEquals(expected, libraryCallers());
@@ -153,7 +155,8 @@ class SamplesTest {
                 "findByAuthorName", "countPublishedSince", "findByName", "countByAuthor@18", "titlesOnLoan@23");
         assertHits("source:mp", "selectById", "selectList", "insert", "updateById", "deleteById");
         assertHits("table:authors", "findByAuthorName", "findByName");
-        assertHits("table:books table:loans", "titlesOnLoan@23");
+        assertHits("source:jdbc", "loansByTitle@23");
+        assertHits("table:books table:loans", "titlesOnLoan@23", "loansByTitle@23");
         assertHits("update:loans", "updateById", "deleteById");
         assertHits("where:authors.author_name", "findByAuthorName", "findByName");
         assertHits("order:books.published_year", "findByTitleContainingOrderByPublishedYearDesc");
@@ -161,8 +164,8 @@ class SamplesTest {
                 "updateById", "deleteById");
 
         Impact.Result library = Impact.analyze(graph, statements(), indexes("table:books|loans|authors"));
-        assertEquals(14, library.statements().size());
-        assertEquals(13, entries(library), () -> String.join("\n", routes(library)));
+        assertEquals(15, library.statements().size());
+        assertEquals(14, entries(library), () -> String.join("\n", routes(library)));
         assertTrue(routes(library).stream().anyMatch(r -> r.startsWith("HTTP POST /books:")
                 && r.contains("BookService.register")), () -> String.join("\n", routes(library)));
         assertTrue(routes(library).stream().anyMatch(r -> r.startsWith("HTTP DELETE /loans/{id}:")

@@ -247,7 +247,7 @@ public final class JpaQueryReader {
         }
     }
 
-    private static String places(List<String> list) {
+    static String places(List<String> list) {
         return String.join("、", list.subList(0, Math.min(3, list.size()))) + (list.size() > 3 ? " ほか" : "");
     }
 
@@ -912,12 +912,15 @@ public final class JpaQueryReader {
         return SqlText.format(r.sql());
     }
 
-    /** SQL の最初の語から、SELECT / INSERT / UPDATE / DELETE を決める */
-    private static String statementType(String sql) {
+    /**
+     * SQL の最初の語から、SELECT / INSERT / UPDATE / DELETE を決める。テーブルを作る、変える、消す SQL（CREATE、ALTER、DROP）は、
+     * mapper XML で &lt;update&gt; に書くのと同じく UPDATE にする
+     */
+    static String statementType(String sql) {
         String first = sql.trim().replaceFirst("^\\(+", "").split("\\s+", 2)[0].toUpperCase(Locale.ROOT);
         return switch (first) {
             case "INSERT", "MERGE", "REPLACE" -> "INSERT";
-            case "UPDATE" -> "UPDATE";
+            case "UPDATE", "CREATE", "ALTER", "DROP" -> "UPDATE";
             case "DELETE", "TRUNCATE" -> "DELETE";
             default -> "SELECT";
         };

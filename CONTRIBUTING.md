@@ -40,7 +40,7 @@ Java のソースから呼び出しと `${...}` の値を読む処理は、使�
 | `CallGraph` | 呼び出しの木。影響範囲と呼び出しの流れと、呼び出し元の検索で見つからなかった呼び出し |
 | `VariableTracer`、`ExprEvaluator` | `${...}` に入る値。呼び出し元の式と定数から読む |
 
-JPA の `EntityManager` の `createQuery` などを呼んだ場所は、`JpaQueryReader` が読み、その文の呼び出し元に足します。この文の namespace は呼んだクラスで mapper ではないので、`CallerFinder` には渡しません。
+JPA の `EntityManager` の `createQuery` などを呼んだ場所は `JpaQueryReader` が、JDBC の `prepareStatement` や `JdbcTemplate` の `query` などを呼んだ場所は `JdbcQueryReader` が読み、その文の呼び出し元に足します。この文の namespace は呼んだクラスで mapper ではないので、`CallerFinder` には渡しません。
 
 ## サーバーと画面
 

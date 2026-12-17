@@ -27,6 +27,7 @@ import mybatissqlsearch.javasrc.CallerFinder;
 import mybatissqlsearch.javasrc.JavaMapperReader;
 import mybatissqlsearch.javasrc.VariableTracer;
 import mybatissqlsearch.javasrc.JavaSources;
+import mybatissqlsearch.javasrc.JdbcQueryReader;
 import mybatissqlsearch.javasrc.JpaEntities;
 import mybatissqlsearch.javasrc.JpaQueryReader;
 import mybatissqlsearch.javasrc.MybatisPlusMethods;
@@ -148,6 +149,10 @@ public final class MapperScanner {
         JpaQueryReader jpaReader = new JpaQueryReader(sources, jpaEntities, warnings::add);
         report.accept("JPA のクエリを読み込み中");
         resolved.addAll(jpaReader.read(files.java(), files.xml()));
+        // JDBC と Spring の JdbcTemplate に渡した SQL
+        JdbcQueryReader jdbcReader = new JdbcQueryReader(sources, warnings::add);
+        report.accept("JDBC の SQL を読み込み中");
+        resolved.addAll(jdbcReader.read(files.java()));
 
         LibraryMappers.Result library = LibraryMappers.find(sources, files.java(), config.mybatisPlusNaming());
         // MyBatis-Plus の BaseMapper から受け継ぐメソッドの文（selectById など）。同じ id の文を書いた mapper は除く
@@ -161,14 +166,16 @@ public final class MapperScanner {
         LibraryReport.warn(library, made, warnings);
 
         report.accept("呼び出し元を探し中");
-        List<String[]> ids = resolved.stream().filter(r -> !jpaReader.outsideRepository(r))
+        List<String[]> ids = resolved.stream().filter(r -> !jpaReader.outsideRepository(r) && !jdbcReader.made(r))
                 .map(r -> new String[] {r.namespace(), r.id()}).toList();
         CallerFinder finder = new CallerFinder(sources, ids);
         finder.addLibraryMappers(library.mappers().stream().map(LibraryMappers.LibraryMapper::mapper).toList());
         Map<String, List<Caller>> found = finder.find(files.java(), n -> report.accept(
                 "呼び出し元を探し中: " + n + " / " + files.java().size()));
-        // EntityManager の createQuery などを呼んだ場所も、その文の呼び出し元にする
-        jpaReader.callers().forEach((key, list) -> {
+        // EntityManager の createQuery などと、JDBC の prepareStatement などを呼んだ場所も、その文の呼び出し元にする
+        Map<String, List<Caller>> called = new HashMap<>(jpaReader.callers());
+        jdbcReader.callers().forEach((key, list) -> called.computeIfAbsent(key, k -> new ArrayList<>()).addAll(list));
+        called.forEach((key, list) -> {
             List<Caller> merged = found.computeIfAbsent(key, k -> new ArrayList<>());
             for (Caller c : list) {
                 if (merged.stream().noneMatch(m -> m.file().equals(c.file()) && m.line() == c.line())) {
@@ -220,7 +227,7 @@ public final class MapperScanner {
                 .toList();
 
         report.accept("読み込み完了");
-        return new LoadResult(root, statements, mappers.size(), javaReader.mapperFileCount() + jpaReader.fileCount(),
+        return new LoadResult(root, statements, mappers.size(), javaReader.mapperFileCount() + jpaReader.fileCount() + jdbcReader.fileCount(),
                 new ArrayList<>(warnings), List.copyOf(files.java()), List.copyOf(xmlBeans), files.all(), unresolved,
                 library.exampleClasses().size(), files.kotlin().size(),
                 LibraryReport.libraryTypes(library, made, serviceMappers));

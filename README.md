@@ -15,6 +15,7 @@
 - SQL に残った `${...}` に入る値を、呼び出し元のソースから読み取って表示する。呼び出し元が引数をそのまま渡しているときは、さらに上の呼び出し元へさかのぼる
 - 検索結果、CRUD 表、列の使われ方の表を CSV に出力する（Excel で開ける UTF-8）
 - Spring Data JPA のリポジトリの `@Query`、メソッド名から作るクエリ、`save` などの受け継ぐメソッド、名前付きクエリも、テーブルと列の名前の SQL にして同じように扱う（[対応する JPA の書き方](#対応する-jpa-の書き方)）
+- JDBC の `prepareStatement` や Spring の `JdbcTemplate` に渡した SQL も、文にして同じように扱う（[対応する JDBC の書き方](#対応する-jdbc-の書き方)）
 
 ## 対応する MyBatis の書き方
 
@@ -118,6 +119,24 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 - `orm.xml` に書いたテーブルと列の対応（`table`、`column` など）。名前付きクエリは読む。`createNamedQuery` に渡した名前の名前付きクエリが見つからないときは、警告に出す
 - UPDATE と DELETE の JPQL で関連をたどる式。関連のテーブルは文のテーブルに入らないので、「注意」に表示する
 
+## 対応する JDBC の書き方
+
+mapper も JPA も使わず、JDBC や Spring の `JdbcTemplate` に SQL を渡すコードも読み込みます。一覧では `source:jdbc` で絞り込めます。文の namespace は呼んだクラス、id は `findAll@42` のように「メソッドの名前@行」になり、SQL を渡したメソッドが呼び出し元になります。そこから影響範囲もたどれます。
+
+| 書き方 | 扱い |
+|---|---|
+| `java.sql` の `Connection` の `prepareStatement`、`prepareCall` と、`Statement` の `executeQuery`、`executeUpdate`、`execute`、`addBatch` | 渡した文字列を SQL にする。`ps.executeQuery()` のように引数の無い呼び出しは、`prepareStatement` で読んだので数えない |
+| Spring の `JdbcTemplate`、`NamedParameterJdbcTemplate` の `query`、`queryForObject`、`queryForList`、`update`、`batchUpdate`、`execute` など | 最初の引数の文字列を SQL にする。`:name` のパラメーターもそのまま読む。`JdbcDaoSupport` の `getJdbcTemplate()` から呼んだものも読む |
+| Spring の `JdbcClient` の `sql` | 渡した文字列を SQL にする |
+| `jdbcTemplate.update(con -> con.prepareStatement(sql, ...), keyHolder)` | 型を書かないラムダの引数を `Connection` として、`prepareStatement` に渡した SQL を読む |
+| 渡す文字列 | `EntityManager` の `createNativeQuery` と同じく、定数、`+` でつないだ文字列、`StringBuilder` の `append` から読む。`if` と `else` で足す文字列が分かれるときは、分かれ道の側ごとに SQL を作る。`CREATE TABLE` などのテーブルを作る SQL は、mapper XML の `<update>` と同じく UPDATE の文にする |
+| 呼んだ変数の型 | 変数やフィールドの宣言から決める。親クラスで宣言したフィールドのように宣言が見つからないときは、`jdbcTemplate` のような名前から決める |
+
+次のものはまだ読みません。
+
+- 引数で受け取った SQL や、ファイルから読んだ SQL のように、ソースから値の分からない文字列。呼んでいる所を警告に出す
+- R2DBC の `DatabaseClient` と、jOOQ のように Java のコードで SQL を組み立てるライブラリ
+
 ## 起動と終了
 
 Java 17 以降が必要です。
@@ -209,7 +228,7 @@ SQL の中の改行や連続する空白は 1 つの空白として扱うので�
 | `selcol:`、`group:`、`having:`、`order:`、`set:`、`value:` | SELECT の列の並び、GROUP BY、HAVING、ORDER BY、値を書き込む列（UPDATE の SET の左辺と INSERT の列の並び）、書き込む値の式（SET の右辺と VALUES）に列を書いた文 |
 | `col@where,order:users.id` | WHERE か ORDER BY に `users.id` を書いた文。`@` のあとに句の名前を `,` で区切って並べる |
 | `table:users\|accounts` | `users` か `accounts` を使う文 |
-| `source:xml`、`source:annotation`、`source:provider`、`source:java`、`source:jpa`、`source:mybatisplus` | mapper XML の文、アノテーションの文、Provider の文、Java に書いたすべての文、JPA のクエリ、MyBatis-Plus の BaseMapper から受け継ぐメソッドの文（`source:mp` でもよい） |
+| `source:xml`、`source:annotation`、`source:provider`、`source:java`、`source:jpa`、`source:jdbc`、`source:mybatisplus` | mapper XML の文、アノテーションの文、Provider の文、Java に書いたすべての文、JPA のクエリ、JDBC と JdbcTemplate に渡した SQL、MyBatis-Plus の BaseMapper から受け継ぐメソッドの文（`source:mp` でもよい） |
 | `db:mysql`、`db:none` | databaseId が `mysql` の文、databaseId の無い文 |
 | `parse:ng` | 構文解析できなかった文 |
 | `called:no`、`called:yes` | Java のコードに呼び出し元が見つからない文、見つかった文 |
@@ -564,7 +583,7 @@ Maven と JDK 17 以降が必要です。`build.bat` は `start.bat` と同じ�
 |---|---|
 | `mybatissqlsearch.xml` | XML を行番号付きで読む |
 | `mybatissqlsearch.core` | ファイルを探し、mapper XML の文を SQL に展開する |
-| `mybatissqlsearch.javasrc` | Java のソースから、アノテーションと Provider の文と、JPA のクエリを読む。文の呼び出し元を探し、`${...}` に入る値を呼び出し元から読む |
+| `mybatissqlsearch.javasrc` | Java のソースから、アノテーションと Provider の文と、JPA のクエリと、JDBC に渡した SQL を読む。文の呼び出し元を探し、`${...}` に入る値を呼び出し元から読む |
 | `mybatissqlsearch.sql` | 展開した SQL を構文解析して、テーブルと列、列を書いた句を取り出す |
 | `mybatissqlsearch.search` | 検索と絞り込みの条件、一致した範囲の計算 |
 | `mybatissqlsearch.web` | HTTP サーバー、起動と終了、タスクトレイ |

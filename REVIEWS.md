@@ -598,3 +598,17 @@
   - 影響範囲は呼び出し元から始めるので、`CallGraph` には足さずに API までたどれる
   - テストは `MybatisPlusServiceTest`。サンプルの図書館の `LoanService` も `ServiceImpl` を継承させ、`list()` を呼ぶ API を足した
   - まだ呼び出し元にしないもの: サービスから直接呼んだ `Db` のメソッド、`userMapper.lambda()` のように mapper から作る Wrapper のメソッドの呼び出し
+
+## 2026-12-17 JDBC と JdbcTemplate に渡した SQL
+
+- 観点: 対応する書き方を増やす
+- 範囲: mapper も JPA も使わず、JDBC や Spring の `JdbcTemplate` に SQL を渡すコード。spring-data-examples、RuoYi-Vue-Plus、mybatis-plus-samples で、読んだ文と読まなかった呼び出しを見た
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: `jdbcTemplate.queryForList("SELECT ...")` や `conn.prepareStatement("...")` の SQL は、一覧、検索、CRUD 表、影響範囲のどこにも出ていなかった。そのことの警告も出ていなかった
+  - `JdbcQueryReader` を足し、java.sql の `Connection` と `Statement`、Spring の `JdbcTemplate`、`NamedParameterJdbcTemplate`、`JdbcClient` に渡した文字列を文にした。文字列は `ExprEvaluator` で読み、文の namespace と id と呼び出し元は、`EntityManager` の `createNativeQuery` と同じにした（`JdbcQueryTest`）
+  - 呼んだ変数の型は `Declarations` で宣言から決める。宣言の見つからない親クラスのフィールドは、`jdbcTemplate` のような名前から決める。MongoTemplate の `update` や Executor の `execute` のように、同じ名前のメソッドを持つほかの型は数えない
+  - `jdbcTemplate.update(con -> con.prepareStatement(sql, ...), keyHolder)` の `con` は、型を書かないラムダの引数なので型が決まらなかった。JdbcTemplate のメソッドに渡したラムダの引数を `Connection` とした
+  - `CREATE TABLE` などのテーブルを作る SQL を SELECT の文にしていた（`EntityManager` の `createNativeQuery` も同じ）。mapper XML の `<update>` と同じく UPDATE にした（`JpaQueryReader.statementType`）
+  - 引数で受け取った SQL のように、値の分からない文字列を渡した所は警告に出す
+  - サンプルの図書館に、`JdbcTemplate` で集計する `LoanReportDao` を足した
+  - まだ読まないもの: R2DBC の `DatabaseClient`、jOOQ のように Java のコードで SQL を組み立てるライブラリ

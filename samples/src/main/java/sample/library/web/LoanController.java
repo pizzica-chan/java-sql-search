@@ -2,6 +2,7 @@ package sample.library.web;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -12,17 +13,20 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import sample.library.domain.Loan;
+import sample.library.report.LoanReportDao;
 import sample.library.service.LoanService;
 
-/** 貸し出しの API。MyBatis-Plus の mapper を呼ぶサービスを通る */
+/** 貸し出しの API。MyBatis-Plus の mapper を呼ぶサービスと、JdbcTemplate に SQL を渡す集計を通る */
 @RestController
 @RequestMapping("/loans")
 public class LoanController {
 
     private final LoanService loanService;
+    private final LoanReportDao loanReportDao;
 
-    public LoanController(LoanService loanService) {
+    public LoanController(LoanService loanService, LoanReportDao loanReportDao) {
         this.loanService = loanService;
+        this.loanReportDao = loanReportDao;
     }
 
     /** ServiceImpl から受け継ぐ list() を呼ぶ */
@@ -49,6 +53,12 @@ public class LoanController {
     @DeleteMapping("/{id}")
     public void giveBack(@PathVariable long id) {
         loanService.giveBack(id);
+    }
+
+    /** JdbcTemplate に SQL を渡す集計を呼ぶ */
+    @GetMapping("/report")
+    public List<Map<String, Object>> report() {
+        return loanReportDao.loansByTitle();
     }
 
     @GetMapping("/overdue")
