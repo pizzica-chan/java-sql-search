@@ -103,10 +103,65 @@ class SamplesTest {
 
     @Test
     void loading() {
-        assertEquals(81, statements().size());
+        assertEquals(94, statements().size());
         assertEquals(42, statements().stream().filter(s -> s.namespace().contains(".shop.")).count());
         assertEquals(14, statements().stream().filter(s -> s.namespace().contains(".member.")).count());
-        assertEquals(List.of(), result.warnings());
+        assertEquals(13, statements().stream().filter(s -> s.namespace().contains(".library.")).count());
+        // 図書館の LoanMapper は MyBatis-Plus の BaseMapper を継承するので、そのことだけを警告に出す
+        assertEquals(1, result.warnings().size(), result.warnings()::toString);
+        assertTrue(result.warnings().get(0).startsWith(
+                "MyBatis-Plus の BaseMapper を継承した mapper が 1 個あります（LoanMapper: loans）"), result.warnings()::toString);
+    }
+
+    /** 図書館の文の、namespace の単純名と id ごとの呼び出し元 */
+    private static Map<String, Set<String>> libraryCallers() {
+        Map<String, Set<String>> out = new TreeMap<>();
+        for (SqlStatement s : statements()) {
+            if (s.namespace().contains(".library.")) {
+                out.put(s.namespace().substring(s.namespace().lastIndexOf('.') + 1) + "." + s.id(),
+                        s.callers().stream().map(Caller::method).map(SamplesTest::shortMethod)
+                                .collect(Collectors.toCollection(TreeSet::new)));
+            }
+        }
+        return out;
+    }
+
+    @Test
+    void libraryWithJpaAndMybatisPlus() {
+        Map<String, Set<String>> expected = new TreeMap<>();
+        expected.put("BookRepository.findById", Set.of("BookService.find"));
+        expected.put("BookRepository.save", Set.of("BookService.register"));
+        expected.put("BookRepository.findByTitleContainingOrderByPublishedYearDesc", Set.of("BookService.search"));
+        expected.put("BookRepository.findByAuthorName", Set.of("BookService.byAuthor"));
+        expected.put("BookRepository.countPublishedSince", Set.of("BookService.countSince"));
+        expected.put("AuthorRepository.findByName", Set.of("BookService.register"));
+        expected.put("BookStatsService.countByAuthor@18", Set.of("BookStatsService.countByAuthor"));
+        expected.put("BookStatsService.titlesOnLoan@23", Set.of("BookStatsService.titlesOnLoan"));
+        expected.put("LoanMapper.selectById", Set.of("LoanService.find", "LoanService.extend"));
+        expected.put("LoanMapper.insert", Set.of("LoanService.lend"));
+        expected.put("LoanMapper.updateById", Set.of("LoanService.extend"));
+        expected.put("LoanMapper.deleteById", Set.of("LoanService.giveBack"));
+        expected.put("LoanMapper.findOverdue", Set.of("LoanService.overdue"));
+        assertEquals(expected, libraryCallers());
+
+        assertHits("source:jpa", "findById", "save", "findByTitleContainingOrderByPublishedYearDesc",
+                "findByAuthorName", "countPublishedSince", "findByName", "countByAuthor@18", "titlesOnLoan@23");
+        assertHits("source:mp", "selectById", "insert", "updateById", "deleteById");
+        assertHits("table:authors", "findByAuthorName", "findByName");
+        assertHits("table:books table:loans", "titlesOnLoan@23");
+        assertHits("update:loans", "updateById", "deleteById");
+        assertHits("where:authors.author_name", "findByAuthorName", "findByName");
+        assertHits("order:books.published_year", "findByTitleContainingOrderByPublishedYearDesc");
+        assertHits("where:loans.deleted", "findOverdue", "titlesOnLoan@23", "selectById", "updateById",
+                "deleteById");
+
+        Impact.Result library = Impact.analyze(graph, statements(), indexes("table:books|loans|authors"));
+        assertEquals(13, library.statements().size());
+        assertEquals(12, entries(library), () -> String.join("\n", routes(library)));
+        assertTrue(routes(library).stream().anyMatch(r -> r.startsWith("HTTP POST /books:")
+                && r.contains("BookService.register")), () -> String.join("\n", routes(library)));
+        assertTrue(routes(library).stream().anyMatch(r -> r.startsWith("HTTP DELETE /loans/{id}:")
+                && r.contains("LoanService.giveBack")), () -> String.join("\n", routes(library)));
     }
 
     @Test

@@ -468,7 +468,7 @@ public final class CallerFinder {
                         result.addAll(callTargets(namespace, inner.getNameAsString(), expanded));
                     } else if (isMybatisPlusDb(inner.getScope().get())) {
                         // Db.saveBatch(entityList) は、エンティティの mapper（ここでは namespace の mapper）の insert を実行する
-                        for (String name : MybatisPlusMethods.DB_METHODS.getOrDefault(inner.getNameAsString(), List.of())) {
+                        for (String name : MybatisPlusMethods.SERVICE_METHODS.getOrDefault(inner.getNameAsString(), List.of())) {
                             result.addAll(callTargets(namespace, name, expanded));
                         }
                     }

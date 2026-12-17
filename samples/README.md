@@ -7,13 +7,14 @@
 - `src/main/java/sample/`: 同じ namespace の mapper のインターフェース（アノテーションの `SELECT *` を 1 つ含む）と、API から mapper を呼ぶ `UserController`
 - `src/main/java/sample/shop/`、`src/main/resources/sample/shop/`: Controller からサービス層やリポジトリ層を通って mapper を呼ぶショップのコード（[層を通る呼び出し](#層を通る呼び出し)）。テーブルは `products`、`inventory`、`sales_orders`、`order_lines`、`audit_log`、`customers`、`sales_orders_archive` で、上の 2 つの XML とは重ならない。1 つのテーブルを多くの mapper の文が読み書きする（[同じテーブルを多くの文から使う検索](#同じテーブルを多くの文から使う検索)）。`SalesReportMapper` はテーブル名を `${table}` で受け取る
 - `src/main/java/sample/member/`、`src/main/resources/sample/member/`: Entity や Map を mapper の引数にする会員のコード（[Entity と Map を渡す呼び出し](#entity-と-map-を渡す呼び出し)）
+- `src/main/java/sample/library/`: Spring Data JPA のリポジトリ、`EntityManager`、MyBatis-Plus の mapper を使う図書館のコード（[JPA と MyBatis-Plus](#jpa-と-mybatis-plus)）。テーブルは `books`、`authors`、`loans` で、ほかのコードとは重ならない
 
 各文の期待する結果は XML のコメントに書いてあります。
 
 ## 読み込み
 
 1. `build.bat` でビルドし、`target\dist\start.bat` でアプリを起動する
-2. フォルダの欄にこのリポジトリの `samples` フォルダを入れて「読み込み」を押す。81 件の文を読み込む（`StarMapper` と `DerivedMapper` で 25 件、ショップで 42 件、会員で 14 件）
+2. フォルダの欄にこのリポジトリの `samples` フォルダを入れて「読み込み」を押す。94 件の文を読み込む（`StarMapper` と `DerivedMapper` で 25 件、ショップで 42 件、会員で 14 件、図書館で 13 件）。警告は、図書館の `LoanMapper` が MyBatis-Plus の `BaseMapper` を継承していることの 1 つだけが出る
 
 ## 列の使われ方の表
 
@@ -146,3 +147,34 @@
 | `searchPage` の `${cond.sortColumn}` | `email`（引数の Entity に、mapper を呼ぶ前に setter で入れた値） |
 | `countBy` の `${groupColumn}` | `status`（`Map.of` に書いた値） |
 | `SalesReportMapper.summary` の `${table}` | `SalesReportService.current` は `sales`、`archived` は `sales_archive`。`custom` は引数の値を渡すので値が決まらない |
+
+## JPA と MyBatis-Plus
+
+図書館のコードは、MyBatis の mapper XML を使わない。本と著者は JPA のエンティティ（`Book`、`Author`）で、Spring Data JPA のリポジトリと `EntityManager` から読み書きする。貸し出しは MyBatis-Plus のエンティティ（`Loan`）で、`BaseMapper` を継承した `LoanMapper` から読み書きする。どの文も、詳細の「呼び出し元」に次のメソッドが出る。
+
+| 文 | 呼び出し元 | 確かめる書き方 |
+|---|---|---|
+| `BookRepository.findByTitleContainingOrderByPublishedYearDesc` | `BookService.search` | メソッドの名前から作るクエリ。`title LIKE` の条件と `published_year` の ORDER BY になる |
+| `BookRepository.findByAuthorName` | `BookService.byAuthor` | `@Query` の JPQL。`b.author.name` は `authors` を LEFT JOIN でつないで、`author_name` の列にする |
+| `BookRepository.countPublishedSince` | `BookService.countSince` | `@Query(nativeQuery = true)` の SQL |
+| `BookRepository.findById`、`save` | `BookService.find`、`BookService.register` | `JpaRepository` から受け継ぐメソッド。エンティティのテーブルと列から SQL を推定する。`save` は INSERT と UPDATE の 2 つの SQL になる |
+| `AuthorRepository.findByName` | `BookService.register` | フィールドの `name` を `@Column` に書いた `author_name` の列にする |
+| `BookStatsService.countByAuthor@18` | `BookStatsService.countByAuthor` | `EntityManager.createQuery` に定数で渡す JPQL。文の namespace は呼んだクラス、id は「メソッドの名前@行」になる |
+| `BookStatsService.titlesOnLoan@23` | `BookStatsService.titlesOnLoan` | `createNativeQuery` に渡す SQL。JPA の `books` と MyBatis-Plus の `loans` を JOIN する |
+| `LoanMapper.selectById` | `LoanService.find`、`LoanService.extend` | `BaseMapper` から受け継ぐメソッド。`@TableLogic` を付けた `deleted` の条件が付く |
+| `LoanMapper.insert`、`updateById` | `LoanService.lend`、`LoanService.extend` | 列の名前を書かない `bookId` と `dueOn` は `book_id` と `due_on` に、`@TableField("member_code")` の `member` は `member_code` になる |
+| `LoanMapper.deleteById` | `LoanService.giveBack` | 論理削除なので、`deleted` を更新する UPDATE になる |
+| `LoanMapper.findOverdue` | `LoanService.overdue` | アノテーションに SQL を書いたメソッド |
+
+| 検索欄に入れる条件 | 一致する文 |
+|---|---|
+| `source:jpa` | 8 件。リポジトリの 6 件と `EntityManager` の 2 件 |
+| `source:mp` | 4 件。`selectById`、`insert`、`updateById`、`deleteById` |
+| `table:authors` | 2 件。`findByAuthorName` と `findByName` |
+| `table:books table:loans` | 1 件。`titlesOnLoan@23` |
+| `update:loans` | 2 件。`updateById` と `deleteById` |
+| `where:authors.author_name` | 2 件。`findByAuthorName` と `findByName` |
+| `order:books.published_year` | 1 件。`findByTitleContainingOrderByPublishedYearDesc` |
+| `where:loans.deleted` | 5 件。`findOverdue`、`titlesOnLoan@23` と、論理削除の条件の付く `selectById`、`updateById`、`deleteById` |
+
+`table:books|loans|authors` で「影響範囲」を押すと、13 件の文から `BookController` と `LoanController` の 12 の API が出る。

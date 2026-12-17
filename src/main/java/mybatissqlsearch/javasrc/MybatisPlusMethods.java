@@ -37,22 +37,26 @@ public final class MybatisPlusMethods {
     public static final String DB_CLASS = "com.baomidou.mybatisplus.extension.toolkit.Db";
 
     /**
-     * Db のメソッドが、エンティティの mapper で実行する BaseMapper のメソッド。saveOrUpdate は id で探してから insert か
-     * updateById を実行する。バージョンで名前が違うもの（deleteByIds と deleteBatchIds）は両方を入れる
+     * サービス（IService、ServiceImpl）と Db のメソッドが、エンティティの mapper で実行する BaseMapper のメソッド。
+     * Db のメソッドはサービスのメソッドと同じ名前にしてある。saveOrUpdate は id で探してから insert か updateById を
+     * 実行する。バージョンで名前が違うもの（deleteByIds と deleteBatchIds）は両方を入れる
      */
-    public static final java.util.Map<String, List<String>> DB_METHODS = java.util.Map.ofEntries(
+    public static final java.util.Map<String, List<String>> SERVICE_METHODS = java.util.Map.ofEntries(
             java.util.Map.entry("save", List.of("insert")),
             java.util.Map.entry("saveBatch", List.of("insert")),
             java.util.Map.entry("saveOrUpdate", List.of("selectById", "insert", "updateById")),
             java.util.Map.entry("saveOrUpdateBatch", List.of("selectById", "insert", "updateById")),
             java.util.Map.entry("removeById", List.of("deleteById")),
             java.util.Map.entry("removeByIds", List.of("deleteByIds", "deleteBatchIds")),
+            java.util.Map.entry("removeBatchByIds", List.of("deleteByIds", "deleteBatchIds")),
             java.util.Map.entry("removeByMap", List.of("deleteByMap")),
             java.util.Map.entry("remove", List.of("delete")),
             java.util.Map.entry("updateById", List.of("updateById")),
             java.util.Map.entry("updateBatchById", List.of("updateById")),
             java.util.Map.entry("update", List.of("update")),
             java.util.Map.entry("getById", List.of("selectById")),
+            java.util.Map.entry("getOptById", List.of("selectById")),
+            java.util.Map.entry("getOneOpt", List.of("selectOne", "selectList")),
             java.util.Map.entry("getOne", List.of("selectOne", "selectList")),
             java.util.Map.entry("getMap", List.of("selectMaps")),
             java.util.Map.entry("getObj", List.of("selectObjs")),
@@ -65,6 +69,13 @@ public final class MybatisPlusMethods {
             java.util.Map.entry("exists", List.of("exists", "selectCount")),
             java.util.Map.entry("page", List.of("selectPage")),
             java.util.Map.entry("pageMaps", List.of("selectMapsPage")));
+
+    /**
+     * サービスの、Wrapper を組み立ててから文を実行するメソッド（userService.lambdaQuery().eq(...).list()）。
+     * どの文を実行するかは続けて呼ぶメソッドで決まるので、呼び出し元にしない。引数の無い update() もこれにあたる
+     */
+    public static final Set<String> SERVICE_CHAINS = Set.of("query", "lambdaQuery", "ktQuery", "update",
+            "lambdaUpdate", "ktUpdate");
 
     private static final String WRAPPER_NOTE = "Wrapper で組み立てる条件（eq や like など）の列は入っていません。";
     private static final String MAP_NOTE = "Map のキーで決める条件の列は入っていません。";
