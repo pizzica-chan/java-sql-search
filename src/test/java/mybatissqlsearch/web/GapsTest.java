@@ -60,12 +60,14 @@ class GapsTest {
     void declaredMethodsAndWrapperSqlAreCounted() throws Exception {
         Path root = Paths.get(GapsTest.class.getResource("/mpnaming/schema").toURI());
         LoadResult r = MapperScanner.load(root, null, false);
-        // UserMapper.selectById（app.users）、UserMapper.findWithOrders（mapper に書いたメソッド）、
-        // ItemMapper.selectList（s1.item と、Wrapper の SQL の orders など）、OrderMapper.selectJoinList（mybatis-plus-join）
-        assertEquals(Map.of("libraries", List.of("MyBatis-Plus", "MyBatis-Plus-Join"), "unresolvedCalls", 4,
+        // SQL の見つからない呼び出しは、UserMapper.findWithOrders（mapper に書いたメソッド）と
+        // OrderMapper.selectJoinList（mybatis-plus-join）。UserMapper.selectById と ItemMapper.selectList は、
+        // SQL を推定して一覧に入れたので数えない。Wrapper に書いた SQL のテーブル（orders など）は推定した SQL に
+        // 入らないので、Wrapper を受け取るメソッドのある MyBatis-Plus は、そのテーブルの検索で注記に出す
+        assertEquals(Map.of("libraries", List.of("MyBatis-Plus", "MyBatis-Plus-Join"), "unresolvedCalls", 2,
                 "routines", 0, "routinesOutside", 0),
                 WebServer.gaps(r, WebServer.query(Map.of("q", "table:orders"))));
-        assertEquals(Map.of("libraries", List.of("MyBatis-Plus", "MyBatis-Plus-Join"), "unresolvedCalls", 3,
+        assertEquals(Map.of("libraries", List.of("MyBatis-Plus", "MyBatis-Plus-Join"), "unresolvedCalls", 2,
                 "routines", 0, "routinesOutside", 0),
                 WebServer.gaps(r, WebServer.query(Map.of("q", "table:users"))));
         // テーブルの分からない findWithOrders と selectJoinList だけを数える

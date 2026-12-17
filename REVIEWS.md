@@ -556,3 +556,17 @@
 - 結果: realworld と eladmin では、すべての文に呼び出し元があり、警告も推定で読んだ文も無かった。eladmin の `@ManyToMany` の結合のテーブル（`sys_users_roles`）も `save` と JPQL の文に入っていた
   - mall の `PmsProductServiceImpl` は、`dao.getClass().getMethod("insertList", List.class).invoke(dao, list)` のように、リフレクションで 7 つの DAO の `insertList` を呼んでいた。この 7 つの文には呼び出し元が無く、影響範囲にも入らず、警告も出ていなかった。リフレクションで探すメソッドを呼び出し元にし、`Object` の引数の DAO は、同じクラスの中でそのメソッドを呼んだ所で渡した値の型から決めるようにした（`ReflectionCallTest`）。決まらないときは、型が決まらない呼び出しの警告に出す
   - 呼び出しの木（`CallGraph`）には、リフレクションの呼び出しを足していない。影響範囲は呼び出し元から始めるので、上の変更で `create` や `update` から API までたどれる。`${...}` の値（`VariableTracer`）は、`invoke` に渡す値を `Object` の配列として読むことになるので、たどっていない
+  - mall、litemall、newbee-mall の MyBatis Generator の mapper は、呼び出し元の無い文がどれも使っていない生成のメソッドで、呼び出し元の数もソースの呼び出しの数と合っていた
+
+## 2026-12-17 mybatis-plus-samples での確認と、BaseMapper から受け継ぐメソッドの文
+
+- 観点: 技術的な正しさ（調べ漏れ）
+- 範囲: mybatis-plus-samples の 32 のサンプルを 1 つずつ読み込み、警告と呼び出し元を見た
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: `selectById` や `insert` のように `BaseMapper` から受け継ぐメソッドは、どのサンプルでも「SQL の見つからない mapper の呼び出し」の警告に出るだけで、一覧、CRUD 表、影響範囲に入っていなかった。MyBatis-Plus を使うアプリでは、多くの文がこれにあたる
+  - エンティティのテーブルと列から、MyBatis-Plus が実行する SQL を推定して文にした（`MybatisPlusMethods`、`MybatisPlusMethodsTest`）。Spring Data の受け継ぐメソッドと同じく、呼び出し元のあるものだけを残す。resultMap のネストした `select` で実行するもの（mybatis-plus-sample-resultmap の `ManMapper.selectById`）も残す
+  - 列の名前は `@TableId`、`@TableField`、`@TableLogic`、`@Version` と、設定ファイルの `map-underscore-to-camel-case`、`logic-delete-field` などから決める（`MybatisPlusTables.entity`）。`column-format` を設定したときは文を作らず、これまでどおり警告に出す
+  - 設定ファイルによって `id-type` のようなテーブル名に関係ない値が違うだけで、テーブルを推定できないことにしていた。テーブル名にかかわる値（`table-prefix` など）が違うときだけにした
+  - `ServiceImpl<ItemMapper, Item>` の中の `baseMapper.selectById(id)` を、`BaseMapper` を継承したすべての mapper の `selectById` の呼び出しにしていた。フィールドの名前の `baseMapper` から `BaseMapper` の型と推定していたためで、前から XML に `selectById` を書いた mapper があると起きていた。ライブラリのサービスが持つ mapper の名前では、名前から型を推定しないようにした（`CallerFinder`）。呼び出しの木（`CallGraph`）は親クラスのフィールドの型を推定しないので、同じことは起きていなかった（`MybatisPlusMethodsTest` の影響範囲で確かめた）
+  - `@Sharding` を付けるために `User selectById(Long id);` と書き直しただけのメソッド（mybatis-plus-sample-sharding）を、mapper に書いたメソッドとして扱い、ライブラリが作る文ではないと警告していた。SQL の注釈も本体も無いメソッドは、ライブラリが作る文のままとした
+  - まだ文にしないもの: `IService` と `ServiceImpl` から受け継ぐメソッド、`SqlInjector` で足したメソッド、Wrapper で組み立てる条件の列。README の「MyBatis-Plus の BaseMapper から受け継ぐメソッド」に書いた

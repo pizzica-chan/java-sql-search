@@ -9,12 +9,13 @@ import java.util.Map;
 import java.util.TreeMap;
 import mybatissqlsearch.model.LibraryType;
 import mybatissqlsearch.model.LoadResult;
+import mybatissqlsearch.model.SqlStatement;
 import org.junit.jupiter.api.Test;
 
 /**
  * MyBatis-Plus の文が使うテーブルの推定を確かめる。schema を付けること、Wrapper に書いた SQL のテーブルを足すこと、
  * テーブル名の作り方が分からないとき（設定ファイルによって値が違う、Java のコードや Spring の XML で設定した、
- * Wrapper の SQL を変数で渡した）は推定しないこと。ソースは src/test/resources/mpnaming にある
+ * Wrapper の SQL を変数で渡した）は推定しないこと。BaseMapper から受け継ぐメソッドの SQL にもテーブルを使うこと。ソースは src/test/resources/mpnaming にある
  */
 class MybatisPlusNamingTest {
 
@@ -41,14 +42,33 @@ class MybatisPlusNamingTest {
                 "p.OrderMapper", "null"), tables(r));
         LibraryType user = r.libraryTypes().stream().filter(t -> t.type().equals("p.UserMapper")).findFirst()
                 .orElseThrow();
-        // mapper に書いたメソッドは、ライブラリが作る文のメソッドに入れない
-        assertTrue(user.generatedMethods().contains("selectById"));
+        // mapper に書いたメソッドは、ライブラリが作る文のメソッドに入れない。SQL を推定して一覧に入れた selectById も
+        // 入れない。Wrapper に SQL を書いているので、Wrapper を受け取る selectList は残す
+        assertTrue(!user.generatedMethods().contains("selectById"));
+        assertTrue(user.generatedMethods().contains("selectList"));
         assertTrue(!user.generatedMethods().contains("findWithOrders"));
+        // 推定した SQL にも schema を付ける
+        assertEquals(Map.of("p.UserMapper.selectById", "SELECT id FROM app.users WHERE id = ?",
+                "p.ItemMapper.selectList", "SELECT id FROM s1.item"), sqls(r));
         // mybatis-plus-join の MPJBaseMapper も、ライブラリの型として見つける
         assertEquals(java.util.List.of("MyBatis-Plus", "MyBatis-Plus-Join"), r.libraries());
         assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("SQL の見つからない mapper の呼び出し: UserMapper の")
-                && w.contains("selectById はライブラリが起動時に作る文です。findWithOrders は UserMapper に書いたメソッドで、"
-                        + "ライブラリが作る文ではありません")), r.warnings().toString());
+                && w.contains("findWithOrders は UserMapper に書いたメソッドで、ライブラリが作る文ではありません")),
+                r.warnings().toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("MyBatis-Plus の BaseMapper を継承した mapper が 2 個")
+                && w.contains("（order_line、orders、stock、warehouse）は、推定した SQL に入っていません")),
+                r.warnings().toString());
+    }
+
+    /** MyBatis-Plus の BaseMapper から受け継ぐメソッドの文の、id と 1 行にした SQL */
+    private static Map<String, String> sqls(LoadResult r) {
+        Map<String, String> m = new TreeMap<>();
+        for (SqlStatement s : r.statements()) {
+            if (s.source() == SqlStatement.Source.MYBATIS_PLUS) {
+                m.put(s.fullId(), s.plainSql().replaceAll("\\s+", " ").trim());
+            }
+        }
+        return m;
     }
 
     @Test
@@ -71,7 +91,7 @@ class MybatisPlusNamingTest {
         LoadResult wrapper = load("wrappervar");
         assertEquals(Map.of("p.ItemMapper", "null"), tables(wrapper));
         // 推定できない理由と場所を、警告に書く
-        assertTrue(wrapper.warnings().stream().anyMatch(w -> w.startsWith("MyBatis-Plus の型を継承した mapper が 1 個あります（ItemMapper）")
+        assertTrue(wrapper.warnings().stream().anyMatch(w -> w.startsWith("MyBatis-Plus の BaseMapper を継承した mapper が 1 個あります（ItemMapper）")
                 && w.contains("いつも出します（Wrapper に渡した SQL のテーブルが分かりません: ") && w.contains("Svc.java:9）")),
                 wrapper.warnings().toString());
     }

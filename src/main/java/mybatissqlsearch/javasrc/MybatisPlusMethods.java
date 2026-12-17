@@ -1,0 +1,247 @@
+package mybatissqlsearch.javasrc;
+
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+import mybatissqlsearch.core.ResolvedStatement;
+import mybatissqlsearch.core.SqlResolver;
+import mybatissqlsearch.core.SqlText;
+import mybatissqlsearch.model.SqlStatement;
+
+/**
+ * MyBatis-Plus の BaseMapper を継承した mapper が受け継ぐメソッド（selectById、insert など）と、MyBatis-Plus がその
+ * メソッドで実行する SQL。ソースに SQL が無いので、エンティティのテーブルと列（{@link MybatisPlusTables#entity}）から、
+ * 3.0 のブランチの SqlMethod と同じ形の SQL を作る。Wrapper と Map で渡す条件の列は分からないので、注記に書く
+ */
+public final class MybatisPlusMethods {
+
+    /**
+     * BaseMapper が作る文のメソッド。3.0 のブランチの BaseMapper のメソッドに、古いバージョンの selectBatchIds と
+     * deleteBatchIds を足した。SqlInjector で足したメソッドは、どのテーブルを使うか分からないので入れない
+     */
+    static final Set<String> NAMES = Set.of("insert", "insertOrUpdate", "deleteById",
+            "deleteByMap", "delete", "deleteByIds", "deleteBatchIds", "updateById", "update", "selectById",
+            "selectByIds", "selectBatchIds", "selectByMap", "selectOne", "exists", "selectCount", "selectList",
+            "selectMaps", "selectObjs", "selectPage", "selectMapsPage", "selectWithCursor");
+
+    /** Wrapper を受け取るメソッド。Wrapper の inSql や apply に書いた SQL のテーブルは、推定した SQL に入らない */
+    public static final Set<String> WRAPPER_METHODS = Set.of("delete", "update", "selectOne", "exists",
+            "selectCount", "selectList", "selectMaps", "selectObjs", "selectPage", "selectMapsPage",
+            "selectWithCursor");
+
+    private static final String WRAPPER_NOTE = "Wrapper で組み立てる条件（eq や like など）の列は入っていません。";
+    private static final String MAP_NOTE = "Map のキーで決める条件の列は入っていません。";
+
+    private MybatisPlusMethods() {
+    }
+
+    /** SQL と注記 */
+    record Query(List<String> sqls, List<String> notes) {
+    }
+
+    /**
+     * BaseMapper を継承した mapper ごとに、受け継ぐメソッドの文を作る。mapper に書いたメソッドと、エンティティの
+     * テーブルと列を推定できない mapper の文は作らない。文は呼び出し元を探したあとで、呼び出し元のあるものだけを残す
+     */
+    public static List<ResolvedStatement> statements(JavaSources sources, LibraryMappers.Result library) {
+        List<ResolvedStatement> out = new ArrayList<>();
+        for (LibraryMappers.LibraryMapper m : library.mappers()) {
+            // 列が 1 つも読めないエンティティ（フィールドを親のクラスに書き、その親のソースが無いなど）は作らない
+            if (m.entity() == null || m.entity().idColumn() == null && m.entity().columns().isEmpty()) {
+                continue;
+            }
+            String simple = m.mapper().substring(m.mapper().lastIndexOf('.') + 1);
+            String pkg = m.mapper().contains(".") ? m.mapper().substring(0, m.mapper().lastIndexOf('.')) : "";
+            Optional<JavaSources.TypeLocation> loc;
+            try {
+                loc = sources.findType(simple, pkg);
+            } catch (RuntimeException | StackOverflowError e) {
+                continue;
+            }
+            if (loc.isEmpty() || !(loc.get().type() instanceof ClassOrInterfaceDeclaration type)) {
+                continue;
+            }
+            int start = type.getName().getBegin().map(p -> p.line).orElse(1);
+            int end = start;
+            for (ClassOrInterfaceType t : type.getExtendedTypes()) {
+                end = Math.max(end, t.getEnd().map(p -> p.line).orElse(end));
+            }
+            String[] lines = sources.textOnce(loc.get().file()).split("\\r\\n|\\n|\\r", -1);
+            String raw = JavaMapperReader.extract(lines, start, end);
+            for (String method : NAMES.stream().sorted().toList()) {
+                if (m.declaredMethods().contains(method)) {
+                    continue;
+                }
+                Query q = query(method, m.entity());
+                if (q == null) {
+                    continue;
+                }
+                List<String> notes = new ArrayList<>();
+                notes.add(simple + " が MyBatis-Plus の BaseMapper から受け継ぐ " + method + " です。ソースに SQL が無いので、"
+                        + "エンティティ " + m.entity().name() + " のテーブルと列から、MyBatis-Plus が実行する SQL を推定しました。");
+                notes.addAll(m.entity().notes());
+                notes.addAll(q.notes());
+                String display = SqlText.format(String.join(";\n\n", q.sqls()));
+                List<String> variants = q.sqls().stream().map(SqlText::format).toList();
+                out.add(new ResolvedStatement(loc.get().file(), sources.relative(loc.get().file()), m.mapper(), method,
+                        type(q.sqls().get(0)), "", SqlStatement.Source.MYBATIS_PLUS, start, end,
+                        new SqlResolver.Resolved(display, display, variants), raw, List.copyOf(notes)));
+            }
+        }
+        return out;
+    }
+
+    private static String type(String sql) {
+        String first = sql.substring(0, sql.indexOf(' '));
+        return switch (first) {
+            case "INSERT", "UPDATE", "DELETE" -> first;
+            default -> "SELECT";
+        };
+    }
+
+    /** メソッドの SQL。主キーの無いエンティティの、主キーで探すメソッドなど、作れなければ null */
+    static Query query(String method, MybatisPlusTables.Entity e) {
+        String t = e.table();
+        String id = e.idColumn();
+        String logic = e.logicColumn() == null ? null : e.logicColumn() + " = " + e.logicNotDelete();
+        List<String> notes = new ArrayList<>();
+        if (e.logicColumn() != null && (method.startsWith("delete") || method.startsWith("select")
+                || method.startsWith("update") || method.equals("exists"))) {
+            notes.add("論理削除（" + e.logicColumn() + "）の条件を足しています。");
+        }
+        switch (method) {
+            case "insert" -> {
+                notes.add("値が null のフィールドの列は、MyBatis-Plus が SQL から外します。");
+                return new Query(List.of(insert(e)), notes);
+            }
+            case "insertOrUpdate" -> {
+                if (id == null || sets(e).isEmpty()) {
+                    return null;
+                }
+                notes.add("主キーの値が無いか、その行が無ければ insert、あれば updateById の SQL を実行します。");
+                return new Query(List.of(insert(e), select(e, where(id + " = ?", logic)), updateById(e, logic)), notes);
+            }
+            case "deleteById", "deleteByIds", "deleteBatchIds", "deleteByMap", "delete" -> {
+                String cond = byId(method, id);
+                if (cond == null && (method.endsWith("ById") || method.endsWith("Ids"))) {
+                    return null;
+                }
+                noteCondition(method, notes);
+                if (e.logicColumn() != null) {
+                    return new Query(List.of("UPDATE " + t + " SET " + e.logicColumn() + " = " + e.logicDelete()
+                            + where(cond, logic)), notes);
+                }
+                return new Query(List.of("DELETE FROM " + t + where(cond, null)), notes);
+            }
+            case "updateById" -> {
+                if (id == null || sets(e).isEmpty()) {
+                    return null;
+                }
+                if (e.versionColumn() != null) {
+                    notes.add("楽観ロック（" + e.versionColumn() + "）の条件を足しています。OptimisticLockerInnerInterceptor を"
+                            + "設定していなければ、この条件は付きません。");
+                }
+                return new Query(List.of(updateById(e, logic)), notes);
+            }
+            case "update" -> {
+                if (sets(e).isEmpty()) {
+                    return null;
+                }
+                notes.add("値が null のフィールドの列は、MyBatis-Plus が SQL から外します。"
+                        + "UpdateWrapper の set で足す列と、" + WRAPPER_NOTE);
+                return new Query(List.of("UPDATE " + t + " SET " + sets(e) + where(null, logic)), notes);
+            }
+            case "selectCount", "exists" -> {
+                notes.add(WRAPPER_NOTE);
+                return new Query(List.of("SELECT COUNT(*) FROM " + t + where(null, logic)), notes);
+            }
+            default -> {
+                if (!NAMES.contains(method)) {
+                    return null;
+                }
+                String cond = byId(method, id);
+                if (method.equals("selectById") || method.equals("selectByIds") || method.equals("selectBatchIds")) {
+                    if (cond == null) {
+                        return null;
+                    }
+                } else {
+                    noteCondition(method, notes);
+                    notes.add("Wrapper の select で列を選ぶと、その列だけを読みます。");
+                }
+                return new Query(List.of(select(e, where(cond, logic))), notes);
+            }
+        }
+    }
+
+    /** 主キーで探すメソッドの条件。主キーで探さないメソッドは null、主キーの無いエンティティでも null */
+    private static String byId(String method, String id) {
+        if (id == null) {
+            return null;
+        }
+        return switch (method) {
+            case "deleteById", "selectById" -> id + " = ?";
+            case "deleteByIds", "deleteBatchIds", "selectByIds", "selectBatchIds" -> id + " IN (?)";
+            default -> null;
+        };
+    }
+
+    private static void noteCondition(String method, List<String> notes) {
+        if (method.endsWith("ByMap")) {
+            notes.add(MAP_NOTE);
+        } else if (!method.endsWith("ById") && !method.endsWith("Ids")) {
+            notes.add(WRAPPER_NOTE);
+        }
+    }
+
+    private static String where(String cond, String logic) {
+        if (cond == null && logic == null) {
+            return "";
+        }
+        if (cond == null) {
+            return " WHERE " + logic;
+        }
+        return " WHERE " + cond + (logic == null ? "" : " AND " + logic);
+    }
+
+    private static List<String> all(MybatisPlusTables.Entity e) {
+        List<String> cols = new ArrayList<>();
+        if (e.idColumn() != null) {
+            cols.add(e.idColumn());
+        }
+        cols.addAll(e.columns());
+        return cols;
+    }
+
+    private static String insert(MybatisPlusTables.Entity e) {
+        List<String> cols = all(e);
+        return "INSERT INTO " + e.table() + " (" + String.join(", ", cols) + ") VALUES ("
+                + cols.stream().map(c -> "?").collect(Collectors.joining(", ")) + ")";
+    }
+
+    private static String select(MybatisPlusTables.Entity e, String where) {
+        List<String> cols = new ArrayList<>();
+        if (e.idColumn() != null) {
+            cols.add(e.idColumn());
+        }
+        cols.addAll(e.selectColumns());
+        return "SELECT " + (cols.isEmpty() ? "*" : String.join(", ", cols)) + " FROM " + e.table() + where;
+    }
+
+    /** update の SET。論理削除の列は MyBatis-Plus が SET に入れない */
+    private static String sets(MybatisPlusTables.Entity e) {
+        return e.columns().stream().filter(c -> !c.equals(e.logicColumn()))
+                .map(c -> c + " = ?").collect(Collectors.joining(", "));
+    }
+
+    private static String updateById(MybatisPlusTables.Entity e, String logic) {
+        String cond = e.idColumn() + " = ?";
+        if (e.versionColumn() != null) {
+            cond += " AND " + e.versionColumn() + " = ?";
+        }
+        return "UPDATE " + e.table() + " SET " + sets(e) + where(cond, logic);
+    }
+}

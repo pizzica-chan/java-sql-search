@@ -1651,7 +1651,9 @@ public final class CallerFinder {
         // 宣言の見つからない名前は、親クラスのフィールドかもしれないので、すべてのファイルを調べてから決める
         String undeclared = undeclaredName(scope, at);
         if (undeclared != null) {
-            String guess = guessFromName(undeclared);
+            // ServiceImpl の baseMapper は、名前から BaseMapper の型と推定すると、BaseMapper を継承したすべての
+            // mapper になるので推定しない。親クラスの型引数の mapper から決める
+            String guess = BASE_MAPPER_NAMES.contains(undeclared) ? null : guessFromName(undeclared);
             pending.add(new Pending(callerAt(at), enclosingClasses(at), undeclared, false, method,
                     guess == null ? Set.of() : namespaces(unit, guess), null, Imports.NONE,
                     guess == null && isTypeName(unit, undeclared)));

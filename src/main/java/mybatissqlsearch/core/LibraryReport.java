@@ -12,6 +12,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import mybatissqlsearch.javasrc.Library;
 import mybatissqlsearch.javasrc.LibraryMappers;
+import mybatissqlsearch.javasrc.MybatisPlusMethods;
 import mybatissqlsearch.model.Caller;
 import mybatissqlsearch.model.LibraryType;
 import mybatissqlsearch.model.UnresolvedCall;
@@ -25,13 +26,29 @@ final class LibraryReport {
     private LibraryReport() {
     }
 
-    /** 画面の注記で使う、ライブラリの型ごとの、ライブラリが作る文のテーブル（Wrapper に書いた SQL のテーブルも足す）とメソッド */
-    static List<LibraryType> libraryTypes(LibraryMappers.Result library) {
-        return Stream.concat(library.mappers().stream(), library.services().stream())
-                .map(m -> libraryType(m, library.wrapperTables())).toList();
+    /**
+     * 画面の注記で使う、ライブラリの型ごとの、ライブラリが作る文のテーブル（Wrapper に書いた SQL のテーブルも足す）と
+     * メソッド。SQL を推定して一覧に入れたメソッド（made）は除き、除いて残らない mapper は返さない
+     *
+     * @param made mapper ごとの、SQL を推定して文にしたメソッド（MyBatis-Plus の BaseMapper から受け継ぐ selectById など）
+     */
+    static List<LibraryType> libraryTypes(LibraryMappers.Result library, Map<String, Set<String>> made) {
+        List<LibraryType> out = new ArrayList<>();
+        for (LibraryMappers.LibraryMapper m : library.mappers()) {
+            Set<String> inferred = made.getOrDefault(m.mapper(), Set.of());
+            LibraryType t = libraryType(m, library.wrapperTables(), inferred);
+            if (inferred.isEmpty() || !t.generatedMethods().isEmpty()) {
+                out.add(t);
+            }
+        }
+        for (LibraryMappers.LibraryMapper m : library.services()) {
+            out.add(libraryType(m, library.wrapperTables(), Set.of()));
+        }
+        return out;
     }
 
-    private static LibraryType libraryType(LibraryMappers.LibraryMapper m, List<String> wrapperTables) {
+    private static LibraryType libraryType(LibraryMappers.LibraryMapper m, List<String> wrapperTables,
+                                           Set<String> made) {
         List<String> tables = null;
         if (m.table() != null && wrapperTables != null) {
             Set<String> all = new LinkedHashSet<>();
@@ -41,12 +58,29 @@ final class LibraryReport {
         }
         Set<String> generated = new TreeSet<>(m.library().generatedMethods());
         generated.removeAll(m.declaredMethods());
+        // Wrapper に書いた SQL のテーブルは推定した SQL に入らないので、そのテーブルがあるか分からなければ、
+        // Wrapper を受け取るメソッドは残す
+        boolean wrapperSql = wrapperTables == null || !wrapperTables.isEmpty();
+        made.stream().filter(name -> !wrapperSql || !MybatisPlusMethods.WRAPPER_METHODS.contains(name))
+                .forEach(generated::remove);
         return new LibraryType(m.mapper(), m.library().label(), tables, Set.copyOf(generated));
     }
 
     /** ライブラリの型を継承した mapper とサービスのクラスと、MyBatis Generator の Example のクラスがあれば、読めない部分があることを警告する */
-    static void warn(LibraryMappers.Result library, List<String> warnings) {
-        groupByLibrary(library.mappers()).forEach((lib, list) -> warnings.add(lib.label() + " の型を継承した mapper が "
+    static void warn(LibraryMappers.Result library, Map<String, Set<String>> made, List<String> warnings) {
+        List<LibraryMappers.LibraryMapper> inferred = library.mappers().stream()
+                .filter(m -> made.containsKey(m.mapper())).toList();
+        if (!inferred.isEmpty()) {
+            warnings.add("MyBatis-Plus の BaseMapper を継承した mapper が " + inferred.size() + " 個あります（"
+                    + typeNames(inferred, library) + "）。受け継ぐメソッド（selectById など）の文は、エンティティの"
+                    + "テーブルと列から MyBatis-Plus が実行する SQL を推定して、呼び出している所のあるものだけを一覧と "
+                    + "CRUD 表に入れました。Wrapper や Map で渡す条件の列は入っていません。推定したテーブルと列が実際と"
+                    + "違うときは、@TableName、@TableField と application.yml などの設定を見直してください"
+                    + wrapperNote(library));
+        }
+        List<LibraryMappers.LibraryMapper> rest = library.mappers().stream()
+                .filter(m -> !made.containsKey(m.mapper())).toList();
+        groupByLibrary(rest).forEach((lib, list) -> warnings.add(lib.label() + " の型を継承した mapper が "
                 + list.size() + " 個あります（" + typeNames(list, library) + "）。継承するだけでライブラリが作る文（"
                 + lib.exampleMethod() + " など）は、"
                 + "SQL がソースに無いので、一覧と CRUD 表に出ません。この文を呼んでいる所は、「SQL の見つからない mapper の呼び出し」"
@@ -87,6 +121,20 @@ final class LibraryReport {
             return simpleName(m.mapper());
         }
         return simpleName(m.mapper()) + ": " + (m.table() == null ? "テーブル不明" : m.table());
+    }
+
+    /** Wrapper に書いた SQL のテーブルは推定した SQL に入らないので、Wrapper を受け取るメソッドの注記の出し方を書く */
+    private static String wrapperNote(LibraryMappers.Result library) {
+        if (library.unknownReason() != null) {
+            return "。Wrapper を受け取るメソッド（selectList など）の文は、画面の「ここに入っていません」の注記を、"
+                    + "検索のテーブルの条件にかかわらずいつも出します（" + library.unknownReason() + "）";
+        }
+        if (library.wrapperTables().isEmpty()) {
+            return "";
+        }
+        return "。Wrapper の inSql や apply などに書いた SQL の from と join のテーブル（" + names(library.wrapperTables())
+                + "）は、推定した SQL に入っていません。このテーブルを指定した検索では、Wrapper を受け取るメソッド"
+                + "（selectList など）の文があるので、画面に「ここに入っていません」の注記を出します";
     }
 
     /** テーブルを推定するライブラリでは、推定のしかたと、画面の注記の出し方を書く */

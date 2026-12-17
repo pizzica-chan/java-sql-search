@@ -25,9 +25,11 @@ public final class LibraryMappers {
      * @param relativePath mapper のファイルのパス
      * @param table   ライブラリが作る文が使うテーブルを、エンティティから推定した名前（小文字）。推定できなければ null
      * @param declaredMethods mapper に書いたメソッドの名前。ライブラリが作る文のメソッドではない
+     * @param entity  MyBatis-Plus の mapper の、エンティティのテーブルと列。ライブラリが作る文の SQL を推定するのに使う。
+     *                推定できなければ null
      */
     public record LibraryMapper(String mapper, String base, Library library, String relativePath, String table,
-                                Set<String> declaredMethods) {
+                                Set<String> declaredMethods, MybatisPlusTables.Entity entity) {
     }
 
     /**
@@ -54,6 +56,10 @@ public final class LibraryMappers {
     private record Found(String name, String base, Library library, String relativePath, boolean mapper,
                          String entity, String entityPackage, Set<String> declaredMethods) {
     }
+
+    /** SQL を書く MyBatis の注釈。これを付けたメソッドは、ライブラリが作る文ではない */
+    private static final Set<String> SQL_ANNOTATIONS = Set.of("Select", "Insert", "Update", "Delete",
+            "SelectProvider", "InsertProvider", "UpdateProvider", "DeleteProvider");
 
     /** @param naming application.yml などから読んだ、MyBatis-Plus のテーブル名の作り方の設定 */
     public static Result find(JavaSources sources, List<Path> javaFiles, TableNaming naming) {
@@ -95,8 +101,11 @@ public final class LibraryMappers {
         for (Found f : found) {
             String table = f.library().infersTables()
                     ? MybatisPlusTables.table(sources, f.entity(), f.entityPackage(), effective) : null;
+            // BaseMapper を継承した mapper だけ、受け継ぐ文の SQL を推定する（mybatis-plus-join などは作る文が違う）
+            MybatisPlusTables.Entity entity = f.mapper() && table != null && f.library() == Library.MYBATIS_PLUS
+                    ? MybatisPlusTables.entity(sources, f.entity(), f.entityPackage(), effective) : null;
             (f.mapper() ? mappers : services).add(new LibraryMapper(f.name(), f.base(), f.library(), f.relativePath(),
-                    table, f.declaredMethods()));
+                    table, f.declaredMethods(), entity));
         }
         return new Result(List.copyOf(mappers), List.copyOf(services), List.copyOf(examples),
                 wrapperUnknown != null ? null : List.copyOf(wrapperTables),
@@ -133,7 +142,15 @@ public final class LibraryMappers {
                     entityPackage = imported.contains(".") ? imported.substring(0, imported.lastIndexOf('.')) : pkg;
                 }
                 Set<String> declared = new TreeSet<>();
-                type.getMethods().forEach(m -> declared.add(m.getNameAsString()));
+                // ライブラリが作る文と同じ名前で、本体も SQL の注釈も無いメソッド（@Sharding を付けるために書き直した
+                // selectById など）は、ライブラリが作る文のままなので、書いたメソッドにしない
+                type.getMethods().forEach(m -> {
+                    if (m.getBody().isPresent() || !lib.generatedMethods().contains(m.getNameAsString())
+                            || m.getAnnotations().stream().anyMatch(a -> SQL_ANNOTATIONS.contains(
+                                    a.getNameAsString().substring(a.getNameAsString().lastIndexOf('.') + 1)))) {
+                        declared.add(m.getNameAsString());
+                    }
+                });
                 found.add(new Found(name, base, lib, relativePath, mapper, entity, entityPackage, Set.copyOf(declared)));
                 break;
             }

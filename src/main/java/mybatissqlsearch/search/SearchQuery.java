@@ -419,7 +419,9 @@ public final class SearchQuery {
                         case "annotation", "anno" -> s.source() == SqlStatement.Source.ANNOTATION;
                         case "provider" -> s.source() == SqlStatement.Source.PROVIDER;
                         case "jpa" -> s.source() == SqlStatement.Source.JPA;
-                        case "java" -> s.source() != SqlStatement.Source.XML;
+                        case "mybatisplus", "mp" -> s.source() == SqlStatement.Source.MYBATIS_PLUS;
+                        case "java" -> s.source() != SqlStatement.Source.XML
+                                && s.source() != SqlStatement.Source.MYBATIS_PLUS;
                         default -> false;
                     };
                     if (hit) {

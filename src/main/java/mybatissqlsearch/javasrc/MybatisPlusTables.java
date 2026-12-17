@@ -8,6 +8,13 @@ import com.github.javaparser.ast.expr.MemberValuePair;
 import com.github.javaparser.ast.expr.NormalAnnotationExpr;
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
+import com.github.javaparser.ast.Modifier;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
@@ -18,15 +25,6 @@ import java.util.regex.Pattern;
  * StringUtils.camelToUnderline、TableName）と同じ規則で、エンティティからテーブル名を作る
  */
 public final class MybatisPlusTables {
-
-    /**
-     * MyBatis-Plus の BaseMapper が作る文のメソッド。3.0 のブランチの BaseMapper のメソッドに、古いバージョンの selectBatchIds と
-     * deleteBatchIds を足した。SqlInjector で足したメソッドは、どのテーブルを使うか分からないので入れない
-     */
-    static final Set<String> GENERATED_METHODS = Set.of("insert", "insertOrUpdate", "deleteById",
-            "deleteByMap", "delete", "deleteByIds", "deleteBatchIds", "updateById", "update", "selectById",
-            "selectByIds", "selectBatchIds", "selectByMap", "selectOne", "exists", "selectCount", "selectList",
-            "selectMaps", "selectObjs", "selectPage", "selectMapsPage", "selectWithCursor");
 
     /** テーブル名の作り方を Java のコードで変える、MyBatis-Plus の設定と部品 */
     private static final Pattern NAMING_IN_CODE = Pattern.compile(
@@ -41,16 +39,54 @@ public final class MybatisPlusTables {
      * @param unknownReason テーブル名を推定できない理由（table-format を書いた、設定ファイルによって値が違う など）。
      *                      推定できるときは null
      */
-    public record TableNaming(String prefix, boolean underline, String schema, String unknownReason) {
+    public record TableNaming(String prefix, boolean underline, String schema, String unknownReason,
+                              ColumnNaming columns) {
         public static final TableNaming DEFAULT = new TableNaming("", true, "", null);
+
+        public TableNaming(String prefix, boolean underline, String schema, String unknownReason) {
+            this(prefix, underline, schema, unknownReason, ColumnNaming.DEFAULT);
+        }
 
         public boolean unknown() {
             return unknownReason != null;
         }
 
         TableNaming asUnknown(String reason) {
-            return new TableNaming(prefix, underline, schema, reason);
+            return new TableNaming(prefix, underline, schema, reason, columns);
         }
+    }
+
+    /**
+     * MyBatis-Plus がエンティティのフィールドから列の名前を作る設定と、論理削除の設定。
+     *
+     * @param underline      mybatis-plus.configuration.map-underscore-to-camel-case（userName を user_name にする）
+     * @param logicField     db-config の logic-delete-field（論理削除に使うフィールドの名前）。無ければ空文字
+     * @param logicDelete    db-config の logic-delete-value（削除したときの値）
+     * @param logicNotDelete db-config の logic-not-delete-value（削除していないときの値）
+     * @param unknownReason  列の名前の作り方が分からない理由（column-format を書いた など）。分かるときは null
+     */
+    public record ColumnNaming(boolean underline, String logicField, String logicDelete, String logicNotDelete,
+                               String unknownReason) {
+        public static final ColumnNaming DEFAULT = new ColumnNaming(true, "", "1", "0", null);
+    }
+
+    /**
+     * MyBatis-Plus がエンティティから作る文の、テーブルと列。
+     *
+     * @param name           エンティティの単純名
+     * @param table          テーブル名（小文字）
+     * @param idColumn       主キーの列（@TableId のフィールドか、id という名前のフィールドの列）。無ければ null
+     * @param columns        主キーを除く列（フィールドの順）
+     * @param selectColumns  select の列（主キーと、@TableField(select = false) を除いた列）
+     * @param logicColumn    論理削除の列。無ければ null
+     * @param logicDelete    論理削除で、削除したときの値（SQL に書く形）
+     * @param logicNotDelete 論理削除で、削除していないときの値（SQL に書く形）
+     * @param versionColumn  楽観ロックの列（@Version）。無ければ null
+     * @param notes          列を読み切れなかったこと（親クラスのソースが無い など）
+     */
+    public record Entity(String name, String table, String idColumn, List<String> columns, List<String> selectColumns,
+                         String logicColumn, String logicDelete, String logicNotDelete, String versionColumn,
+                         List<String> notes) {
     }
 
     private MybatisPlusTables() {
@@ -144,6 +180,202 @@ public final class MybatisPlusTables {
             name = schema + "." + name;
         }
         return name.toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * エンティティのテーブルと列を、MyBatis-Plus と同じ規則（3.0 のブランチの TableInfoHelper）で推定する。
+     * static と transient のフィールド、@TableField(exist = false) のフィールドは列にしない。列の名前は @TableId か
+     * @TableField の value か、無ければフィールド名を（map-underscore-to-camel-case が true なら）小文字とアンダースコアに
+     * したもの。親クラスのフィールドも列にする。テーブルか列の名前を推定できなければ null
+     */
+    static Entity entity(JavaSources sources, String entity, String entityPackage, TableNaming naming) {
+        String table = table(sources, entity, entityPackage, naming);
+        ColumnNaming cn = naming.columns();
+        if (table == null || cn.unknownReason() != null) {
+            return null;
+        }
+        Optional<JavaSources.TypeLocation> loc;
+        try {
+            loc = sources.findType(entity, entityPackage);
+        } catch (RuntimeException | StackOverflowError e) {
+            return null;
+        }
+        if (loc.isEmpty()) {
+            return null;
+        }
+        String idColumn = null;
+        String idFieldColumn = null;
+        List<String> columns = new ArrayList<>();
+        List<String> select = new ArrayList<>();
+        String logicColumn = null;
+        String logicDelete = null;
+        String logicNotDelete = null;
+        String versionColumn = null;
+        List<String> notes = new ArrayList<>();
+        Set<String> seenFields = new HashSet<>();
+        JavaSources.TypeLocation cur = loc.get();
+        for (int depth = 0; cur != null && depth < 10; depth++) {
+            for (FieldDeclaration f : cur.type().getFields()) {
+                if (f.isStatic() || f.hasModifier(Modifier.Keyword.TRANSIENT)) {
+                    continue;
+                }
+                for (VariableDeclarator v : f.getVariables()) {
+                    String field = v.getNameAsString();
+                    // 子クラスで同じ名前のフィールドを宣言していれば、親クラスのフィールドは使わない
+                    if (!seenFields.add(field)) {
+                        continue;
+                    }
+                    String column = cn.underline() ? camelToUnderline(field) : field;
+                    boolean isId = false;
+                    boolean selectable = true;
+                    boolean isLogic = !cn.logicField().isEmpty() && field.equals(cn.logicField());
+                    boolean isVersion = false;
+                    for (AnnotationExpr a : f.getAnnotations()) {
+                        String an = a.getNameAsString();
+                        an = an.substring(an.lastIndexOf('.') + 1);
+                        switch (an) {
+                            case "TableId" -> {
+                                isId = true;
+                                String value = member(a, "value");
+                                if (value == null) {
+                                    return null;
+                                }
+                                if (!value.isEmpty()) {
+                                    column = value;
+                                }
+                            }
+                            case "TableField" -> {
+                                String exist = rawMember(a, "exist");
+                                if ("false".equals(exist)) {
+                                    column = null;
+                                    break;
+                                }
+                                String value = member(a, "value");
+                                if (value == null) {
+                                    return null;
+                                }
+                                if (!value.isEmpty()) {
+                                    column = value;
+                                }
+                                selectable = !"false".equals(rawMember(a, "select"));
+                            }
+                            case "TableLogic" -> {
+                                isLogic = true;
+                                logicDelete = member(a, "delval");
+                                logicNotDelete = member(a, "value");
+                            }
+                            case "Version" -> isVersion = true;
+                            default -> {
+                            }
+                        }
+                        if (column == null) {
+                            break;
+                        }
+                    }
+                    if (column == null) {
+                        continue;
+                    }
+                    column = column.toLowerCase(Locale.ROOT);
+                    if (isLogic && logicColumn == null) {
+                        logicColumn = column;
+                    }
+                    if (isVersion && versionColumn == null) {
+                        versionColumn = column;
+                    }
+                    if (isId) {
+                        if (idColumn == null) {
+                            idColumn = column;
+                        }
+                        continue;
+                    }
+                    if (field.equals("id") && idFieldColumn == null) {
+                        idFieldColumn = column;
+                        continue;
+                    }
+                    columns.add(column);
+                    if (selectable) {
+                        select.add(column);
+                    }
+                }
+            }
+            cur = parent(sources, cur, notes);
+        }
+        if (idColumn == null) {
+            idColumn = idFieldColumn;
+        } else if (idFieldColumn != null) {
+            // @TableId を書いたほかのフィールドがあれば、id という名前のフィールドはふつうの列
+            columns.add(0, idFieldColumn);
+            select.add(0, idFieldColumn);
+        }
+        String delete = logicDelete != null && !logicDelete.isEmpty() ? logicDelete : cn.logicDelete();
+        String notDelete = logicNotDelete != null && !logicNotDelete.isEmpty() ? logicNotDelete : cn.logicNotDelete();
+        return new Entity(loc.get().type().getNameAsString(), table, idColumn, List.copyOf(columns),
+                List.copyOf(select), logicColumn, sqlValue(delete), sqlValue(notDelete), versionColumn,
+                List.copyOf(notes));
+    }
+
+    /** 論理削除の値を SQL に書く形にする。数と null と関数（now() など）はそのまま、ほかは引用符で囲む */
+    private static String sqlValue(String value) {
+        if (value.matches("-?\\d+(\\.\\d+)?") || value.equalsIgnoreCase("null") || value.endsWith(")")
+                || value.startsWith("'")) {
+            return value;
+        }
+        return "'" + value.replace("'", "''") + "'";
+    }
+
+    /** 親クラスの宣言。Object か、ソースが無ければ null（ソースが無いときは notes に書く） */
+    private static JavaSources.TypeLocation parent(JavaSources sources, JavaSources.TypeLocation loc,
+                                                   List<String> notes) {
+        if (!(loc.type() instanceof ClassOrInterfaceDeclaration c) || c.getExtendedTypes().isEmpty()) {
+            return null;
+        }
+        String name = c.getExtendedTypes(0).getNameAsString();
+        String imported = Imports.of(loc.unit()).single(name);
+        String pkg = imported != null && imported.contains(".") ? imported.substring(0, imported.lastIndexOf('.'))
+                : loc.unit().getPackageDeclaration().map(d -> d.getNameAsString()).orElse("");
+        Optional<JavaSources.TypeLocation> parent;
+        try {
+            parent = sources.findType(name, pkg);
+        } catch (RuntimeException | StackOverflowError e) {
+            parent = Optional.empty();
+        }
+        if (parent.isEmpty()) {
+            if (!name.equals("Object") && !(imported != null && imported.startsWith("com.baomidou."))) {
+                notes.add("親クラス " + name + " のソースが無いので、そのフィールドの列は入っていません。");
+            }
+            return null;
+        }
+        return parent.get();
+    }
+
+    /** アノテーションの文字列の値（@TableId("uid") と @TableId(value = "uid")）。書いていなければ空文字、リテラルでなければ null */
+    private static String member(AnnotationExpr a, String name) {
+        Expression e = null;
+        if (a instanceof SingleMemberAnnotationExpr single) {
+            e = name.equals("value") ? single.getMemberValue() : null;
+        } else if (a instanceof NormalAnnotationExpr normal) {
+            for (MemberValuePair pair : normal.getPairs()) {
+                if (pair.getNameAsString().equals(name)) {
+                    e = pair.getValue();
+                }
+            }
+        }
+        if (e == null) {
+            return "";
+        }
+        return literal(e);
+    }
+
+    /** アノテーションの値を、書いたままの文字列で（exist = false の false）。書いていなければ null */
+    private static String rawMember(AnnotationExpr a, String name) {
+        if (a instanceof NormalAnnotationExpr normal) {
+            for (MemberValuePair pair : normal.getPairs()) {
+                if (pair.getNameAsString().equals(name)) {
+                    return pair.getValue().toString();
+                }
+            }
+        }
+        return null;
     }
 
     /** 文字列のリテラルの値（前後の空白を除く）。リテラルでないか、${...} を含めば null */

@@ -54,7 +54,9 @@ public record SqlStatement(
         /** @SelectProvider などの Provider クラス */
         PROVIDER("Provider"),
         /** JPA（Spring Data JPA の @Query、メソッドの名前から作るクエリ、名前付きクエリ） */
-        JPA("JPA");
+        JPA("JPA"),
+        /** MyBatis-Plus の BaseMapper から受け継ぐメソッド（selectById など）。エンティティから SQL を推定した文 */
+        MYBATIS_PLUS("MyBatis-Plus");
 
         private final String label;
 

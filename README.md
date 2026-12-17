@@ -70,6 +70,23 @@ Provider のメソッドは実行しないで、ソースを読んで SQL を組
 - enum の定数の `name()` と `final` のフィールド（`Sort.NAME.column`、`Sort.NAME.getColumn()`）は、[`${...}` に入る値](#-に入る値)と同じ規則で値を読む。enum の定数を入れたローカル変数（`Sort sort = Sort.NAME;` の `sort.column`。`var` で宣言したものを含む）も読む。値を 1 つに決めるので、あとで別の値を入れる変数は `${式}` の形で残す
 - メソッドの引数のように、ソースから値が決まらない部分は `${式}` の形で残す
 
+### MyBatis-Plus の BaseMapper から受け継ぐメソッド
+
+MyBatis-Plus の `BaseMapper` を継承した mapper の `selectById`、`insert`、`updateById` などは、MyBatis-Plus が起動時に SQL を作るので、ソースに SQL がありません。このツールは、型引数のエンティティのテーブルと列から MyBatis-Plus が実行する SQL を推定して、文にします。一覧では `source:mybatisplus`（`source:mp`）で絞り込めます。すべての mapper に同じメソッドが並ばないように、Java のコードに呼び出し元が見つかったものと、resultMap のネストした `select` で実行するものだけを一覧に出します。
+
+| 書き方 | 扱い |
+|---|---|
+| テーブルの名前 | 下の「[警告](#警告)」に書いた規則で、`@TableName` か、クラス名と `table-prefix` から決める。テーブルを推定できないとき（`table-prefix` が設定ファイルによって違うときなど）は、文を作らない |
+| 列の名前 | `@TableId` と `@TableField` の名前か、無ければフィールドの名前を `user_name` のように小文字とアンダースコアにした名前（`map-underscore-to-camel-case` が `false` なら、フィールドの名前のまま）。親クラスのフィールドも読む。`static` と `transient` のフィールドと、`@TableField(exist = false)` は列にしない。`column-format` を設定したときは、列の名前が分からないので文を作らない |
+| 主キー | `@TableId` を書いたフィールド。無ければ `id` という名前のフィールド。主キーの無いエンティティでは、`selectById` などの主キーで探すメソッドの文を作らない |
+| `@TableField(select = false)` | SELECT の列に入れない |
+| `@TableLogic` と `logic-delete-field` | 削除するメソッドは論理削除の列を更新する UPDATE にし、読む・更新する・削除するメソッドの条件に「論理削除されていない」条件を足す。値は `@TableLogic` の `value` と `delval`、`logic-delete-value` と `logic-not-delete-value` から読む |
+| `@Version` | `updateById` の条件に足す（`OptimisticLockerInnerInterceptor` を設定したときだけ付く条件なので、「注意」に書く） |
+| `ServiceImpl` の `baseMapper` と `getBaseMapper()` | 型引数の mapper の呼び出しとして、呼び出し元に出す |
+| mapper に書いたメソッド | XML かアノテーションに SQL を書いたメソッドは、その文を使う。`@Sharding` などを付けるために `User selectById(Long id);` と書き直しただけのメソッドは、MyBatis-Plus が作る文のままなので推定する |
+
+Wrapper や Map で渡す条件の列（`eq`、`like` など）、`UpdateWrapper` の `set` で足す列は分からないので、文に入りません。そのことは文の「注意」に表示します。値が null のフィールドの列を SQL から外すことも、文の「注意」に書きます。`IService` と `ServiceImpl` から受け継ぐメソッド（`getById`、`list`、`save` など）、`SqlInjector` で足したメソッド、MyBatis-Plus 以外のライブラリ（mybatis-plus-join など）が作る文は、まだ文にしません。これらは警告に出します。
+
 ## 対応する JPA の書き方
 
 Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込みます。JPQL はエンティティのクラスとフィールドの名前で書くので、エンティティのアノテーションからテーブルと列の名前を読み、SQL に書き換えてから構文解析します。一覧では `source:jpa` で絞り込めます。namespace はリポジトリのインターフェースの完全な名前、id はメソッド名になるので、MyBatis の mapper と同じく呼び出し元を探せます。
@@ -189,7 +206,7 @@ SQL の中の改行や連続する空白は 1 つの空白として扱うので�
 | `selcol:`、`group:`、`having:`、`order:`、`set:`、`value:` | SELECT の列の並び、GROUP BY、HAVING、ORDER BY、値を書き込む列（UPDATE の SET の左辺と INSERT の列の並び）、書き込む値の式（SET の右辺と VALUES）に列を書いた文 |
 | `col@where,order:users.id` | WHERE か ORDER BY に `users.id` を書いた文。`@` のあとに句の名前を `,` で区切って並べる |
 | `table:users\|accounts` | `users` か `accounts` を使う文 |
-| `source:xml`、`source:annotation`、`source:provider`、`source:java`、`source:jpa` | mapper XML の文、アノテーションの文、Provider の文、Java に書いたすべての文、JPA のクエリ |
+| `source:xml`、`source:annotation`、`source:provider`、`source:java`、`source:jpa`、`source:mybatisplus` | mapper XML の文、アノテーションの文、Provider の文、Java に書いたすべての文、JPA のクエリ、MyBatis-Plus の BaseMapper から受け継ぐメソッドの文（`source:mp` でもよい） |
 | `db:mysql`、`db:none` | databaseId が `mysql` の文、databaseId の無い文 |
 | `parse:ng` | 構文解析できなかった文 |
 | `called:no`、`called:yes` | Java のコードに呼び出し元が見つからない文、見つかった文 |
@@ -460,7 +477,7 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 このツールが読まないもので、調べ漏れにつながるものも警告に出します。
 
 - Kotlin のソース（`.kt`）。その中に書いた mapper の SQL と mapper の呼び出しは、一覧、呼び出し元、影響範囲に出ない
-- MyBatis-Plus、mybatis-plus-join、MyBatis-Flex、通用 Mapper（tk.mybatis）、MyBatis Mapper（io.mybatis）、MyBatis Dynamic SQL の型を継承した mapper。継承するだけでライブラリが作る文（MyBatis-Plus の `selectById` など）は、SQL がソースに無いので、一覧と CRUD 表に出ない
+- MyBatis-Plus、mybatis-plus-join、MyBatis-Flex、通用 Mapper（tk.mybatis）、MyBatis Mapper（io.mybatis）、MyBatis Dynamic SQL の型を継承した mapper。継承するだけでライブラリが作る文（MyBatis-Plus の `selectById` など）は、SQL がソースに無いので、一覧と CRUD 表に出ない。MyBatis-Plus の `BaseMapper` から受け継ぐメソッドは、エンティティから SQL を推定して一覧と CRUD 表に入れる（[MyBatis-Plus の BaseMapper から受け継ぐメソッド](#mybatis-plus-の-basemapper-から受け継ぐメソッド)）。推定した mapper は、推定したテーブルと一緒に警告に出す
 - MyBatis Generator の Example のクラス。Example で組み立てる条件（`andNameEqualTo` など）の列は、SQL に `${criterion.condition}` としか書かれないので、列の検索と列の使われ方の表に出ない
 - MyBatis-Plus の `IService` と `ServiceImpl` を継承したクラス。継承したメソッド（`getById`、`list`、`save` など）はライブラリの中で mapper の文を呼ぶので、その呼び出しは呼び出し元、影響範囲、CRUD 表に出ない
 - SQL の見つからない mapper の呼び出し（[呼び出し元](#呼び出し元)）。mapper ごとに、呼んでいるメソッドと呼んでいる所を書く。この呼び出しで使うテーブルは検索と CRUD 表に出ない
@@ -474,7 +491,7 @@ MyBatis-Plus の型を継承した mapper とサービスのクラスでは、�
 
 - エンティティのソースが無いもの
 - `db-config` の `table-format` を設定したとき
-- `application.yml` と `application-prod.yml` のように、設定ファイルによって `db-config` の値が違うとき。1 つの `application.yml` の中で、`---` で区切ったプロファイルごとに値が違うときと、`db-config: { table-prefix: t_ }` のように 1 行に書いたときも、値が分からないので推定しない
+- `application.yml` と `application-prod.yml` のように、設定ファイルによって `db-config` のテーブル名にかかわる値（`table-prefix`、`table-underline`、`schema`、`table-format`）が違うとき。1 つの `application.yml` の中で、`---` で区切ったプロファイルごとに値が違うときと、`db-config: { table-prefix: t_ }` のように 1 行に書いたときも、値が分からないので推定しない
 - `bootstrap.yml` や `spring.config.import` で、Nacos などの設定サーバーから設定を読むとき
 - Java のコード（`setTablePrefix` など）か Spring の XML でテーブル名の作り方を設定したときと、動的なテーブル名（`DynamicTableNameInnerInterceptor`）を使うとき
 - Wrapper に変数の SQL を渡したときと、`"select id from " + table` のようにテーブル名を足して SQL を組み立てたとき
@@ -482,6 +499,8 @@ MyBatis-Plus の型を継承した mapper とサービスのクラスでは、�
 - MyBatis-Plus 以外のライブラリ（mybatis-plus-join の `selectJoinList` など）の文と、SqlSession に渡した文字列の id
 
 推定したテーブルは警告の一覧に「UserMapper: users」の形で出すので、実際のテーブルと違うときは、そこで分かります。推定できないときは、その理由と見つけた場所を警告に書きます。
+
+[BaseMapper から受け継ぐメソッド](#mybatis-plus-の-basemapper-から受け継ぐメソッド)の SQL を推定して一覧に入れたメソッドは、注記に数えません。ただし、Wrapper を受け取るメソッド（`selectList` など）は、Wrapper の `inSql` などに書いた SQL のテーブルが推定した SQL に入らないので、そのテーブルを指定した検索では注記に数えます。Wrapper に変数の SQL を渡したときは、いつも数えます。
 
 ## コマンドラインで使う
 
@@ -504,7 +523,7 @@ MyBatis-Plus の型を継承した mapper とサービスのクラスでは、�
 - テーブルを付けずに書いた列は、その列を書いた SELECT（副問い合わせ）の FROM と JOIN に書いたものがテーブル 1 つだけのとき、そのテーブルの列とする。2 つ以上書いたときは「?.列」になり、`where:users.email` のようにテーブルを付けた条件には一致しない（`where:email` なら一致する）。UPDATE の SET の左辺は、FROM にほかのテーブルを書いても、更新するテーブルの列とする（MySQL の `UPDATE a JOIN b SET ...` は、b の列も更新できるので除く）
 - FROM の副問い合わせと WITH の名前の列（`(SELECT uid FROM orders) o` の `o.uid`）は、中の SELECT で同じ名前の項目をたどり、元のテーブルの列（`orders.uid`）として数える。`SUM(x) AS s` のような計算した値の項目は列に数えない。中の SELECT が `SELECT *` なら中のテーブルの列とし、中にテーブルを 2 つ以上書いたときは「?.列」になる
 - 副問い合わせの中の列は副問い合わせの中の句と、副問い合わせを書いた外側の句の両方に数える。`WHERE id IN (SELECT user_id FROM orders)` の `orders.user_id` は SELECT と WHERE になる
-- Kotlin のソースと、jar の中の mapper は読まない。MyBatis-Plus の `BaseMapper` の `selectById` のように、ライブラリが起動時に作る文も、ソースに SQL が無いので一覧に出ない。Kotlin のソースと、ライブラリの型を継承した mapper とサービスのクラスは警告に出し、ライブラリが作る文を呼んでいる所は「SQL の見つからない mapper の呼び出し」の警告に出す。jar の中にしかない mapper では、その型の変数からの呼び出しを見つけられず、SqlSession に文字列で渡した id だけを警告に出す
+- Kotlin のソースと、jar の中の mapper は読まない。MyBatis-Plus の `BaseMapper` の `selectById` のように、ライブラリが起動時に作る文も、ソースに SQL が無いので一覧に出ない（MyBatis-Plus の `BaseMapper` から受け継ぐメソッドだけは、エンティティから SQL を推定する）。Kotlin のソースと、ライブラリの型を継承した mapper とサービスのクラスは警告に出し、ライブラリが作る文を呼んでいる所は「SQL の見つからない mapper の呼び出し」の警告に出す。jar の中にしかない mapper では、その型の変数からの呼び出しを見つけられず、SqlSession に文字列で渡した id だけを警告に出す
 - MyBatis Dynamic SQL の `SqlProviderAdapter` を使う文（MyBatis Generator の MyBatis3DynamicSql で作る `selectMany` など）は、呼び出し元が Java で組み立てた SQL を実行するので、SQL とテーブルを表示しない。「注意」にその旨を表示する
 - 継承元のインターフェースに書いたアノテーションの文は、MyBatis では継承した mapper ごとに `UserMapper.selectAll` のような id で登録されるが、ここでは継承元の namespace の文として 1 つだけ表示する。継承した mapper の型や文字列の id からの呼び出しは、この文の呼び出し元にまとめる
 - iBATIS 2 の SQL マップ（`<sqlMap>` の XML）は読まない。見つけたときは警告に出す

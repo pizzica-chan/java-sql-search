@@ -7,7 +7,7 @@ import java.util.Set;
  * ライブラリを足すときは、ここに 1 行足す。テーブルを推定するライブラリでは、作る文のメソッドも書く
  */
 public enum Library {
-    MYBATIS_PLUS("com.baomidou.mybatisplus.", "MyBatis-Plus", "selectById", MybatisPlusTables.GENERATED_METHODS),
+    MYBATIS_PLUS("com.baomidou.mybatisplus.", "MyBatis-Plus", "selectById", MybatisPlusMethods.NAMES),
     // mybatis-plus-join の MPJBaseMapper は BaseMapper を継承し、ほかのテーブルと結合する文（selectJoinList など）も作る
     MYBATIS_PLUS_JOIN("com.github.yulichang.", "MyBatis-Plus-Join", "selectJoinList", Set.of()),
     MYBATIS_FLEX("com.mybatisflex.", "MyBatis-Flex", "selectOneById", Set.of()),

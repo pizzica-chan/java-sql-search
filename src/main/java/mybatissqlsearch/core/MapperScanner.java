@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -28,6 +29,7 @@ import mybatissqlsearch.javasrc.VariableTracer;
 import mybatissqlsearch.javasrc.JavaSources;
 import mybatissqlsearch.javasrc.JpaEntities;
 import mybatissqlsearch.javasrc.JpaQueryReader;
+import mybatissqlsearch.javasrc.MybatisPlusMethods;
 import mybatissqlsearch.javasrc.LibraryMappers;
 import mybatissqlsearch.model.Caller;
 import mybatissqlsearch.model.LoadResult;
@@ -148,7 +150,15 @@ public final class MapperScanner {
         resolved.addAll(jpaReader.read(files.java(), files.xml()));
 
         LibraryMappers.Result library = LibraryMappers.find(sources, files.java(), config.mybatisPlusNaming());
-        LibraryReport.warn(library, warnings);
+        // MyBatis-Plus の BaseMapper から受け継ぐメソッドの文（selectById など）。同じ id の文を書いた mapper は除く
+        Set<String> written = new HashSet<>();
+        resolved.forEach(r -> written.add(qualify(r.namespace(), r.id())));
+        List<ResolvedStatement> mybatisPlus = new ArrayList<>(MybatisPlusMethods.statements(sources, library));
+        mybatisPlus.removeIf(r -> written.contains(qualify(r.namespace(), r.id())));
+        resolved.addAll(mybatisPlus);
+        Map<String, Set<String>> made = new HashMap<>();
+        mybatisPlus.forEach(r -> made.computeIfAbsent(r.namespace(), k -> new HashSet<>()).add(r.id()));
+        LibraryReport.warn(library, made, warnings);
 
         report.accept("呼び出し元を探し中");
         List<String[]> ids = resolved.stream().filter(r -> !jpaReader.outsideRepository(r))
@@ -166,9 +176,6 @@ public final class MapperScanner {
                 }
             }
         });
-        // リポジトリが受け継ぐメソッド（save など）の文は、呼び出し元が見つかったものだけを残す
-        resolved.removeIf(r -> jpaReader.inherited(r) && found.getOrDefault(qualify(r.namespace(), r.id()), List.of())
-                .isEmpty());
         // JPA のリポジトリの部品の実装で処理するメソッドと、SQL を持たない flush は、SQL の見つからない呼び出しにしない
         finder.unresolvedCalls().keySet().removeIf(k -> jpaReader.implementedMethods().contains(k)
                 || jpaReader.noSqlMethod(k));
@@ -179,6 +186,13 @@ public final class MapperScanner {
         List<NestedSelects.Xml> xmls = mappers.stream()
                 .map(m -> new NestedSelects.Xml(m.file(), m.relativePath(), m.namespace(), m.root(), m.lines())).toList();
         NestedSelects.Result nested = NestedSelects.addCallers(xmls, resolved, found, warnings);
+        // リポジトリが受け継ぐメソッド（save など）と、BaseMapper から受け継ぐメソッドの文は、呼び出し元が見つかった
+        // ものと、resultMap のネストした select で実行するものだけを残す
+        Set<ResolvedStatement> generated = Collections.newSetFromMap(new IdentityHashMap<>());
+        generated.addAll(mybatisPlus);
+        resolved.removeIf(r -> (jpaReader.inherited(r) || generated.contains(r))
+                && nested.callers().getOrDefault(qualify(r.namespace(), r.id()), List.of()).isEmpty()
+                && !nested.runBy().containsKey(qualify(r.namespace(), r.id())));
 
         warnDuplicates(resolved, warnings);
 
@@ -206,7 +220,7 @@ public final class MapperScanner {
         report.accept("読み込み完了");
         return new LoadResult(root, statements, mappers.size(), javaReader.mapperFileCount() + jpaReader.fileCount(),
                 new ArrayList<>(warnings), List.copyOf(files.java()), List.copyOf(xmlBeans), files.all(), unresolved,
-                library.exampleClasses().size(), files.kotlin().size(), LibraryReport.libraryTypes(library));
+                library.exampleClasses().size(), files.kotlin().size(), LibraryReport.libraryTypes(library, made));
     }
 
     /**

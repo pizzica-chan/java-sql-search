@@ -4,17 +4,21 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
+import mybatissqlsearch.javasrc.MybatisPlusTables.ColumnNaming;
 import mybatissqlsearch.javasrc.MybatisPlusTables.TableNaming;
 
 /**
- * application.yml などと Spring の XML の設定ファイルから、MyBatis-Plus がエンティティからテーブル名を作る設定
+ * application.yml などと Spring の XML の設定ファイルから、MyBatis-Plus がエンティティからテーブル名と列の名前を作る設定
  * （mybatis-plus.global-config.db-config）を集める。値が 1 つに決まらないときは、テーブル名を推定しない
  */
 final class MybatisPlusConfig {
 
     private static final String DB_CONFIG = "mybatisplus.globalconfig.dbconfig.";
     private static final String GLOBAL_CONFIG = "mybatisplus.globalconfig";
+    /** フィールドの名前を、userName から user_name のように列の名前にするかの設定（既定は true） */
+    private static final String UNDERSCORE = "mybatisplus.configuration.mapunderscoretocamelcase";
     /** 設定を設定サーバーから読むときのキー（relaxedKey の形） */
     private static final List<String> CONFIG_SERVER = List.of("spring.cloud.nacos.config.", "spring.cloud.config.uri",
             "spring.cloud.consul.config.", "apollo.meta", "apollo.bootstrap.");
@@ -22,6 +26,14 @@ final class MybatisPlusConfig {
     /** Spring の XML の、GlobalConfig.DbConfig の bean でテーブル名の作り方を決めるプロパティ */
     private static final Pattern XML_NAMING = Pattern.compile(
             "name\\s*=\\s*[\"'](?:tablePrefix|tableFormat|tableUnderline|schema)[\"']");
+
+    /** テーブル名の作り方を決めるキー（db-config より後ろを relaxedKey の形にしたもの） */
+    private static final Set<String> TABLE_KEYS = Set.of("tableprefix", "tableunderline", "schema", "tableformat");
+    /** 列の名前と論理削除の条件を決めるキー */
+    private static final Set<String> COLUMN_KEYS = Set.of("mapunderscoretocamelcase", "columnformat",
+            "logicdeletefield", "logicdeletevalue", "logicnotdeletevalue");
+    /** 列の名前の作り方が設定ファイルによって違うときの理由。同じなら null */
+    private String columnConflict;
 
     /** db-config の値。キーは db-config より後ろを relaxedKey の形にしたもの（tableprefix） */
     private final Map<String, String> dbConfig = new LinkedHashMap<>();
@@ -55,12 +67,23 @@ final class MybatisPlusConfig {
     /** 設定ファイルの値を受け取る。db-config の値がほかのファイルの値と違えば、テーブル名の作り方は分からない */
     void put(String key, String value, String file) {
         String relaxed = relaxedKey(key);
-        if (!relaxed.startsWith(DB_CONFIG)) {
+        String name;
+        if (relaxed.equals(UNDERSCORE)) {
+            name = "mapunderscoretocamelcase";
+        } else if (relaxed.startsWith(DB_CONFIG)) {
+            name = relaxed.substring(DB_CONFIG.length());
+        } else {
             return;
         }
-        String old = dbConfig.putIfAbsent(relaxed.substring(DB_CONFIG.length()), value.trim());
-        if (old != null && !old.equals(value.trim())) {
+        String old = dbConfig.putIfAbsent(name, value.trim());
+        if (old == null || old.equals(value.trim())) {
+            return;
+        }
+        // id-type のように、テーブルと列の名前に関係しないキーの値は違ってもよい
+        if (TABLE_KEYS.contains(name)) {
             unknown("設定ファイルによって " + key + " の値が違います: " + file);
+        } else if (COLUMN_KEYS.contains(name) && columnConflict == null) {
+            columnConflict = "設定ファイルによって " + key + " の値が違います: " + file;
         }
     }
 
@@ -90,11 +113,23 @@ final class MybatisPlusConfig {
         String prefix = dbConfig.getOrDefault("tableprefix", "");
         String underline = dbConfig.getOrDefault("tableunderline", "true");
         String schema = dbConfig.getOrDefault("schema", "");
+        String columnUnderline = dbConfig.getOrDefault("mapunderscoretocamelcase", "true");
+        String logicField = dbConfig.getOrDefault("logicdeletefield", "");
+        String logicDelete = dbConfig.getOrDefault("logicdeletevalue", "1");
+        String logicNotDelete = dbConfig.getOrDefault("logicnotdeletevalue", "0");
         String reason = unknownReason != null ? unknownReason
                 : dbConfig.containsKey("tableformat") ? "db-config の table-format を設定しています"
                 : (prefix + underline + schema).contains("${") ? "db-config の値に ${...} を書いています"
                 : null;
+        // 列の名前の作り方が分からないときは、列を推定しない（テーブル名は推定する）
+        String columnReason = columnConflict != null ? columnConflict
+                : dbConfig.containsKey("columnformat") ? "db-config の column-format を設定しています"
+                : (columnUnderline + logicField + logicDelete + logicNotDelete).contains("${")
+                ? "列の名前か論理削除の設定の値に ${...} を書いています" : null;
         return new TableNaming(ConfigProperties.unquote(prefix), !underline.equalsIgnoreCase("false"),
-                ConfigProperties.unquote(schema), reason);
+                ConfigProperties.unquote(schema), reason,
+                new ColumnNaming(!ConfigProperties.unquote(columnUnderline).equalsIgnoreCase("false"),
+                        ConfigProperties.unquote(logicField), ConfigProperties.unquote(logicDelete),
+                        ConfigProperties.unquote(logicNotDelete), columnReason));
     }
 }
