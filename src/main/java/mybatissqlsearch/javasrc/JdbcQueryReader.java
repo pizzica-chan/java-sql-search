@@ -81,7 +81,7 @@ public final class JdbcQueryReader {
     /** テーブルを使わない、接続の設定やトランザクションの文 */
     private static final Pattern SESSION_WORD = Pattern.compile(
             "(?i)^\\s*(set|reset|show|begin|start\\s+transaction|commit|rollback|savepoint|release|use|pragma|discard|"
-                    + "listen|unlisten|notify|vacuum|analyze|checkpoint)\\b");
+                    + "listen|unlisten|notify|vacuum|analyze|checkpoint|shutdown)\\b");
     /** テストで JdbcTemplate のメソッドを置き換えるときに、引数に書く Mockito の引数の条件 */
     private static final Set<String> MOCK_MATCHERS = Set.of("any", "anyString", "eq", "argThat", "contains",
             "startsWith", "endsWith", "matches", "isNull", "notNull", "isNotNull", "nullable", "same", "refEq", "isA",

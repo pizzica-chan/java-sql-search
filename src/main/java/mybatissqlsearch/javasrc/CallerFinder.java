@@ -277,6 +277,11 @@ public final class CallerFinder {
             idsByNamespace.computeIfAbsent(ns, k -> new LinkedHashSet<>());
             namespacesBySimple.computeIfAbsent(ns.substring(ns.lastIndexOf('.') + 1), k -> new LinkedHashSet<>())
                     .add(ns);
+            if (ns.indexOf('$') > 0) {
+                nestedByDotted.put(ns.replace('$', '.'), ns);
+                namespacesBySimple.computeIfAbsent(ns.substring(ns.lastIndexOf('$') + 1), k -> new LinkedHashSet<>())
+                        .add(ns);
+            }
         }
         this.mapperNames = namesPattern();
     }
@@ -1809,7 +1814,7 @@ public final class CallerFinder {
      * リフレクションで mapper のメソッドを探す呼び出し（{@code UserMapper.class.getMethod("insert", User.class)} や
      * {@code dao.getClass().getMethod("insertList", List.class)}）の呼び出し先の文。探したメソッドは、そのあとの
      * {@code invoke} で呼ぶものとする。{@code dao} が {@code Object} の型の引数なら、同じクラスの中でそのメソッドを
-     * 呼んだ所で渡した値の型から mapper を決める。決まらなければ、型の決まらない呼び出しとして警告に出す
+     * 呼んだ所で渡した値の型から mapper を決める。型が決まらなければ、型の決まらない呼び出しとして警告に出す
      */
     private Set<String> reflectiveTargets(CompilationUnit unit, MethodCallExpr call) {
         if (!REFLECT_METHODS.contains(call.getNameAsString()) || call.getArguments().isEmpty()
@@ -1843,7 +1848,8 @@ public final class CallerFinder {
                 result.addAll(callTargets(ns, name));
             }
         }
-        if (result.isEmpty()) {
+        // 型が決まって mapper でないもの（Controller.class.getMethod("update", ...)）は、文の呼び出しではない
+        if (result.isEmpty() && types.isEmpty()) {
             untypedCalls.add(callerAt(call));
         }
         return result;

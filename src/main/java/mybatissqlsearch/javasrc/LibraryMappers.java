@@ -20,7 +20,8 @@ import mybatissqlsearch.javasrc.MybatisPlusTables.TableNaming;
 public final class LibraryMappers {
 
     /**
-     * @param mapper   ライブラリの型を継承した mapper インターフェース（パッケージ付きの名前）
+     * @param mapper   ライブラリの型を継承した mapper インターフェースの、MyBatis の namespace（パッケージ付きの名前。
+     *                 入れ子の型は Outer$InnerMapper の形）。サービスはクラスのパッケージ付きの名前
      * @param base     継承したライブラリの型（パッケージ付きの名前）
      * @param library  ライブラリ
      * @param relativePath mapper のファイルのパス
@@ -62,11 +63,14 @@ public final class LibraryMappers {
     /**
      * 見つけた型。エンティティはテーブル名の作り方の設定をすべてのファイルから探してから、テーブル名にする
      *
+     * @param name        パッケージ付きの名前（入れ子の型は Outer.Inner の形）。継承した型を探すのに使う
+     * @param namespace   MyBatis の namespace（入れ子の型は Outer$Inner の形）
      * @param entityParam エンティティが型変数のとき（{@code BaseMapperPlus<T> extends BaseMapper<T>} のような自前の共通の型）、
      *                    その型変数の番号。エンティティの型を書いたときは -1
      */
-    private record Found(String name, String base, Library library, String relativePath, boolean mapper,
-                         String entity, String entityPackage, Set<String> declaredMethods, int entityParam) {
+    private record Found(String name, String namespace, String base, Library library, String relativePath,
+                         boolean mapper, String entity, String entityPackage, Set<String> declaredMethods,
+                         int entityParam) {
     }
 
     private static final String BASE_MAPPER = "com.baomidou.mybatisplus.core.mapper.BaseMapper";
@@ -129,8 +133,8 @@ public final class LibraryMappers {
             // BaseMapper を継承した mapper だけ、受け継ぐ文の SQL を推定する（mybatis-plus-join などは作る文が違う）
             MybatisPlusTables.Entity entity = f.mapper() && table != null && f.library() == Library.MYBATIS_PLUS
                     ? MybatisPlusTables.entity(sources, f.entity(), f.entityPackage(), effective) : null;
-            (f.mapper() ? mappers : services).add(new LibraryMapper(f.name(), f.base(), f.library(), f.relativePath(),
-                    table, f.declaredMethods(), entity));
+            (f.mapper() ? mappers : services).add(new LibraryMapper(f.mapper() ? f.namespace() : f.name(), f.base(),
+                    f.library(), f.relativePath(), table, f.declaredMethods(), entity));
         }
         return new Result(List.copyOf(mappers), List.copyOf(services), List.copyOf(examples),
                 wrapperUnknown != null ? null : List.copyOf(wrapperTables),
@@ -149,6 +153,7 @@ public final class LibraryMappers {
         for (ClassOrInterfaceDeclaration type : unit.findAll(ClassOrInterfaceDeclaration.class)) {
             String name = type.getFullyQualifiedName().orElse(pkg.isEmpty()
                     ? type.getNameAsString() : pkg + "." + type.getNameAsString());
+            String ns = JavaMapperReader.namespace(unit, type);
             List<ClassOrInterfaceType> bases = new ArrayList<>(type.getExtendedTypes());
             bases.addAll(type.getImplementedTypes());
             Set<Library> seen = new HashSet<>();
@@ -174,12 +179,12 @@ public final class LibraryMappers {
                     entityPackage = imported.contains(".") ? imported.substring(0, imported.lastIndexOf('.')) : pkg;
                 }
                 seen.add(lib);
-                found.add(new Found(name, base, lib, relativePath, mapper, entity, entityPackage,
+                found.add(new Found(name, ns, base, lib, relativePath, mapper, entity, entityPackage,
                         declaredMethods(type, lib, Set.of()), typeParameter(type, entity)));
                 // mybatis-plus-join の MPJBaseMapper は BaseMapper を継承するので、BaseMapper の文も作る
                 if (mapper && lib == Library.MYBATIS_PLUS_JOIN && simple.equals("MPJBaseMapper")
                         && seen.add(Library.MYBATIS_PLUS)) {
-                    found.add(new Found(name, BASE_MAPPER, Library.MYBATIS_PLUS, relativePath, true, entity,
+                    found.add(new Found(name, ns, BASE_MAPPER, Library.MYBATIS_PLUS, relativePath, true, entity,
                             entityPackage, declaredMethods(type, Library.MYBATIS_PLUS, Set.of()),
                             typeParameter(type, entity)));
                 }
@@ -271,8 +276,9 @@ public final class LibraryMappers {
                                 entityPackage = imported.contains(".")
                                         ? imported.substring(0, imported.lastIndexOf('.')) : pkg;
                             }
-                            Found sub = new Found(name, g.base(), g.library(), sources.relative(file), g.mapper(),
-                                    entity, entityPackage, declaredMethods(type, g.library(), g.declaredMethods()),
+                            Found sub = new Found(name, JavaMapperReader.namespace(unit.get(), type), g.base(),
+                                    g.library(), sources.relative(file), g.mapper(), entity, entityPackage,
+                                    declaredMethods(type, g.library(), g.declaredMethods()),
                                     typeParameter(type, entity));
                             add(result, sub);
                             hasSubs = true;
@@ -302,8 +308,8 @@ public final class LibraryMappers {
             if (old.name().equals(f.name()) && old.library() == f.library()) {
                 Set<String> declared = new TreeSet<>(old.declaredMethods());
                 declared.addAll(f.declaredMethods());
-                found.set(i, new Found(old.name(), old.base(), old.library(), old.relativePath(), old.mapper(),
-                        old.entity() != null ? old.entity() : f.entity(),
+                found.set(i, new Found(old.name(), old.namespace(), old.base(), old.library(), old.relativePath(),
+                        old.mapper(), old.entity() != null ? old.entity() : f.entity(),
                         old.entity() != null ? old.entityPackage() : f.entityPackage(), Set.copyOf(declared),
                         old.entityParam()));
                 return;

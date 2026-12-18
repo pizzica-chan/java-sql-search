@@ -208,6 +208,7 @@ class JdbcQueryTest {
                         jdbcTemplate.execute(probe);
                         jdbcTemplate.execute((ConnectionCallback<Long>) con -> 1L);
                         jdbcTemplate.execute("SET search_path TO public");
+                        jdbcTemplate.execute("SHUTDOWN");
                     }
                     public void stub() {
                         when(jdbcTemplate.queryForObject(anyString(), eq(Long.class))).thenReturn(1L);
@@ -298,8 +299,8 @@ class JdbcQueryTest {
         assertEquals(1, jdbc.size(), result.warnings()::toString);
         assertTrue(jdbc.get(0).contains("合わせて 3 か所") && jdbc.get(0).contains("UserDao.java:40")
                 && jdbc.get(0).contains("VisitDao.java:29"), jdbc.get(0));
-        // 引数を代入したフィールドの SQL は読まない。StatementCallback と ConnectionCallback、テーブルを使わない SET 文、
-        // テストで Mockito の anyString() や capture() を渡す式は、SQL を実行しないので数えない
+        // 引数を代入したフィールドの SQL は読まない。StatementCallback と ConnectionCallback、テーブルを使わない SET 文と
+        // SHUTDOWN、テストで Mockito の anyString() や capture() を渡す式は、SQL を実行しないので数えない
         assertTrue(jdbc.get(0).contains("AttrDao.java:21"), jdbc.get(0));
     }
 

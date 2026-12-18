@@ -687,3 +687,14 @@
 - 結果: テストの `when(fixture.dao.updateById(any(TaskInstance.class)))` を、型が決まらない式からの mapper の呼び出しとして警告していた。Mockito の `when(...)` と BDDMockito の `given(...)` の引数に書いた呼び出しは、モックの戻り値を決めるだけなので数えないようにした（`CallerFinder`、`ReturnTypeAndUntypedCallsTest`）
   - 呼び出し元の無い 45 の文は、どれも Java のコードから呼んでいないか、テストからだけ呼んでいた。`BaseDao<ENTITY, MYBATIS_MAPPER extends BaseMapper<ENTITY>>` の型変数の mapper からの呼び出しは、継承したクラスの型引数の mapper の文の呼び出し元になっていた
   - 文は 736、呼び出し元は 1634 で、直す前と変わらない
+
+## 2026-12-18 Apache ShenYu での確認
+
+- 観点: 誤った警告と、調べ漏れ
+- 範囲: Apache ShenYu を読み込み、警告の一覧と、SQL の見つからない mapper の呼び出しを見た
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果:
+  - テストで `Controller.class.getMethod("update", ...)` のように、mapper でないクラスのメソッドを取り出す所を、型が決まらないリフレクションの呼び出しとして警告していた。型が決まって mapper でなければ数えないようにした（`CallerFinder`、`ReflectionCallTest`）
+  - クラスの中に書いた mapper（`TagMapperPilot.PilotTagMapper`）とエンティティ（`static class PilotTag`）から、BaseMapper の文を推定していなかった。ファイルの名前と違うクラスも探し（`JavaSources`）、ライブラリの mapper の名前を MyBatis の namespace（`Outer$InnerMapper`）にそろえた（`LibraryMappers`、`MybatisPlusNestedTest`）。これまでは、注釈に SQL を書いたメソッドの文（`Outer$InnerMapper`）の呼び出しを、ライブラリの mapper（`Outer.InnerMapper`）の SQL の見つからない呼び出しにしていた（RuoYi-Vue-Plus のテストで 3 つの文の呼び出し元が見つかるようになった）
+  - JdbcTemplate の `execute("SHUTDOWN")` を、値の分からない SQL として数えていた。テーブルを使わない文に足した（`JdbcQueryReader`）
+  - ShenYu の文は 997 から 1002 に、呼び出し元は 3590 から 3600 になった。RuoYi-Vue-Plus は 355/753 から 361/766 になった。ほかのアプリ（spring-data-examples は確かめていない）では変わらなかった

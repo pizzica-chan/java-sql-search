@@ -84,6 +84,18 @@ class ReflectionCallTest {
                             throw new RuntimeException(e);
                         }
                     }
+                    public Method handler() throws Exception {
+                        return Controller.class.getMethod("insertList", List.class);
+                    }
+                }
+                """);
+        // mapper でないクラスの、文の id と同じ名前のメソッドを探す（テストでコントローラーのメソッドを調べる）
+        write("s/Controller.java", """
+                package s;
+                import java.util.List;
+                public class Controller {
+                    public void insertList(List<Object> list) {
+                    }
                 }
                 """);
         result = MapperScanner.load(dir, null, true);
@@ -112,6 +124,9 @@ class ReflectionCallTest {
     void undeterminedReflectiveCallIsWarned() {
         assertTrue(result.warnings().stream().anyMatch(w -> w.contains("型が決まらない式から")
                 && w.contains("ProductService.java:23")), String.join("\n", result.warnings()));
+        // 型が決まって mapper でないクラスのメソッドを探す所は、警告に出さない
+        assertTrue(result.warnings().stream().noneMatch(w -> w.contains("ProductService.java:34")),
+                String.join("\n", result.warnings()));
     }
 
     @Test

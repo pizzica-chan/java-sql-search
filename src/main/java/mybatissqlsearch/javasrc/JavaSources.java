@@ -28,6 +28,10 @@ public final class JavaSources {
 
     private final Path root;
     private final Map<String, List<Path>> bySimpleName = new HashMap<>();
+    /** 読み込んだすべての Java のファイル */
+    private final List<Path> allFiles;
+    /** パッケージのフォルダのファイルから探した、入れ子のクラス。キーは「パッケージ#単純名」 */
+    private final Map<String, Optional<TypeLocation>> nested = new HashMap<>();
     private final Map<Path, Optional<CompilationUnit>> parsed = new HashMap<>();
     private final Map<Path, String> texts = new HashMap<>();
     private final Map<CompilationUnit, Path> fileOf = new java.util.IdentityHashMap<>();
@@ -37,6 +41,7 @@ public final class JavaSources {
     public JavaSources(Path root, List<Path> files, Consumer<String> warn) {
         this.root = root;
         this.warn = warn;
+        this.allFiles = files;
         for (Path f : files) {
             String name = f.getFileName().toString();
             String simple = name.substring(0, name.length() - ".java".length());
@@ -220,7 +225,68 @@ public final class JavaSources {
                 }
             }
         }
+        if (best == null && files.isEmpty()) {
+            return findNested(simpleName, preferPackage);
+        }
         return Optional.ofNullable(best);
+    }
+
+    /**
+     * その単純名のファイルが無いときに、パッケージのフォルダのファイルから、入れ子のクラスか、ファイルの名前と違う
+     * トップレベルのクラスを探す（テストのクラスの中に書いたエンティティの {@code static class PilotTag} など）。
+     * パッケージの代わりに外側のクラスの名前（{@code p.Outer}）を渡したときは、そのクラスの中から探す
+     */
+    private Optional<TypeLocation> findNested(String simpleName, String pkg) {
+        if (pkg == null || pkg.isEmpty()) {
+            return Optional.empty();
+        }
+        return nested.computeIfAbsent(pkg + "#" + simpleName, k -> searchNested(simpleName, pkg)
+                .or(() -> searchOuter(simpleName, pkg)));
+    }
+
+    private Optional<TypeLocation> searchOuter(String simpleName, String outerName) {
+        int dot = outerName.lastIndexOf('.');
+        String outer = outerName.substring(dot + 1);
+        String pkg = dot < 0 ? "" : outerName.substring(0, dot);
+        for (Path f : bySimpleName.getOrDefault(outer, List.of())) {
+            Optional<CompilationUnit> cu = parse(f);
+            if (cu.isEmpty() || !packageOf(cu.get()).equals(pkg)) {
+                continue;
+            }
+            for (TypeDeclaration<?> t : cu.get().findAll(TypeDeclaration.class)) {
+                if (t.getNameAsString().equals(simpleName)
+                        && t.getParentNode().orElse(null) instanceof TypeDeclaration<?> o
+                        && o.getNameAsString().equals(outer)) {
+                    return Optional.of(new TypeLocation(f, cu.get(), t));
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Optional<TypeLocation> searchNested(String simpleName, String pkg) {
+        String dir = pkg.replace('.', '/');
+        for (Path f : allFiles) {
+            Path parent = f.getParent();
+            String rel = parent == null ? "" : root.relativize(parent).toString().replace('\\', '/').replace('.', '/');
+            if (!rel.equals(dir) && !rel.endsWith("/" + dir)) {
+                continue;
+            }
+            Optional<CompilationUnit> cu = parse(f);
+            if (cu.isEmpty() || !packageOf(cu.get()).equals(pkg)) {
+                continue;
+            }
+            for (TypeDeclaration<?> t : cu.get().findAll(TypeDeclaration.class)) {
+                if (t.getNameAsString().equals(simpleName)) {
+                    return Optional.of(new TypeLocation(f, cu.get(), t));
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static String packageOf(CompilationUnit unit) {
+        return unit.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
     }
 
     /** 解析済みのファイルの中の型の場所。 */

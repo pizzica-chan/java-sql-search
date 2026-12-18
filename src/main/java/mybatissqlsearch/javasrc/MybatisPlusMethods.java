@@ -125,8 +125,10 @@ public final class MybatisPlusMethods {
             if (m.entity() == null || m.entity().idColumn() == null && m.entity().columns().isEmpty()) {
                 continue;
             }
-            String simple = m.mapper().substring(m.mapper().lastIndexOf('.') + 1);
-            String pkg = m.mapper().contains(".") ? m.mapper().substring(0, m.mapper().lastIndexOf('.')) : "";
+            // 入れ子の mapper（p.Outer$InnerMapper）は、外側のクラス（p.Outer）の中から探す
+            String name = m.mapper().replace('$', '.');
+            String simple = name.substring(name.lastIndexOf('.') + 1);
+            String pkg = name.contains(".") ? name.substring(0, name.lastIndexOf('.')) : "";
             Optional<JavaSources.TypeLocation> loc;
             try {
                 loc = sources.findType(simple, pkg);

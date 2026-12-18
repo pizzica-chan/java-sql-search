@@ -319,7 +319,8 @@ final class LibraryReport {
         return names.stream().limit(5).collect(Collectors.joining("、")) + (names.size() > 5 ? " ほか" : "");
     }
 
+    /** 単純名。入れ子の mapper の namespace（p.Outer$InnerMapper）は InnerMapper にする */
     private static String simpleName(String name) {
-        return name.substring(name.lastIndexOf('.') + 1);
+        return name.substring(Math.max(name.lastIndexOf('.'), name.lastIndexOf('$')) + 1);
     }
 }
