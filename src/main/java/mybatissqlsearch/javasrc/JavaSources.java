@@ -189,6 +189,8 @@ public final class JavaSources {
         for (Path f : bySimpleName.getOrDefault(simpleName, List.of())) {
             Path parent = f.getParent();
             String rel = parent == null ? "" : root.relativize(parent).toString().replace('\\', '/');
+            // javac はフォルダの名前を確かめないので、「example.app/model」のように「.」を含むフォルダも同じに扱う
+            rel = rel.replace('.', '/');
             if (pkg.isEmpty() ? rel.isEmpty() : rel.equals(dir) || rel.endsWith("/" + dir)) {
                 return true;
             }

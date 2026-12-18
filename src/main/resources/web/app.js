@@ -1405,7 +1405,7 @@ function describeFilter(term) {
   const value = t.slice(colon + 1).replace(/^"(.*)"$/, '$1');
   const v = value.toLowerCase();
   const fixed = {
-    source: { xml: 'mapper XML の文', annotation: 'アノテーションの文', provider: 'Provider の文', jpa: 'JPA のクエリ', jdbc: 'JDBC と JdbcTemplate に渡した SQL', mybatisplus: 'MyBatis-Plus が作る文', mp: 'MyBatis-Plus が作る文', java: 'Java に書いた文' },
+    source: { xml: 'mapper XML の文', annotation: 'アノテーションの文', provider: 'Provider の文', jpa: 'JPA のクエリ', datajdbc: 'Spring Data JDBC のリポジトリの文', r2dbc: 'Spring Data R2DBC のリポジトリの文', jdbc: 'JDBC と JdbcTemplate に渡した SQL', mybatisplus: 'MyBatis-Plus が作る文', mp: 'MyBatis-Plus が作る文', java: 'Java に書いた文' },
     parse: { ok: '構文解析できた文', ng: '構文解析できなかった文' },
     called: { yes: '呼び出し元が見つかった文', no: '呼び出し元が見つからない文' },
   };

@@ -58,6 +58,9 @@ public final class JpaQueryReader {
     /** JpaRepository の、SQL を持たないメソッド（溜めた変更を書き込む。書き込む SQL は save などの文にある） */
     private static final java.util.Set<String> NO_SQL_METHODS = java.util.Set.of("flush");
     private final ExprEvaluator evaluator;
+    private final SpringDataStores stores;
+    /** 読んでいるリポジトリのストア。リポジトリの外の文（EntityManager の呼び出しなど）は JPA */
+    private SpringDataStores.Store store = SpringDataStores.Store.JPA;
     private int repositoryFiles;
     /** EntityManager の呼び出しで決まる呼び出し元（文の「namespace.id」から） */
     private final Map<String, List<Caller>> callers = new java.util.LinkedHashMap<>();
@@ -75,6 +78,7 @@ public final class JpaQueryReader {
         this.entities = entities;
         this.warn = warn;
         this.evaluator = new ExprEvaluator(sources);
+        this.stores = new SpringDataStores(sources.root());
     }
 
     /** 文を読めた Java のソース（リポジトリ、エンティティ、EntityManager を呼んだクラス）の数 */
@@ -126,7 +130,7 @@ public final class JpaQueryReader {
             String text = sources.textOnce(file);
             boolean namedQuery = text.contains("@Named") && text.contains("persistence");
             // 共通のリポジトリ（BaseRepository など）だけを継承したリポジトリは、Spring Data の名前を書かない
-            boolean repository = !entities.isEmpty() && text.contains("interface")
+            boolean repository = text.contains("interface")
                     && (text.contains("springframework.data") || text.contains("Repository"));
             if (!namedQuery && !repository) {
                 continue;
@@ -370,32 +374,74 @@ public final class JpaQueryReader {
         return false;
     }
 
-    /** リポジトリが扱うエンティティ。継承したインターフェースの最初の型引数（JpaRepository&lt;User, Long&gt; の User） */
-    private JpaEntities.Entity repositoryEntity(ClassOrInterfaceDeclaration c, CompilationUnit unit) {
+    /**
+     * リポジトリが扱うエンティティのクラスの名前の候補。継承したインターフェースの最初の型引数（JpaRepository&lt;User, Long&gt;
+     * の User）と、@RepositoryDefinition の domainClass
+     */
+    private static List<String> domainTypes(ClassOrInterfaceDeclaration c) {
+        List<String> out = new ArrayList<>();
         for (ClassOrInterfaceType t : c.getExtendedTypes()) {
             if (t.getTypeArguments().isPresent() && !t.getTypeArguments().get().isEmpty()) {
-                JpaEntities.Entity e = entities.resolve(t.getTypeArguments().get().get(0).asString(), unit);
-                if (e != null) {
-                    return e;
-                }
+                out.add(t.getTypeArguments().get().get(0).asString());
             }
         }
         for (AnnotationExpr a : c.getAnnotations()) {
             if (a.getName().getIdentifier().equals("RepositoryDefinition")) {
-                Optional<Expression> domain = JavaMapperReader.member(a, "domainClass");
-                if (domain.isPresent()) {
-                    return entities.resolve(domain.get().toString().replaceFirst("\\.class$", ""), unit);
-                }
+                JavaMapperReader.member(a, "domainClass")
+                        .ifPresent(d -> out.add(d.toString().replaceFirst("\\.class$", "")));
             }
         }
-        return null;
+        return out;
+    }
+
+    /** 継承したインターフェースの単純名を、読み込んだフォルダにある共通のリポジトリの先までたどって集める */
+    private void allInterfaces(ClassOrInterfaceDeclaration c, CompilationUnit unit, java.util.Set<String> out) {
+        for (ClassOrInterfaceType t : c.getExtendedTypes()) {
+            String name = t.getNameAsString();
+            if (!out.add(name)) {
+                continue;
+            }
+            String pkg = unit.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
+            sources.findType(name, pkg).ifPresent(loc -> {
+                if (loc.type() instanceof ClassOrInterfaceDeclaration base && base.isInterface()) {
+                    allInterfaces(base, loc.unit(), out);
+                }
+            });
+        }
     }
 
     private void readRepository(JavaSources.TypeLocation repo, Map<String, Named> named, java.util.Set<Named> used,
                                 List<ResolvedStatement> out) {
         ClassOrInterfaceDeclaration c = (ClassOrInterfaceDeclaration) repo.type();
         CompilationUnit unit = repo.unit();
-        JpaEntities.Entity entity = repositoryEntity(c, unit);
+        List<String> domains = domainTypes(c);
+        JpaEntities.Entity entity = domains.stream().map(d -> entities.resolve(d, unit))
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+        String domain = domains.isEmpty() ? null : domains.get(0);
+        CompilationUnit domainUnit = entity != null || domain == null ? null
+                : entities.sourceType(domain, unit).map(JavaSources.TypeLocation::unit).orElse(null);
+        java.util.Set<String> interfaces = new java.util.HashSet<>();
+        allInterfaces(c, unit, interfaces);
+        SpringDataStores.Store found = stores.store(repo.file(), unit, interfaces, domainUnit, entity != null);
+        // MongoDB などの SQL を使わないストアのリポジトリと、JPA のエンティティの無いフォルダの JPA のリポジトリは読まない
+        if (found == SpringDataStores.Store.OTHER
+                || found == SpringDataStores.Store.JPA && entity == null && entities.isEmpty()) {
+            return;
+        }
+        if (found.relational()) {
+            entity = domain == null ? null : entities.relational(domain, unit);
+        }
+        store = found;
+        try {
+            readRepository(repo, c, unit, entity, named, used, out);
+        } finally {
+            store = SpringDataStores.Store.JPA;
+        }
+    }
+
+    private void readRepository(JavaSources.TypeLocation repo, ClassOrInterfaceDeclaration c, CompilationUnit unit,
+                                JpaEntities.Entity entity, Map<String, Named> named, java.util.Set<Named> used,
+                                List<ResolvedStatement> out) {
         String namespace = JavaMapperReader.namespace(unit, c);
         repositoryNamespaces.add(namespace);
         String[] lines = sources.text(repo.file()).split("\\r\\n|\\n|\\r", -1);
@@ -476,18 +522,18 @@ public final class JpaQueryReader {
             if (declared.contains(method)) {
                 continue;
             }
-            SpringDataMethods.Query q = SpringDataMethods.query(method, entity, entities, interfaces);
+            SpringDataMethods.Query q = SpringDataMethods.query(method, entity, entities, interfaces, store);
             if (q == null) {
                 continue;
             }
             List<String> notes = new ArrayList<>();
             notes.add("リポジトリが Spring Data から受け継ぐ " + method + " です。ソースにクエリが無いので、エンティティ "
-                    + entity.entityName() + " のテーブルと列から、Spring Data JPA が実行する SQL を推定しました。");
+                    + entity.entityName() + " のテーブルと列から、" + store.label() + " が実行する SQL を推定しました。");
             notes.addAll(q.notes());
             String display = SqlText.format(String.join(";\n\n", q.sqls()));
             List<String> variants = q.sqls().stream().map(SqlText::format).toList();
             ResolvedStatement s = new ResolvedStatement(repo.file(), sources.relative(repo.file()), namespace, method,
-                    statementType(q.sqls().get(0)), "", SqlStatement.Source.JPA, start, end,
+                    statementType(q.sqls().get(0)), "", source(), start, end,
                     new SqlResolver.Resolved(display, display, variants), raw, notes);
             inherited.add(s);
             out.add(s);
@@ -572,10 +618,12 @@ public final class JpaQueryReader {
         String value = query.flatMap(a -> JavaMapperReader.member(a, "value")).map(e -> evaluator.eval(e, ctx))
                 .orElse("").trim();
         if (query.isPresent() && !value.isEmpty()) {
-            boolean nativeQuery = query.flatMap(a -> JavaMapperReader.member(a, "nativeQuery"))
+            // Spring Data JDBC と R2DBC の @Query は、いつも SQL
+            boolean nativeQuery = store.relational() || query.flatMap(a -> JavaMapperReader.member(a, "nativeQuery"))
                     .map(e -> e instanceof BooleanLiteralExpr b && b.getValue()).orElse(false);
             List<String> notes = new ArrayList<>();
-            notes.add(nativeQuery ? "Spring Data JPA の @Query（nativeQuery = true）の SQL です。"
+            notes.add(store.relational() ? store.label() + " の @Query の SQL です。"
+                    : nativeQuery ? "Spring Data JPA の @Query（nativeQuery = true）の SQL です。"
                     : "Spring Data JPA の @Query の JPQL を、テーブルと列の名前の SQL に置き換えて解析しています。");
             String count = query.flatMap(a -> JavaMapperReader.member(a, "countQuery"))
                     .map(e -> evaluator.eval(e, ctx)).orElse("").trim();
@@ -584,7 +632,7 @@ public final class JpaQueryReader {
         }
         Optional<AnnotationExpr> procedureAnnotation = m.getAnnotations().stream()
                 .filter(a -> a.getName().getIdentifier().equals("Procedure")).findFirst();
-        if (procedureAnnotation.isPresent()) {
+        if (procedureAnnotation.isPresent() && !store.relational()) {
             String procedureQueryName = JavaMapperReader.member(procedureAnnotation.get(), "name")
                     .map(e -> evaluator.eval(e, ctx)).orElse("").trim();
             if (!procedureQueryName.isEmpty()) {
@@ -631,9 +679,9 @@ public final class JpaQueryReader {
             return null;
         }
         List<String> notes = new ArrayList<>();
-        notes.add("メソッドの名前から Spring Data JPA が作るクエリを、JPQL（" + jpql + "）にしてから SQL に置き換えました。"
-                + "Spring Data JPA が実際に作る SQL とは、書き方が違うことがあります。");
-        if (id.startsWith("delete") || id.startsWith("remove")) {
+        notes.add("メソッドの名前から " + store.label() + " が作るクエリを、JPQL（" + jpql + "）にしてから SQL に置き換えました。"
+                + store.label() + " が実際に作る SQL とは、書き方が違うことがあります。");
+        if (store == SpringDataStores.Store.JPA && (id.startsWith("delete") || id.startsWith("remove"))) {
             notes.add("Spring Data JPA は、条件に合うエンティティを読んでから 1 件ずつ削除します。");
         }
         if (jpql.contains(DerivedQuery.VECTOR_DISTANCE + "(")) {
@@ -680,7 +728,7 @@ public final class JpaQueryReader {
         boolean dynamic = m.getParameters().stream().anyMatch(p -> p.getType() instanceof ClassOrInterfaceType t
                 && DYNAMIC_PARAMS.contains(t.getNameAsString()));
         SpringDataMethods.Query q = SpringDataMethods.query(id, entity, entities,
-                dynamic ? java.util.Set.of("JpaRepository") : java.util.Set.of());
+                dynamic ? java.util.Set.of("QueryByExampleExecutor") : java.util.Set.of(), store);
         if (q == null) {
             return null;
         }
@@ -692,7 +740,16 @@ public final class JpaQueryReader {
         String display = SqlText.format(String.join(";\n\n", q.sqls()));
         List<String> variants = q.sqls().stream().map(SqlText::format).toList();
         return new ResolvedStatement(file, sources.relative(file), namespace, id, statementType(q.sqls().get(0)), "",
-                SqlStatement.Source.JPA, start, end, new SqlResolver.Resolved(display, display, variants), raw, notes);
+                source(), start, end, new SqlResolver.Resolved(display, display, variants), raw, notes);
+    }
+
+    /** 読んでいるリポジトリのストアの文の種類 */
+    private SqlStatement.Source source() {
+        return switch (store) {
+            case JDBC -> SqlStatement.Source.SPRING_DATA_JDBC;
+            case R2DBC -> SqlStatement.Source.SPRING_DATA_R2DBC;
+            default -> SqlStatement.Source.JPA;
+        };
     }
 
     /** orm.xml のルートの要素 */
@@ -868,7 +925,7 @@ public final class JpaQueryReader {
             notes.add("ページ分けの件数を数える countQuery（" + count + "）のテーブルと列も、解析に含めています。");
         }
         String type = statementType(sql);
-        return new ResolvedStatement(file, sources.relative(file), namespace, id, type, "", SqlStatement.Source.JPA,
+        return new ResolvedStatement(file, sources.relative(file), namespace, id, type, "", source(),
                 start, end, new SqlResolver.Resolved(sql, sql, variants), raw, notes);
     }
 

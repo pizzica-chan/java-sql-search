@@ -30,7 +30,7 @@ import mybatissqlsearch.model.SqlStatement;
  *   <li>col:列（column:）… 列を参照する文。「テーブル.列」でも書け、「テーブル.*」はテーブルのどれかの列</li>
  *   <li>where: / join: / group: / having: / order: / set: / value: / selcol: … その句に列を書いた文。
  *       cond: は WHERE・JOIN・HAVING のどれか。col@where,join:列 のように句を並べても書ける</li>
- *   <li>source:xml / annotation / provider / jpa / jdbc / mp / java … 文を書いた場所</li>
+ *   <li>source:xml / annotation / provider / jpa / datajdbc / r2dbc / jdbc / mp / java … 文を書いた場所</li>
  *   <li>db:名前 … databaseId。db:none は databaseId の無い文</li>
  *   <li>parse:ok / parse:ng … SQL を構文解析できた文 / できなかった文</li>
  * </ul>
@@ -419,6 +419,8 @@ public final class SearchQuery {
                         case "annotation", "anno" -> s.source() == SqlStatement.Source.ANNOTATION;
                         case "provider" -> s.source() == SqlStatement.Source.PROVIDER;
                         case "jpa" -> s.source() == SqlStatement.Source.JPA;
+                        case "datajdbc" -> s.source() == SqlStatement.Source.SPRING_DATA_JDBC;
+                        case "r2dbc" -> s.source() == SqlStatement.Source.SPRING_DATA_R2DBC;
                         case "jdbc" -> s.source() == SqlStatement.Source.JDBC;
                         case "mybatisplus", "mp" -> s.source() == SqlStatement.Source.MYBATIS_PLUS;
                         case "java" -> s.source() != SqlStatement.Source.XML

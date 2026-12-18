@@ -8,7 +8,7 @@ import java.util.Set;
 
 /**
  * Spring Data のリポジトリが、CrudRepository や JpaRepository を継承して受け継ぐメソッド（save、findById など）と、
- * Spring Data JPA がそのメソッドで実行する SQL。ソースにクエリが無いので、エンティティのテーブルと列から作る。
+ * Spring Data JPA、JDBC、R2DBC がそのメソッドで実行する SQL。ソースにクエリが無いので、エンティティのテーブルと列から作る。
  * 継承したインターフェースの名前でメソッドを決める。ここに無いインターフェースを足すときは、{@link #METHODS} に 1 行足す
  */
 public final class SpringDataMethods {
@@ -33,14 +33,23 @@ public final class SpringDataMethods {
             Map.entry("JpaRepositoryImplementation", concat(CRUD, DYNAMIC, List.of("delete", "update", "saveAndFlush",
                     "saveAllAndFlush", "deleteInBatch", "deleteAllInBatch", "deleteAllByIdInBatch", "getOne",
                     "getById", "getReferenceById"))),
+            Map.entry("ReactiveCrudRepository", CRUD),
+            Map.entry("ReactiveSortingRepository", CRUD),
+            Map.entry("R2dbcRepository", concat(CRUD, DYNAMIC)),
             Map.entry("QueryByExampleExecutor", DYNAMIC),
+            Map.entry("ListQueryByExampleExecutor", DYNAMIC),
+            Map.entry("ReactiveQueryByExampleExecutor", DYNAMIC),
+            Map.entry("ListQuerydslPredicateExecutor", DYNAMIC),
+            Map.entry("ReactiveQuerydslPredicateExecutor", DYNAMIC),
             Map.entry("JpaSpecificationExecutor", concat(DYNAMIC, List.of("delete", "update"))),
             Map.entry("QuerydslPredicateExecutor", DYNAMIC),
             Map.entry("RevisionRepository", List.of("findRevisions", "findLastChangeRevision", "findRevision")));
 
     /** 条件を Example などで渡すメソッドを受け継ぐインターフェース */
     private static final Set<String> DYNAMIC_SOURCES = Set.of("JpaRepository", "JpaRepositoryImplementation",
-            "QueryByExampleExecutor", "JpaSpecificationExecutor", "QuerydslPredicateExecutor");
+            "QueryByExampleExecutor", "JpaSpecificationExecutor", "QuerydslPredicateExecutor", "R2dbcRepository",
+            "ListQueryByExampleExecutor", "ReactiveQueryByExampleExecutor", "ListQuerydslPredicateExecutor",
+            "ReactiveQuerydslPredicateExecutor");
 
     private SpringDataMethods() {
     }
@@ -91,9 +100,14 @@ public final class SpringDataMethods {
      * 受け継ぐメソッドの SQL。
      *
      * @param interfaces 継承したインターフェースの単純名
+     * @param store      リポジトリのストア
      * @return 作れないメソッドでは null
      */
-    public static Query query(String method, JpaEntities.Entity e, JpaEntities entities, Set<String> interfaces) {
+    public static Query query(String method, JpaEntities.Entity e, JpaEntities entities, Set<String> interfaces,
+                              SpringDataStores.Store store) {
+        if (store.relational()) {
+            return relational(method, e, entities, interfaces, store);
+        }
         String t = e.table();
         List<String> ids = entities.idColumns(e);
         String byId = String.join(" AND ", ids.stream().map(c -> c + " = ?").toList());
@@ -186,6 +200,125 @@ public final class SpringDataMethods {
             notes.add(note);
         }
         return new Query(sqls, notes);
+    }
+
+    /**
+     * Spring Data JDBC と R2DBC の受け継ぐメソッドの SQL。Spring Data JDBC は、集約の中のエンティティ（子のテーブル）も
+     * 読み書きする。保存では子のテーブルの行を削除してから作り直し、削除では子のテーブルの行から削除する
+     */
+    private static Query relational(String method, JpaEntities.Entity e, JpaEntities entities, Set<String> interfaces,
+                                    SpringDataStores.Store store) {
+        String t = e.table();
+        List<String> ids = entities.idColumns(e);
+        String byId = String.join(" AND ", ids.stream().map(c -> c + " = ?").toList());
+        String byIdAliased = String.join(" AND ", ids.stream().map(c -> "x." + c + " = ?").toList());
+        List<String> sqls = new ArrayList<>();
+        List<String> notes = new ArrayList<>();
+        boolean aggregate = store == SpringDataStores.Store.JDBC;
+        List<JpaEntities.Entity> children = new ArrayList<>();
+        List<JpaEntities.Child> childFields = new ArrayList<>();
+        for (JpaEntities.Child c : e.children()) {
+            JpaEntities.Entity child = entities.byClass(c.target());
+            if (child != null) {
+                children.add(child);
+                childFields.add(c);
+            }
+        }
+        String label = store.label();
+        switch (method) {
+            case "save", "saveAll" -> {
+                List<String> cols = entities.columns(e);
+                for (String id : ids) {
+                    if (!cols.contains(id)) {
+                        cols.add(0, id);
+                    }
+                }
+                List<String> sets = cols.stream().filter(c -> !ids.contains(c)).map(c -> c + " = ?").toList();
+                sqls.add(insert(t, cols));
+                if (!sets.isEmpty()) {
+                    sqls.add("UPDATE " + t + " SET " + String.join(", ", sets) + " WHERE " + byId);
+                }
+                if (aggregate) {
+                    for (int i = 0; i < children.size(); i++) {
+                        JpaEntities.Child c = childFields.get(i);
+                        List<String> childCols = entities.columns(children.get(i));
+                        for (String extra : new String[] {c.backColumn(), c.keyColumn()}) {
+                            if (extra != null && childCols.stream().noneMatch(extra::equalsIgnoreCase)) {
+                                childCols.add(extra);
+                            }
+                        }
+                        sqls.add("DELETE FROM " + children.get(i).table() + " WHERE " + c.backColumn() + " = ?");
+                        sqls.add(insert(children.get(i).table(), childCols));
+                    }
+                }
+                notes.add(label + " の save は、新しいエンティティなら INSERT を、そうでなければ UPDATE を実行します。"
+                        + (aggregate && !children.isEmpty() ? "集約の中のエンティティのテーブルは、行を削除してから作り直します。" : ""));
+            }
+            case "findById", "findAll", "findAllById", "findOne", "findBy" -> {
+                String where = switch (method) {
+                    case "findById" -> " WHERE " + byIdAliased;
+                    case "findAllById" -> " WHERE " + (ids.size() == 1 ? "x." + ids.get(0) + " IN (?)" : byIdAliased);
+                    default -> "";
+                };
+                sqls.add("SELECT x.* FROM " + t + " x" + where);
+                if (aggregate) {
+                    for (int i = 0; i < children.size(); i++) {
+                        sqls.add("SELECT x.* FROM " + children.get(i).table() + " x WHERE x."
+                                + childFields.get(i).backColumn() + " = ?");
+                    }
+                }
+                if (!where.isEmpty() || method.equals("findAll")) {
+                    break;
+                }
+                notes.add("Example や Querydsl の Predicate で条件を渡す呼び出しでは、条件に書いた列は入っていません。");
+            }
+            case "existsById" -> sqls.add("SELECT COUNT(*) FROM " + t + " x WHERE " + byIdAliased);
+            case "count", "exists" -> sqls.add("SELECT COUNT(*) FROM " + t + " x");
+            case "deleteById", "delete", "deleteAllById", "deleteAll" -> {
+                if (aggregate) {
+                    for (int i = 0; i < children.size(); i++) {
+                        sqls.add("DELETE FROM " + children.get(i).table() + " WHERE " + childFields.get(i).backColumn()
+                                + " = ?");
+                    }
+                }
+                sqls.add("DELETE FROM " + t + " WHERE " + byId);
+                if (aggregate && !children.isEmpty()) {
+                    notes.add(label + " は、集約の中のエンティティのテーブルの行を削除してから、エンティティの行を削除します。");
+                }
+            }
+            default -> {
+                return null;
+            }
+        }
+        if (sqls.isEmpty()) {
+            return null;
+        }
+        if (interfaces.stream().anyMatch(DYNAMIC_SOURCES::contains) && (method.equals("findAll")
+                || method.equals("count") || method.equals("exists"))) {
+            notes.add("Example や Querydsl の Predicate で条件を渡す呼び出しでは、条件に書いた列は入っていません。");
+        }
+        List<String> names = e.children().stream().map(JpaEntities.Child::field).toList();
+        if (!names.isEmpty() && !aggregate) {
+            notes.add(label + " は、ほかのエンティティのクラスの型のフィールド（" + String.join("、", names)
+                    + "）を読み書きしません。");
+        } else if (aggregate && children.size() < names.size()) {
+            notes.add("集約の中のエンティティのうち、ソースに無いか深い所にあるもの（" + String.join("、", names.stream()
+                    .filter(n -> childFields.stream().noneMatch(c -> c.field().equals(n))).toList())
+                    + "）のテーブルは入っていません。");
+        }
+        if (aggregate && children.stream().anyMatch(c -> !c.children().isEmpty())) {
+            notes.add("集約の中のエンティティの、さらに中のエンティティのテーブルは入っていません。");
+        }
+        String note = entities.tableNote(e);
+        if (note != null) {
+            notes.add(note);
+        }
+        return new Query(sqls, notes);
+    }
+
+    private static String insert(String table, List<String> cols) {
+        return "INSERT INTO " + table + " (" + String.join(", ", cols) + ") VALUES ("
+                + String.join(", ", cols.stream().map(c -> "?").toList()) + ")";
     }
 
     /** 多対多の関連を持つ側のエンティティで、結合のテーブルにも行を作るか削除する */

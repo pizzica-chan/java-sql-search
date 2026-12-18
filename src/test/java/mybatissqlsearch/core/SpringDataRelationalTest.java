@@ -1,0 +1,159 @@
+package mybatissqlsearch.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import mybatissqlsearch.model.LoadResult;
+import mybatissqlsearch.model.SqlStatement;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Spring Data JDBC と R2DBC のリポジトリを、Spring Data Relational の規則でテーブルと列の SQL にすることと、
+ * MongoDB などの SQL を使わないストアのリポジトリを読まないことを確かめる
+ */
+class SpringDataRelationalTest {
+
+    @TempDir
+    Path dir;
+
+    private void write(String relative, String text) throws Exception {
+        Path p = dir.resolve(relative);
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, text, StandardCharsets.UTF_8);
+    }
+
+    private static SqlStatement statement(LoadResult r, String fullId) {
+        return r.statements().stream().filter(x -> x.fullId().equals(fullId)).findFirst()
+                .orElseThrow(() -> new AssertionError("文がありません: " + fullId + " " + r.statements().stream()
+                        .map(SqlStatement::fullId).toList()));
+    }
+
+    private static String sql(LoadResult r, String fullId) {
+        return statement(r, fullId).plainSql().replaceAll("\\s+", " ");
+    }
+
+    @Test
+    void jdbcAggregate() throws Exception {
+        write("a/LegoSet.java", "package a; import java.util.*;\n"
+                + "import org.springframework.data.annotation.Id;\n"
+                + "import org.springframework.data.relational.core.mapping.*;\n"
+                + "@Table(\"lego_sets\") public class LegoSet {\n"
+                + "  @Id private Long id; private String setName; @Column(\"MIN\") private int minAge;\n"
+                + "  @MappedCollection(idColumn = \"SET_ID\", keyColumn = \"POS\") private List<Model> models;\n"
+                + "  private Manual manual; private transient String temp; }");
+        write("a/Model.java", "package a; public record Model(String name, String description) { }");
+        write("a/Manual.java", "package a; public class Manual { private String author; }");
+        write("a/LegoSetRepository.java", "package a; import org.springframework.data.repository.CrudRepository;\n"
+                + "import org.springframework.data.jdbc.repository.query.Query;\n"
+                + "public interface LegoSetRepository extends CrudRepository<LegoSet, Long> {\n"
+                + "  @Query(\"select * from lego_sets where set_name = :name\") LegoSet byName(String name);\n"
+                + "  java.util.List<LegoSet> findBySetName(String name); }");
+        write("a/LegoService.java", "package a;\n"
+                + "public class LegoService { private LegoSetRepository repo;\n"
+                + "  void run(LegoSet s) { repo.save(s); repo.findById(1L); repo.deleteById(1L); repo.byName(\"x\");\n"
+                + "    repo.findBySetName(\"x\"); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        SqlStatement save = statement(r, "a.LegoSetRepository.save");
+        assertEquals(SqlStatement.Source.SPRING_DATA_JDBC, save.source());
+        // 集約の中のエンティティは、保存のたびに消して入れ直す。リストの位置は keyColumn の列に入る
+        assertEquals("INSERT INTO lego_sets (id, set_name, MIN) VALUES (?, ?, ?);"
+                + " UPDATE lego_sets SET set_name = ?, MIN = ? WHERE id = ?;"
+                + " DELETE FROM model WHERE SET_ID = ?;"
+                + " INSERT INTO model (name, description, SET_ID, POS) VALUES (?, ?, ?, ?);"
+                + " DELETE FROM manual WHERE lego_sets = ?; INSERT INTO manual (author, lego_sets) VALUES (?, ?)",
+                sql(r, "a.LegoSetRepository.save"));
+        assertEquals("SELECT x.* FROM lego_sets x WHERE x.id = ?; SELECT x.* FROM model x WHERE x.SET_ID = ?;"
+                + " SELECT x.* FROM manual x WHERE x.lego_sets = ?", sql(r, "a.LegoSetRepository.findById"));
+        // 消すときは、集約の中のエンティティを先に消す
+        assertEquals("model(D), manual(D), lego_sets(D)", statement(r, "a.LegoSetRepository.deleteById").tables());
+        // @Query はいつも SQL のまま
+        assertEquals("select * from lego_sets where set_name = :name", sql(r, "a.LegoSetRepository.byName"));
+        assertEquals(SqlStatement.Source.SPRING_DATA_JDBC, statement(r, "a.LegoSetRepository.byName").source());
+        assertEquals("SELECT x.* FROM lego_sets x WHERE x.set_name = ?1", sql(r, "a.LegoSetRepository.findBySetName"));
+    }
+
+    @Test
+    void r2dbcAndOtherStores() throws Exception {
+        write("pom.xml", "<project><dependencies><dependency><artifactId>spring-boot-starter-data-r2dbc</artifactId>"
+                + "</dependency><dependency><artifactId>spring-boot-starter-data-mongodb</artifactId></dependency>"
+                + "</dependencies></project>");
+        write("src/main/java/c/Customer.java", "package c; import org.springframework.data.annotation.Id;\n"
+                + "public class Customer { @Id private Long id; private String firstName; private String lastName; }");
+        write("src/main/java/c/CustomerRepository.java", "package c;\n"
+                + "import org.springframework.data.repository.reactive.ReactiveCrudRepository;\n"
+                + "import org.springframework.data.r2dbc.repository.Query;\n"
+                + "public interface CustomerRepository extends ReactiveCrudRepository<Customer, Long> {\n"
+                + "  @Query(\"select * from customer where last_name = :lastName\")\n"
+                + "  reactor.core.publisher.Flux<Customer> byLastName(String lastName); }");
+        // MongoDB のリポジトリは、同じ名前のクラスを扱っていても SQL にしない
+        write("src/main/java/m/Customer.java", "package m; public class Customer { private String id; }");
+        write("src/main/java/m/MongoCustomerRepository.java", "package m;\n"
+                + "import org.springframework.data.mongodb.repository.MongoRepository;\n"
+                + "public interface MongoCustomerRepository extends MongoRepository<Customer, String> {\n"
+                + "  java.util.List<Customer> findByFirstName(String name); }");
+        write("src/main/java/c/CustomerService.java", "package c; import m.MongoCustomerRepository;\n"
+                + "public class CustomerService { private CustomerRepository repo;\n"
+                + "  private MongoCustomerRepository mongo;\n"
+                + "  void run(Customer c) { repo.save(c); repo.byLastName(\"x\"); mongo.save(null);\n"
+                + "    mongo.findByFirstName(\"x\"); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals(SqlStatement.Source.SPRING_DATA_R2DBC, statement(r, "c.CustomerRepository.save").source());
+        assertEquals("INSERT INTO customer (id, first_name, last_name) VALUES (?, ?, ?);"
+                + " UPDATE customer SET first_name = ?, last_name = ? WHERE id = ?",
+                sql(r, "c.CustomerRepository.save"));
+        assertEquals("select * from customer where last_name = :lastName", sql(r, "c.CustomerRepository.byLastName"));
+        assertTrue(r.statements().stream().noneMatch(s -> s.namespace().startsWith("m.")),
+                r.statements().stream().map(SqlStatement::fullId).toList().toString());
+    }
+
+    @Test
+    void jpaEntityWithSameNameIsNotUsedForJdbcRepository() throws Exception {
+        write("j/Item.java", "package j; import jakarta.persistence.*;\n"
+                + "@Entity @Table(name = \"jpa_items\")\n"
+                + "public class Item { @Id private Long id; private String title; }");
+        write("j/ItemRepository.java", "package j;\n"
+                + "import org.springframework.data.jpa.repository.JpaRepository;\n"
+                + "public interface ItemRepository extends JpaRepository<Item, Long> { }");
+        write("k/Item.java", "package k; import org.springframework.data.annotation.Id;\n"
+                + "import org.springframework.data.relational.core.mapping.Table;\n"
+                + "@Table(\"jdbc_items\") public class Item { @Id private Long id; private String label; }");
+        write("k/ItemStore.java", "package k;\n"
+                + "import org.springframework.data.repository.CrudRepository;\n"
+                + "public interface ItemStore extends CrudRepository<Item, Long> { }");
+        write("s/Svc.java", "package s;\n"
+                + "public class Svc { private j.ItemRepository jpa; private k.ItemStore jdbc;\n"
+                + "  void run() { jpa.findAll(); jdbc.findAll(); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("SELECT x.* FROM jpa_items x", sql(r, "j.ItemRepository.findAll"));
+        assertEquals(SqlStatement.Source.JPA, statement(r, "j.ItemRepository.findAll").source());
+        assertEquals("SELECT x.* FROM jdbc_items x", sql(r, "k.ItemStore.findAll"));
+        assertEquals(SqlStatement.Source.SPRING_DATA_JDBC, statement(r, "k.ItemStore.findAll").source());
+    }
+
+    @Test
+    void compositeIdAndDottedFolder() throws Exception {
+        // どのストアかは、import に無ければビルドのファイルから決める
+        write("pom.xml", "<project><dependencies><dependency><artifactId>spring-boot-starter-data-jdbc</artifactId>"
+                + "</dependency></dependencies></project>");
+        // javac はフォルダの名前を確かめないので、「.」を含むフォルダに置いたクラスも同じパッケージとして読む
+        write("src/example.app/e/EmployeeId.java", "package example.app.e;\n"
+                + "public record EmployeeId(Long organization, Long employeeNumber) { }");
+        write("src/example.app/e/Employee.java", "package example.app.e;\n"
+                + "import org.springframework.data.annotation.Id;\n"
+                + "public record Employee(@Id EmployeeId id, String name) { }");
+        write("src/example.app/e/EmployeeRepository.java", "package example.app.e;\n"
+                + "import org.springframework.data.repository.CrudRepository;\n"
+                + "interface EmployeeRepository extends CrudRepository<Employee, EmployeeId> { }");
+        write("src/example.app/e/Svc.java", "package example.app.e;\n"
+                + "class Svc { private EmployeeRepository repo; void run(Employee e) { repo.save(e); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        // 主キーのクラスの値は、そのクラスのフィールドの列に分ける
+        assertEquals("INSERT INTO employee (organization, employee_number, name) VALUES (?, ?, ?);"
+                + " UPDATE employee SET name = ? WHERE organization = ? AND employee_number = ?",
+                sql(r, "example.app.e.EmployeeRepository.save"));
+    }
+}

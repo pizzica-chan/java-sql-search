@@ -652,3 +652,16 @@
   - `execute((StatementCallback<Object>) stmt -> ...)` のようにキャストしたコールバックや、コールバックの型の変数を渡す呼び出しを、値の分からない SQL として数えていた。`SET search_path TO public` のようなテーブルを使わない文も数えていた。どちらも数えないようにした
   - テストで `when(jdbcTemplate.query(anyString(), ...))` や `when(em.createNativeQuery(anyString()))` のように Mockito で置き換える式を、値の分からない SQL として数えていた。BDDMockito の `then(dao).should().save(...)` と `willReturn(x).given(dao).find(...)` を、型が決まらない呼び出しとして警告していた。どちらも数えないようにした（`JpaQueryTest`、`ReturnTypeAndUntypedCallsTest`）
   - JDBC の読めない所は 41、`EntityManager` は 2、型が決まらない呼び出しは 0 になった。残る JDBC の所は、ファイルから読んだ SQL、引数で受け取った SQL、実行するときに組み立てる検索の SQL など。ほかのアプリと芋道では、文と呼び出し元の数は変わらなかった
+
+## 2026-12-18 spring-data-examples での Spring Data のストアの確認
+
+- 観点: 技術的な正しさ（誤った文と、調べ漏れ）
+- 範囲: spring-data-examples を読み込み、JPA 以外のフォルダ（mongodb、cassandra、jdbc、r2dbc など）のリポジトリの文を 1 つずつ見た
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: MongoDB、Cassandra、LDAP、Redis などのリポジトリを JPA のリポジトリとして読み、ほかのフォルダの同じ単純名の JPA のエンティティの SQL にしていた。Spring Data JDBC と R2DBC のリポジトリは、JPA のエンティティが無いので読んでいなかった
+  - 型引数のクラスをエンティティにするとき、単純名だけで引くのは、ソースにその型が無く、名指しの import も無いときだけにした（`JpaEntities.resolve`）
+  - リポジトリのストアを、import、継承したインターフェース、`pom.xml` と `build.gradle` の依存から決めるようにした（`SpringDataStores`）。SQL を使わないストアのリポジトリは読まない
+  - Spring Data JDBC と R2DBC のエンティティを Spring Data Relational の規則で読み、集約の中のエンティティ、主キーのクラス、`@Embedded` の列を含めた文にした（`JpaEntities.relational`、`SpringDataMethods`、`SpringDataRelationalTest`）。`@Query` はいつも SQL として読む
+  - `example.springdata/jdbc/...` のように「.」を含むフォルダに置いたクラスを、そのパッケージのクラスとして見つけられなかった。同じフォルダの名前として扱うようにした（`JavaSources.hasTypeFile`）
+  - spring-data-examples の文は 6323 から 6256 に、呼び出し元は 4603 から 4498 になった（誤った文が減り、jdbc と r2dbc の文が増えた）。ほかの 12 のアプリでは、文と呼び出し元の数は変わらなかった
+  - まだ読まないもの: `jdbc-named-queries.properties` の名前付きクエリ、R2DBC の `DatabaseClient` に渡した SQL、主キーのクラスの型の引数を渡すメソッドの名前のクエリ（`findById(EmployeeId id)` は主キーの列に分けない）

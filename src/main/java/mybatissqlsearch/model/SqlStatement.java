@@ -57,6 +57,10 @@ public record SqlStatement(
         JPA("JPA"),
         /** JDBC と Spring の JdbcTemplate に渡した SQL */
         JDBC("JDBC"),
+        /** Spring Data JDBC のリポジトリ（@Query、メソッドの名前から作るクエリ、受け継ぐメソッド） */
+        SPRING_DATA_JDBC("Spring Data JDBC"),
+        /** Spring Data R2DBC のリポジトリ（@Query、メソッドの名前から作るクエリ、受け継ぐメソッド） */
+        SPRING_DATA_R2DBC("Spring Data R2DBC"),
         /** MyBatis-Plus の BaseMapper から受け継ぐメソッド（selectById など）。エンティティから SQL を推定した文 */
         MYBATIS_PLUS("MyBatis-Plus");
 

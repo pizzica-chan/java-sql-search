@@ -14,7 +14,7 @@
 - 文を呼び出している Java のコードを探し、呼び出しの見つからない文を絞り込む。呼び出し元を API やスケジュールなどの入口までさかのぼり、影響範囲を表示する。呼び出し元のソースを画面に表示し、語が出てくる行やメソッドの定義をたどれる。文から入口まで、経路の上のメソッドのコードを順に並べて読める
 - SQL に残った `${...}` に入る値を、呼び出し元のソースから読み取って表示する。呼び出し元が引数をそのまま渡しているときは、さらに上の呼び出し元へさかのぼる
 - 検索結果、CRUD 表、列の使われ方の表を CSV に出力する（Excel で開ける UTF-8）
-- Spring Data JPA のリポジトリの `@Query`、メソッド名から作るクエリ、`save` などの受け継ぐメソッド、名前付きクエリも、テーブルと列の名前の SQL にして同じように扱う（[対応する JPA の書き方](#対応する-jpa-の書き方)）
+- Spring Data JPA のリポジトリの `@Query`、メソッド名から作るクエリ、`save` などの受け継ぐメソッド、名前付きクエリも、テーブルと列の名前の SQL にして同じように扱う（[対応する JPA の書き方](#対応する-jpa-の書き方)）。Spring Data JDBC と R2DBC のリポジトリも読む（[Spring Data JDBC と R2DBC](#spring-data-jdbc-と-r2dbc)）
 - JDBC の `prepareStatement` や Spring の `JdbcTemplate` に渡した SQL も、文にして同じように扱う（[対応する JDBC の書き方](#対応する-jdbc-の書き方)）
 
 ## 対応する MyBatis の書き方
@@ -119,6 +119,33 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 - Criteria API で組み立てたクエリと、`EntityManager` に渡した値の分からない文字列。呼んでいる所を警告に出す
 - `orm.xml` に書いたテーブルと列の対応（`table`、`column` など）。名前付きクエリは読む。`createNamedQuery` に渡した名前の名前付きクエリが見つからないときは、警告に出す
 - UPDATE と DELETE の JPQL で関連をたどる式。関連のテーブルは文のテーブルに入らないので、「注意」に表示する
+
+## Spring Data JDBC と R2DBC
+
+Spring Data JDBC と Spring Data R2DBC のリポジトリも、JPA のリポジトリと同じように読み込みます。一覧では `source:datajdbc` と `source:r2dbc` で絞り込めます。MongoDB、Cassandra、Redis、Elasticsearch、LDAP など、SQL を使わないストアのリポジトリは読みません。
+
+リポジトリがどのストアのものかは、次の順に決めます。
+
+1. リポジトリのファイルの import（`org.springframework.data.mongodb` などは SQL を使わないストア）
+2. 型引数のクラスが JPA のエンティティ（`@Entity`）なら JPA
+3. リポジトリか、型引数のクラスのファイルの import（`org.springframework.data.r2dbc` なら R2DBC、`org.springframework.data.jdbc` と `org.springframework.data.relational` なら JDBC）
+4. 継承したインターフェース（`MongoRepository`、`R2dbcRepository`、`ReactiveCrudRepository` など）
+5. リポジトリのファイルのフォルダから上にたどった `pom.xml` と `build.gradle` に書いた依存（`spring-boot-starter-data-jdbc` など）
+
+| 書き方 | 扱い |
+|---|---|
+| エンティティのクラス | Spring Data Relational の規則で読む。テーブルは `@Table`、無ければクラスの名前を `user_name` のようにした名前、列は `@Column`、無ければフィールドの名前を同じようにした名前にする。record のエンティティも読む。`@Transient` と `transient` と `static` のフィールドは列にしない |
+| ほかのクラスの型のフィールドと、そのリストや Map | 集約の中のエンティティにして、そのクラスのテーブルに書き込む。親の主キーを入れる列は `@MappedCollection` の `idColumn`、無ければ親のテーブルの名前にする。リストと Map の位置の列は `keyColumn`、無ければ「親のテーブル_key」にする。3 段の深さまで読む |
+| `@Embedded` のフィールドと、主キーのクラス（`@Id EmployeeId id`） | そのクラスのフィールドの列にする。`@Embedded` の `prefix` も付ける |
+| `@Query` | いつもデータベースの SQL として読む |
+| メソッドの名前のクエリ | JPA と同じ規則で SQL にする |
+| `save`、`findById`、`deleteById` などの受け継ぐメソッド | Spring Data JDBC は、`save` で集約の中のエンティティのテーブルの行を消して入れ直し、`findById` などで集約の中のエンティティのテーブルも読む。削除は、集約の中のエンティティのテーブルを先に消す。R2DBC は集約の中のエンティティを扱わないので、そのことを「注意」に表示する |
+
+次のものはまだ読みません。
+
+- `jdbc-named-queries.properties` に書いた名前付きクエリ
+- R2DBC の `DatabaseClient` の `sql` に渡した SQL
+- `pom.xml` も `build.gradle` も無く、import から決まらないリポジトリは JPA のリポジトリとして扱う。JPA のエンティティが 1 つも無ければ読まない
 
 ## 対応する JDBC の書き方
 
@@ -231,7 +258,7 @@ SQL の中の改行や連続する空白は 1 つの空白として扱うので�
 | `selcol:`、`group:`、`having:`、`order:`、`set:`、`value:` | SELECT の列の並び、GROUP BY、HAVING、ORDER BY、値を書き込む列（UPDATE の SET の左辺と INSERT の列の並び）、書き込む値の式（SET の右辺と VALUES）に列を書いた文 |
 | `col@where,order:users.id` | WHERE か ORDER BY に `users.id` を書いた文。`@` のあとに句の名前を `,` で区切って並べる |
 | `table:users\|accounts` | `users` か `accounts` を使う文 |
-| `source:xml`、`source:annotation`、`source:provider`、`source:java`、`source:jpa`、`source:jdbc`、`source:mybatisplus` | mapper XML の文、アノテーションの文、Provider の文、Java に書いたすべての文、JPA のクエリ、JDBC と JdbcTemplate に渡した SQL、MyBatis-Plus の BaseMapper から受け継ぐメソッドの文（`source:mp` でもよい） |
+| `source:xml`、`source:annotation`、`source:provider`、`source:java`、`source:jpa`、`source:datajdbc`、`source:r2dbc`、`source:jdbc`、`source:mybatisplus` | mapper XML の文、アノテーションの文、Provider の文、Java に書いたすべての文、JPA のクエリ、Spring Data JDBC のリポジトリの文、Spring Data R2DBC のリポジトリの文、JDBC と JdbcTemplate に渡した SQL、MyBatis-Plus の BaseMapper から受け継ぐメソッドの文（`source:mp` でもよい） |
 | `db:mysql`、`db:none` | databaseId が `mysql` の文、databaseId の無い文 |
 | `parse:ng` | 構文解析できなかった文 |
 | `called:no`、`called:yes` | Java のコードに呼び出し元が見つからない文、見つかった文 |

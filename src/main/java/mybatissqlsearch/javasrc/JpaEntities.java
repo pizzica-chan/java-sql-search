@@ -67,9 +67,11 @@ public final class JpaEntities {
      * @param tableNamed @Table でテーブル名を書いたか
      * @param fields     フィールド（親クラスのものを含む）。名前で引く
      * @param file       クラスを書いたファイル
+     * @param relational Spring Data JDBC か R2DBC のエンティティか（JPA のエンティティではない）
+     * @param children   Spring Data JDBC の集約の中のエンティティ。別のテーブルに入るので、fields には入れない
      */
     public record Entity(String className, String entityName, String table, boolean tableNamed,
-                         Map<String, Field> fields, Path file) {
+                         Map<String, Field> fields, Path file, boolean relational, List<Child> children) {
         /** 主キーのフィールド。無ければ null */
         public Field idField() {
             return fields.get(ID_KEY);
@@ -78,6 +80,18 @@ public final class JpaEntities {
         public Field field(String name) {
             return ID_KEY.equals(name) ? null : fields.get(name);
         }
+    }
+
+    /**
+     * Spring Data JDBC の集約の中のエンティティ（ほかのエンティティのクラスの型のフィールドと、そのコレクション）。
+     * 子のテーブルに入り、親のエンティティの主キーを back の列に入れる
+     *
+     * @param field      フィールドの名前
+     * @param target     子のエンティティのクラスの完全な名前
+     * @param backColumn 子のテーブルで、親のエンティティの主キーを入れる列
+     * @param keyColumn  List と Map で、順番かキーを入れる列。Set と、1 つのエンティティのフィールドでは null
+     */
+    public record Child(String field, String target, String backColumn, String keyColumn) {
     }
 
     /** fields の中で主キーを指すための名前（Java のフィールドの名前には使えない文字を含める） */
@@ -94,6 +108,10 @@ public final class JpaEntities {
     private final Map<String, Path> files = new HashMap<>();
     /** 埋め込みのクラスと共通の親クラス（完全な名前から、そのクラス） */
     private final Map<String, JavaSources.TypeLocation> parts = new HashMap<>();
+    /** Spring Data JDBC と R2DBC のエンティティ（完全な名前から）。JPA のエンティティとは分けて持つ */
+    private final Map<String, Entity> relational = new HashMap<>();
+    /** Spring Data JDBC の複合の主キーのクラス（@Id を付けたエンティティのクラスの型のフィールド）の列 */
+    private final Map<String, List<String>> compositeIds = new HashMap<>();
 
     /**
      * @param snakeCase 名前を書いていないテーブルと列を、userName から user_name のように作るか
@@ -206,12 +224,20 @@ public final class JpaEntities {
         return n;
     }
 
-    /** クラスの完全な名前で探す */
+    /** クラスの完全な名前で探す。Spring Data JDBC と R2DBC のエンティティも含める */
     public Entity byClass(String className) {
-        return className == null ? null : byClass.get(className);
+        if (className == null) {
+            return null;
+        }
+        Entity e = byClass.get(className);
+        return e != null ? e : relational.get(className);
     }
 
-    /** ソースに書いた型の名前（単純名か完全な名前）を、その場所の import から探す */
+    /**
+     * ソースに書いた型の名前（単純名か完全な名前）を、その場所の import から JPA のエンティティを探す。
+     * 型がソースにあって JPA のエンティティでないときと、名指しの import がソースに無い型を指すときは、
+     * 同じ単純名のほかのエンティティにしない（MongoDB のドキュメントのクラスを、同じ名前の JPA のエンティティにしない）
+     */
     public Entity resolve(String typeName, CompilationUnit unit) {
         if (typeName == null) {
             return null;
@@ -221,8 +247,204 @@ public final class JpaEntities {
         if (direct != null) {
             return direct;
         }
-        String full = Imports.of(unit).resolve(name.replaceFirst("^.*\\.", ""), byClass::containsKey);
-        return full != null ? byClass.get(full) : byName(name.replaceFirst("^.*\\.", ""));
+        String simple = name.replaceFirst("^.*\\.", "");
+        String full = Imports.of(unit).resolve(simple, byClass::containsKey);
+        if (full != null) {
+            return byClass.get(full);
+        }
+        if (sourceType(name, unit).isPresent() || Imports.of(unit).single(simple) != null) {
+            return null;
+        }
+        // Spring Data JDBC と R2DBC のエンティティは、名前だけでは JPA のリポジトリのクラスにしない
+        Entity e = byName(simple);
+        return e == null || e.relational() ? null : e;
+    }
+
+    /**
+     * ソースに書いた型の名前を、その場所の import とパッケージから、読み込んだソースのクラスにする。
+     * ほかのパッケージの同じ単純名のクラスにはしない
+     */
+    public Optional<JavaSources.TypeLocation> sourceType(String typeName, CompilationUnit unit) {
+        String name = stripGenerics(typeName);
+        if (name.contains(".")) {
+            return evaluator.resolveType(name, new ExprEvaluator.Ctx(unit, null, null));
+        }
+        for (TypeDeclaration<?> t : unit.findAll(TypeDeclaration.class)) {
+            if (t.getNameAsString().equals(name)) {
+                return sources.locate(unit, t);
+            }
+        }
+        String full = Imports.of(unit).resolve(name, n -> sources.hasTypeFile(packageOf(n), name));
+        if (full == null) {
+            return Optional.empty();
+        }
+        String pkg = packageOf(full);
+        return sources.findType(name, pkg).filter(loc -> loc.unit().getPackageDeclaration()
+                .map(p -> p.getNameAsString()).orElse("").equals(pkg));
+    }
+
+    private static String packageOf(String full) {
+        int dot = full.lastIndexOf('.');
+        return dot < 0 ? "" : full.substring(0, dot);
+    }
+
+    /** Spring Data JDBC と R2DBC のエンティティの、集約の中のエンティティを読む深さ */
+    private static final int MAX_AGGREGATE_DEPTH = 3;
+
+    /**
+     * Spring Data JDBC か R2DBC のリポジトリが扱うクラスを、Spring Data Relational の規則でエンティティとして読む。
+     * テーブルは @Table、無ければクラスの名前を userName から user_name のようにした名前、列は @Column、無ければ
+     * フィールドの名前を同じようにした名前にする。ほかのエンティティのクラスの型のフィールドとそのコレクションは、
+     * 集約の中のエンティティ（{@link Entity#children()}）にする
+     *
+     * @return クラスがソースに無ければ null
+     */
+    public Entity relational(String typeName, CompilationUnit unit) {
+        return sourceType(typeName, unit).map(loc -> relational(loc, 0)).orElse(null);
+    }
+
+    private Entity relational(JavaSources.TypeLocation loc, int depth) {
+        String className = JavaMapperReader.namespace(loc.unit(), loc.type()).replace('$', '.');
+        Entity known = relational.get(className);
+        if (known != null) {
+            return known;
+        }
+        TypeDeclaration<?> t = loc.type();
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(loc.unit(), t, null);
+        String table = annotation(t.getAnnotations(), "Table")
+                .flatMap(a -> JavaMapperReader.member(a, "value").or(() -> JavaMapperReader.member(a, "name")))
+                .map(e -> unquote(evaluator.eval(e, ctx))).filter(n -> !n.isBlank()).orElse(null);
+        String schema = annotation(t.getAnnotations(), "Table").flatMap(a -> JavaMapperReader.member(a, "schema"))
+                .map(e -> unquote(evaluator.eval(e, ctx))).filter(n -> !n.isBlank()).orElse(null);
+        boolean named = table != null;
+        if (table == null) {
+            table = snakeCase(t.getNameAsString());
+        }
+        if (schema != null) {
+            table = schema + "." + table;
+        }
+        Map<String, Field> fields = new LinkedHashMap<>();
+        List<Child> children = new ArrayList<>();
+        List<JavaSources.TypeLocation> childTypes = new ArrayList<>();
+        collectRelational(loc, table, fields, children, childTypes, new java.util.HashSet<>());
+        Entity e = new Entity(className, t.getNameAsString(), table, named, fields, loc.file(), true,
+                List.copyOf(children));
+        relational.put(className, e);
+        // メソッドの名前から作るクエリ（JPQL にしてから SQL にする）で、エンティティの名前から引けるようにする
+        byName.putIfAbsent(e.entityName(), e);
+        sameName.computeIfAbsent(e.entityName(), k -> new ArrayList<>()).add(e);
+        files.put(className, loc.file());
+        if (depth + 1 < MAX_AGGREGATE_DEPTH) {
+            for (JavaSources.TypeLocation child : childTypes) {
+                relational(child, depth + 1);
+            }
+        }
+        return e;
+    }
+
+    /** Spring Data Relational のエンティティのフィールドを、親クラスのものから順に集める */
+    private void collectRelational(JavaSources.TypeLocation loc, String table, Map<String, Field> out,
+                                   List<Child> children, List<JavaSources.TypeLocation> childTypes,
+                                   Set<TypeDeclaration<?>> seen) {
+        if (!seen.add(loc.type())) {
+            return;
+        }
+        parent(loc).ifPresent(p -> collectRelational(p, table, out, children, childTypes, seen));
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(loc.unit(), loc.type(), null);
+        if (loc.type() instanceof com.github.javaparser.ast.body.RecordDeclaration r) {
+            for (com.github.javaparser.ast.body.Parameter p : r.getParameters()) {
+                relationalProperty(p.getNameAsString(), p.getType(), p.getAnnotations(), loc, ctx, table, out, children,
+                        childTypes);
+            }
+        }
+        for (FieldDeclaration fd : loc.type().getFields()) {
+            if (fd.isStatic() || fd.isTransient() || annotation(fd.getAnnotations(), "Transient").isPresent()) {
+                continue;
+            }
+            for (VariableDeclarator v : fd.getVariables()) {
+                relationalProperty(v.getNameAsString(), v.getType(), fd.getAnnotations(), loc, ctx, table, out,
+                        children, childTypes);
+            }
+        }
+        // getter に @Column を書いたプロパティ（@AccessType(PROPERTY) で、フィールドを @Transient にして変換するとき）
+        for (MethodDeclaration m : loc.type().getMethods()) {
+            String name = propertyName(m);
+            if (name != null && !out.containsKey(name) && annotation(m.getAnnotations(), "Column").isPresent()) {
+                relationalProperty(name, m.getType(), m.getAnnotations(), loc, ctx, table, out, children, childTypes);
+            }
+        }
+    }
+
+    private void relationalProperty(String name, Type type, List<AnnotationExpr> anns, JavaSources.TypeLocation loc,
+                                    ExprEvaluator.Ctx ctx, String table, Map<String, Field> out, List<Child> children,
+                                    List<JavaSources.TypeLocation> childTypes) {
+        String column = annotation(anns, "Column")
+                .flatMap(a -> JavaMapperReader.member(a, "value").or(() -> JavaMapperReader.member(a, "name")))
+                .map(e -> unquote(evaluator.eval(e, ctx))).filter(n -> !n.isBlank()).orElse(null);
+        Optional<AnnotationExpr> embedded = anns.stream().filter(a -> a.getNameAsString().startsWith("Embedded"))
+                .findFirst();
+        boolean id = annotation(anns, "Id").isPresent();
+        Optional<JavaSources.TypeLocation> idClass = id && type instanceof ClassOrInterfaceType
+                ? sourceType(type.asString(), loc.unit()).filter(JpaEntities::entityClass) : Optional.empty();
+        if (embedded.isPresent() || idClass.isPresent()) {
+            // 埋め込みのクラスの列を、prefix を付けてこのテーブルの列にする。エンティティのクラスの型の @Id は複合の主キーで、
+            // その列を埋め込む
+            String prefix = embedded.flatMap(a -> JavaMapperReader.member(a, "prefix"))
+                    .map(e -> evaluator.eval(e, ctx)).orElse("");
+            Optional<JavaSources.TypeLocation> inner = idClass.isPresent() ? idClass
+                    : sourceType(type.asString(), loc.unit());
+            if (inner.isPresent()) {
+                Map<String, Field> innerFields = new LinkedHashMap<>();
+                collectRelational(inner.get(), table, innerFields, new ArrayList<>(), new ArrayList<>(),
+                        new java.util.HashSet<>());
+                List<String> columns = new ArrayList<>();
+                for (Map.Entry<String, Field> f : innerFields.entrySet()) {
+                    if (!f.getKey().equals(ID_KEY) && f.getValue().column() != null) {
+                        out.putIfAbsent(f.getKey(), new Field(f.getKey(), prefix + f.getValue().column(), null, false,
+                                false, null, null, null, null, null));
+                        columns.add(prefix + f.getValue().column());
+                    }
+                }
+                if (idClass.isPresent()) {
+                    String className = JavaMapperReader.namespace(inner.get().unit(), inner.get().type())
+                            .replace('$', '.');
+                    compositeIds.put(className, List.copyOf(columns));
+                    out.put(ID_KEY, new Field(name, null, className, false, true, null, null, null, null, null));
+                }
+            }
+            return;
+        }
+        String element = elementType(type);
+        boolean keyed = type instanceof ClassOrInterfaceType c && (c.getNameAsString().equals("Map")
+                || c.getNameAsString().endsWith("List"));
+        String target = element != null ? element : type instanceof ClassOrInterfaceType c
+                && !c.getNameAsString().equals("AggregateReference") ? stripGenerics(c.asString()) : null;
+        Optional<JavaSources.TypeLocation> entity = target == null ? Optional.empty()
+                : sourceType(target, loc.unit()).filter(JpaEntities::entityClass);
+        if (entity.isPresent()) {
+            Optional<AnnotationExpr> mapped = annotation(anns, "MappedCollection");
+            String back = mapped.flatMap(a -> JavaMapperReader.member(a, "idColumn"))
+                    .map(e -> unquote(evaluator.eval(e, ctx))).filter(n -> !n.isBlank())
+                    .orElse(column != null ? column : table);
+            String key = !keyed ? null : mapped.flatMap(a -> JavaMapperReader.member(a, "keyColumn"))
+                    .map(e -> unquote(evaluator.eval(e, ctx))).filter(n -> !n.isBlank()).orElse(table + "_key");
+            String childClass = JavaMapperReader.namespace(entity.get().unit(), entity.get().type()).replace('$', '.');
+            children.add(new Child(name, childClass, back, key));
+            childTypes.add(entity.get());
+            return;
+        }
+        Field f = new Field(name, column != null ? column : snakeCase(name), null, false, false, null, null, null,
+                null, null);
+        out.put(name, f);
+        if (id) {
+            out.put(ID_KEY, f);
+        }
+    }
+
+    /** 集約の中のエンティティになるクラスか（enum とインターフェースは列の値にする） */
+    private static boolean entityClass(JavaSources.TypeLocation loc) {
+        return loc.type() instanceof com.github.javaparser.ast.body.RecordDeclaration
+                || loc.type() instanceof ClassOrInterfaceDeclaration c && !c.isInterface();
     }
 
     private static String mark(TypeDeclaration<?> t) {
@@ -265,7 +487,7 @@ public final class JpaEntities {
         }
         Map<String, Field> fields = new LinkedHashMap<>();
         collectFields(loc, fields, new java.util.HashSet<>());
-        return new Entity(className, entityName, table, named, fields, loc.file());
+        return new Entity(className, entityName, table, named, fields, loc.file(), false, List.of());
     }
 
     /** 親のエンティティが継承の SINGLE_TABLE（既定）なら、そのテーブル。そうでなければ null */
@@ -524,6 +746,9 @@ public final class JpaEntities {
     /** 主キーの列のすべて。@EmbeddedId では埋め込みのクラスの列を並べる */
     public List<String> idColumns(Entity e) {
         Field id = e.idField();
+        if (id != null && e.relational() && compositeIds.containsKey(id.target())) {
+            return compositeIds.get(id.target());
+        }
         if (id != null && id.embedded()) {
             List<String> out = columns(embeddedFields(id));
             if (!out.isEmpty()) {
@@ -559,7 +784,8 @@ public final class JpaEntities {
     /** @Table でテーブルの名前を書いていないエンティティで、テーブルの名前を作ったことを知らせる注意。書いていれば null */
     public String tableNote(Entity e) {
         return e.tableNamed() ? null : "エンティティ " + e.entityName() + " は @Table でテーブルの名前を書いていないので、"
-                + namingLabel() + "テーブルの名前を " + e.table() + " としました。";
+                + (e.relational() ? "Spring Data JDBC と R2DBC の既定の命名規則で、userName を user_name のようにして"
+                : namingLabel()) + "テーブルの名前を " + e.table() + " としました。";
     }
 
     /** 埋め込みのクラスのフィールド（その中の列）。クラスが見つからなければ空 */
