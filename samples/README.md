@@ -8,13 +8,14 @@
 - `src/main/java/sample/shop/`、`src/main/resources/sample/shop/`: Controller からサービス層やリポジトリ層を通って mapper を呼ぶショップのコード（[層を通る呼び出し](#層を通る呼び出し)）。テーブルは `products`、`inventory`、`sales_orders`、`order_lines`、`audit_log`、`customers`、`sales_orders_archive` で、上の 2 つの XML とは重ならない。1 つのテーブルを多くの mapper の文が読み書きする（[同じテーブルを多くの文から使う検索](#同じテーブルを多くの文から使う検索)）。`SalesReportMapper` はテーブル名を `${table}` で受け取る
 - `src/main/java/sample/member/`、`src/main/resources/sample/member/`: Entity や Map を mapper の引数にする会員のコード（[Entity と Map を渡す呼び出し](#entity-と-map-を渡す呼び出し)）
 - `src/main/java/sample/library/`: Spring Data JPA のリポジトリ、`EntityManager`、MyBatis-Plus の mapper、`JdbcTemplate` を使う図書館のコード（[JPA、MyBatis-Plus と JDBC](#jpamybatis-plus-と-jdbc)）。テーブルは `books`、`authors`、`loans` で、ほかのコードとは重ならない
+- `src/main/java/sample/event/`: Spring Data JDBC のリポジトリを使うイベントのコード（[Spring Data JDBC](#spring-data-jdbc)）。テーブルは `events` と `tickets` で、ほかのコードとは重ならない
 
 各文の期待する結果は XML のコメントに書いてあります。
 
 ## 読み込み
 
 1. `build.bat` でビルドし、`target\dist\start.bat` でアプリを起動する
-2. フォルダの欄にこのリポジトリの `samples` フォルダを入れて「読み込み」を押す。96 件の文を読み込む（`StarMapper` と `DerivedMapper` で 25 件、ショップで 42 件、会員で 14 件、図書館で 15 件）。警告は、図書館の `LoanMapper` が MyBatis-Plus の `BaseMapper` を継承していることと、`LoanService` が `ServiceImpl` を継承していることの 2 つだけが出る
+2. フォルダの欄にこのリポジトリの `samples` フォルダを入れて「読み込み」を押す。102 件の文を読み込む（`StarMapper` と `DerivedMapper` で 25 件、ショップで 42 件、会員で 14 件、図書館で 15 件、イベントで 6 件）。警告は、図書館の `LoanMapper` が MyBatis-Plus の `BaseMapper` を継承していることと、`LoanService` が `ServiceImpl` を継承していることの 2 つだけが出る
 
 ## 列の使われ方の表
 
@@ -181,3 +182,23 @@
 | `where:loans.deleted` | 6 件。`findOverdue`、`titlesOnLoan@23` と、論理削除の条件の付く `selectById`、`selectList`、`updateById`、`deleteById` |
 
 `table:books|loans|authors` で「影響範囲」を押すと、15 件の文から `BookController` と `LoanController` の 14 の API が出る。
+
+## Spring Data JDBC
+
+イベントのコードは、Spring Data JDBC のリポジトリ（`EventRepository`）から読み書きする。イベント（`Event`）は集約で、チケット（`Ticket`）は集約の中のエンティティになる。どの文も、詳細の「呼び出し元」に `EventService` のメソッドが出る。
+
+| 文 | 呼び出し元 | 確かめる書き方 |
+|---|---|---|
+| `EventRepository.findByHeldOnAfterOrderByHeldOn` | `EventService.upcoming` | メソッドの名前から作るクエリ。列の名前を書かない `heldOn` は `held_on` の列になる |
+| `EventRepository.findWithoutTickets`、`reschedule` | `EventService.unsold`、`EventService.reschedule` | `@Query` の SQL。Spring Data JDBC では、いつもデータベースの SQL として読む |
+| `EventRepository.save` | `EventService.open` | `CrudRepository` から受け継ぐメソッド。`events` の INSERT と UPDATE に加えて、`tickets` の行を消して入れ直す。`@MappedCollection` に書いた `event_id` と `seq` の列にも書き込む |
+| `EventRepository.findById`、`deleteById` | `EventService.find`、`EventService.cancel` | `tickets` も読む。消すときは `tickets` を先に消す |
+
+| 検索欄に入れる条件 | 一致する文 |
+|---|---|
+| `source:datajdbc` | 6 件。イベントのすべての文 |
+| `table:tickets` | 4 件。`findById`、`findWithoutTickets`、`save`、`deleteById` |
+| `set:tickets.seq` | 1 件。`save` |
+| `set:events.held_on` | 2 件。`save` と `reschedule` |
+
+`table:events|tickets` で「影響範囲」を押すと、6 件の文から `EventController` の 6 つの API が出る。

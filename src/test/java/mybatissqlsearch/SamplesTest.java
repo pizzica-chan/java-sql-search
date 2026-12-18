@@ -103,10 +103,11 @@ class SamplesTest {
 
     @Test
     void loading() {
-        assertEquals(96, statements().size());
+        assertEquals(102, statements().size());
         assertEquals(42, statements().stream().filter(s -> s.namespace().contains(".shop.")).count());
         assertEquals(14, statements().stream().filter(s -> s.namespace().contains(".member.")).count());
         assertEquals(15, statements().stream().filter(s -> s.namespace().contains(".library.")).count());
+        assertEquals(6, statements().stream().filter(s -> s.namespace().contains(".event.")).count());
         // 図書館の LoanMapper が MyBatis-Plus の BaseMapper を、LoanService が ServiceImpl を継承することだけを警告に出す
         assertEquals(2, result.warnings().size(), result.warnings()::toString);
         assertTrue(result.warnings().get(0).startsWith(
@@ -118,15 +119,45 @@ class SamplesTest {
 
     /** 図書館の文の、namespace の単純名と id ごとの呼び出し元 */
     private static Map<String, Set<String>> libraryCallers() {
+        return callersIn(".library.");
+    }
+
+    /** namespace に part を含む文の、namespace の単純名と id ごとの呼び出し元 */
+    private static Map<String, Set<String>> callersIn(String part) {
         Map<String, Set<String>> out = new TreeMap<>();
         for (SqlStatement s : statements()) {
-            if (s.namespace().contains(".library.")) {
+            if (s.namespace().contains(part)) {
                 out.put(s.namespace().substring(s.namespace().lastIndexOf('.') + 1) + "." + s.id(),
                         s.callers().stream().map(Caller::method).map(SamplesTest::shortMethod)
                                 .collect(Collectors.toCollection(TreeSet::new)));
             }
         }
         return out;
+    }
+
+    @Test
+    void eventsWithSpringDataJdbc() {
+        Map<String, Set<String>> expected = new TreeMap<>();
+        expected.put("EventRepository.findById", Set.of("EventService.find"));
+        expected.put("EventRepository.findByHeldOnAfterOrderByHeldOn", Set.of("EventService.upcoming"));
+        expected.put("EventRepository.findWithoutTickets", Set.of("EventService.unsold"));
+        expected.put("EventRepository.save", Set.of("EventService.open"));
+        expected.put("EventRepository.reschedule", Set.of("EventService.reschedule"));
+        expected.put("EventRepository.deleteById", Set.of("EventService.cancel"));
+        assertEquals(expected, callersIn(".event."));
+        assertHits("source:datajdbc", "findById", "findByHeldOnAfterOrderByHeldOn", "findWithoutTickets", "save",
+                "reschedule", "deleteById");
+        // 集約の中のチケットは、save で消して入れ直し、findById でも読み、deleteById で先に消す
+        assertHits("table:tickets", "findById", "findWithoutTickets", "save", "deleteById");
+        assertHits("set:tickets.seq", "save");
+        assertHits("where:events.held_on", "findByHeldOnAfterOrderByHeldOn");
+        assertHits("set:events.held_on", "save", "reschedule");
+
+        Impact.Result events = Impact.analyze(graph, statements(), indexes("table:events|tickets"));
+        assertEquals(6, events.statements().size());
+        assertEquals(6, entries(events), () -> String.join("\n", routes(events)));
+        assertTrue(routes(events).stream().anyMatch(r -> r.startsWith("HTTP DELETE /events/{id}:")
+                && r.contains("EventService.cancel")), () -> String.join("\n", routes(events)));
     }
 
     @Test
