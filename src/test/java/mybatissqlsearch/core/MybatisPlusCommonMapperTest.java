@@ -21,7 +21,7 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * 自前の共通の mapper インターフェース（{@code BaseMapperPlus<T, V> extends BaseMapper<T>}）を挟んで BaseMapper を
  * 継承した mapper を、MyBatis-Plus の mapper として見つけることを確かめる。2 段の共通の型、mybatis-plus-join の
- * MPJBaseMapper も継承した mapper、共通の型の default メソッド（selectVoById から selectById を呼ぶものや、
+ * MPJBaseMapper も継承した mapper と、MPJBaseMapper を継承した共通の型を挟んだ mapper、共通の型の default メソッド（selectVoById から selectById を呼ぶものや、
  * Db.saveBatch を呼ぶもの）を呼んだ所を、中で呼ぶ文の呼び出し元にすること。設定のクラスのコメントに書いた
  * DynamicTableNameInnerInterceptor では、テーブル名を推定できないことにしないこと
  */
@@ -74,6 +74,13 @@ class MybatisPlusCommonMapperTest {
                     }
                 }
                 """);
+        // mybatis-plus-join の MPJBaseMapper を継承した共通の mapper（芋道の BaseMapperX）
+        write("a/BaseMapperX.java", """
+                package a;
+                import com.github.yulichang.base.MPJBaseMapper;
+                public interface BaseMapperX<T> extends MPJBaseMapper<T> {
+                }
+                """);
         write("a/MybatisPlusConfig.java", """
                 package a;
                 /**
@@ -111,6 +118,19 @@ class MybatisPlusCommonMapperTest {
                 public interface ItemMapper extends CrudMapper<Item> {
                 }
                 """);
+        write("p/Ship.java", """
+                package p;
+                public class Ship {
+                    private Long id;
+                    private String port;
+                }
+                """);
+        write("p/ShipMapper.java", """
+                package p;
+                import a.BaseMapperX;
+                public interface ShipMapper extends BaseMapperX<Ship> {
+                }
+                """);
         write("p/UserVo.java", """
                 package p;
                 public class UserVo {
@@ -124,6 +144,7 @@ class MybatisPlusCommonMapperTest {
                 public class Svc {
                     private UserMapper userMapper;
                     private ItemMapper itemMapper;
+                    private ShipMapper shipMapper;
                     private BaseMapperPlus<?, ?> anyMapper;
                     UserVo show(Long id) {
                         return userMapper.selectVoById(id);
@@ -142,6 +163,9 @@ class MybatisPlusCommonMapperTest {
                     }
                     Object any() {
                         return anyMapper.selectVoById(1L);
+                    }
+                    Ship ship(Long id) {
+                        return shipMapper.selectById(id);
                     }
                     Object join() {
                         return userMapper.selectJoinList(Object.class, null);
@@ -173,12 +197,14 @@ class MybatisPlusCommonMapperTest {
         // 中の行は、継承したすべての mapper の文になるので、呼び出し元にしない。
         // BaseMapperPlus<?, ?> の変数から呼んだ所は、継承したすべての mapper の文の呼び出し元にする。
         // 引数の無い selectList() は default メソッドだが、BaseMapper の selectList の文も残す。
-        // insertBatch の中の Db.saveBatch は insert を実行する
+        // insertBatch の中の Db.saveBatch は insert を実行する。
+        // MPJBaseMapper を継承した共通の BaseMapperX を挟んだ ShipMapper も、BaseMapper から受け継ぐ文を推定する
         assertEquals(Map.of(
                 "p.UserMapper.selectById", List.of("Svc.show", "Svc.many", "Svc.any"),
                 "p.UserMapper.insert", List.of("Svc.save"),
                 "p.ItemMapper.selectById", List.of("Svc.first", "Svc.any"),
-                "p.ItemMapper.selectList", List.of("Svc.items")), callers());
+                "p.ItemMapper.selectList", List.of("Svc.items"),
+                "p.ShipMapper.selectById", List.of("Svc.ship")), callers());
         assertEquals("SELECT id, name FROM t_user WHERE id = ?",
                 statement("p.UserMapper.selectById").plainSql().replaceAll("\\s+", " ").trim());
     }
@@ -188,10 +214,11 @@ class MybatisPlusCommonMapperTest {
         // BaseMapperPlus と CrudMapper はエンティティが型変数なので、テーブル不明の mapper にしない。
         // UserMapper は MPJBaseMapper も継承しているので、selectJoinList は SQL の見つからない呼び出しにする
         assertTrue(result.warnings().stream().anyMatch(w -> w.startsWith(
-                "MyBatis-Plus の BaseMapper を継承した mapper が 2 個あります（UserMapper: t_user、ItemMapper: item）")),
+                "MyBatis-Plus の BaseMapper を継承した mapper が 3 個あります（UserMapper: t_user、ShipMapper: ship、"
+                        + "ItemMapper: item）")),
                 result.warnings().toString());
         assertTrue(result.warnings().stream().anyMatch(w -> w.startsWith(
-                "MyBatis-Plus-Join の型を継承した mapper が 1 個あります（UserMapper）")), result.warnings().toString());
+                "MyBatis-Plus-Join の型を継承した mapper が 2 個あります（UserMapper、ShipMapper）")), result.warnings().toString());
         assertTrue(result.warnings().stream().noneMatch(w -> w.startsWith("MyBatis-Plus の型を継承した mapper")),
                 result.warnings().toString());
         assertEquals(List.of("UserMapper.selectJoinList"),

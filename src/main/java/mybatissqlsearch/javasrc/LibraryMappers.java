@@ -206,7 +206,9 @@ public final class LibraryMappers {
         for (int round = 0; round < 5 && !generic.isEmpty(); round++) {
             List<Found> next = new ArrayList<>();
             for (Found g : generic) {
-                if (!expanded.add(g.name())) {
+                // MPJBaseMapper を継承した共通の mapper は、MyBatis-Plus-Join と MyBatis-Plus の 2 つで見つけるので、
+                // ライブラリごとに調べる
+                if (!expanded.add(g.name() + " " + g.library())) {
                     continue;
                 }
                 String simple = g.name().substring(g.name().lastIndexOf('.') + 1);

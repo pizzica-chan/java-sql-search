@@ -631,3 +631,13 @@
   - 自前の `LambdaCrudChainWrapper` のようなクラスは、そのメソッドの中で mapper の型のフィールドから呼ぶメソッドの文にした。はじめは `sqlSelect.setStringValue(...)` のような mapper でないフィールドの呼び出しも数えて、SQL の見つからない呼び出しの警告に出していたので、フィールドを mapper の型のものに絞った
   - RuoYi-Vue-Plus の呼び出し元は 655 から 753 に増え、型が決まらない呼び出しの警告は無くなった。ほかの 5 つのアプリでは、文と呼び出し元の数は変わらなかった
   - まだ呼び出し元にしないもの: サービスから直接呼んだ `Db` のメソッド、`Db.lambdaQuery(User.class)` のようにエンティティのクラスで始める組み立て
+
+## 2026-12-18 芋道（ruoyi-vue-pro）での確認と、MPJBaseMapper を継承した共通の mapper
+
+- 観点: 技術的な正しさ（調べ漏れ）
+- 範囲: ruoyi-vue-pro（芋道）を読み込み、文の数、呼び出し元、警告を見た。mapper のほとんどが、mybatis-plus-join の `MPJBaseMapper` を継承した共通の `BaseMapperX<T>` を挟んでいる
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: `BaseMapperX` を挟んだ 610 個の mapper で、`BaseMapper` から受け継ぐ文（`selectById`、`insert` など）を推定していなかった。呼び出しはすべて「SQL の見つからない mapper の呼び出し」の警告に出ていた
+  - `MPJBaseMapper` を継承した型は、mybatis-plus-join の型と MyBatis-Plus の `BaseMapper` の型の 2 つとして見つける。共通の型を継承した型を探す処理（`LibraryMappers.withSubtypes`）は、調べた型を名前だけで覚えていたので、2 つ目の MyBatis-Plus の分を調べていなかった。名前とライブラリの組で覚えるようにした（`MybatisPlusCommonMapperTest`）
+  - 芋道の文は 265 から 4901 に、呼び出し元は 357 から 24763 に増えた。RuoYi-Vue-Plus の結果は変わらなかった
+
