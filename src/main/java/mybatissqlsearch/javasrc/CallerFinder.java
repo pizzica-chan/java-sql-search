@@ -859,7 +859,8 @@ public final class CallerFinder {
         }
         String type = typeOf(scope, at);
         if (type == null || type.isEmpty() || type.equals(VAR_UNKNOWN)) {
-            if ((allIds.contains(method) || commonDefaultNames.contains(method)) && maybeMapper(scope)) {
+            if ((allIds.contains(method) || commonDefaultNames.contains(method)) && maybeMapper(scope)
+                    && !stubbedByMock(at)) {
                 untypedCalls.add(callerAt(at));
             }
             return;
@@ -894,6 +895,21 @@ public final class CallerFinder {
             e = m.getScope().orElse(null);
         }
         return MAPPER_WORD.matcher(scope.toString()).find();
+    }
+
+    /**
+     * Mockito の when(userDao.find(1)) や BDDMockito の given(userDao.find(1)) の引数に書いた呼び出しか。
+     * モックの戻り値を決めるだけで SQL を実行しない
+     */
+    private static boolean stubbedByMock(Node at) {
+        if (!(at.getParentNode().orElse(null) instanceof MethodCallExpr stub)
+                || !Set.of("when", "given").contains(stub.getNameAsString())
+                || stub.getArguments().size() != 1 || stub.getArgument(0) != at) {
+            return false;
+        }
+        Expression owner = stub.getScope().orElse(null);
+        return owner == null || owner instanceof NameExpr n
+                && Set.of("Mockito", "BDDMockito").contains(n.getNameAsString());
     }
 
     private static final Pattern MAPPER_WORD = Pattern.compile("(?i)mapper|dao");

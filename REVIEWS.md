@@ -678,3 +678,12 @@
   - `DynamicTableNameInnerInterceptor` を使うと、テーブル名を推定できないとしていた。このプラグインは、エンティティから作ったテーブル名を実行するときに変えるので、変える前の名前で推定するようにした。実際のテーブルは違うことがあるので、注記はいつも出す（`LibraryMappers`、`LibraryReport`、`MybatisPlusAppsTest`）
   - JeecgBoot の文は 297 から 730 に、呼び出し元は 540 から 1696 になった。SQL の見つからない mapper の呼び出しの警告は 64 から 0 になった。ほかの 13 のアプリでは、文と呼び出し元の数は変わらなかった
   - テナントとデータ権限のプラグイン（`TenantLineInnerInterceptor`、`DataPermissionInterceptor` など）が実行するときに足す列と条件（`tenant_id = ?` など）は、列の検索と列の使われ方の表に入らないのに、そのことをどこにも書いていなかった。警告に出すようにした（JeecgBoot、RuoYi-Vue-Plus、芋道、mybatis-plus-samples で出る）
+
+## 2026-12-18 DolphinScheduler での確認
+
+- 観点: 技術的な正しさ（誤った警告）と、調べ漏れ
+- 範囲: DolphinScheduler を読み込み、警告の一覧と、呼び出し元の無い文を見た
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: テストの `when(fixture.dao.updateById(any(TaskInstance.class)))` を、型が決まらない式からの mapper の呼び出しとして警告していた。Mockito の `when(...)` と BDDMockito の `given(...)` の引数に書いた呼び出しは、モックの戻り値を決めるだけなので数えないようにした（`CallerFinder`、`ReturnTypeAndUntypedCallsTest`）
+  - 呼び出し元の無い 45 の文は、どれも Java のコードから呼んでいないか、テストからだけ呼んでいた。`BaseDao<ENTITY, MYBATIS_MAPPER extends BaseMapper<ENTITY>>` の型変数の mapper からの呼び出しは、継承したクラスの型引数の mapper の文の呼び出し元になっていた
+  - 文は 736、呼び出し元は 1634 で、直す前と変わらない
