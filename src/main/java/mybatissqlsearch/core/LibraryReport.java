@@ -111,7 +111,8 @@ final class LibraryReport {
             warnings.add("MyBatis-Plus のサービスの型（IService、ServiceImpl）を継承した型が " + covered.size() + " 個あります（"
                     + typeNames(covered, library) + "）。受け継ぐメソッド（getById、list、save など）を呼んだ所は、"
                     + "実装のクラスの型引数の mapper の文（selectById、selectList、insert など）の呼び出し元にしました。"
-                    + "lambdaQuery() や query() で条件を組み立てて実行する呼び出しは、どの文を実行するかを決めていないので、"
+                    + "lambdaQuery() や query() で条件を組み立てて list() などで実行する所も、その文の呼び出し元にしました。"
+                    + "組み立てた Wrapper をほかのメソッドに渡して実行する呼び出しは、どの文を実行するかを決めていないので、"
                     + "「SQL の見つからない mapper の呼び出し」の警告に出します");
         }
         List<LibraryMappers.LibraryMapper> rest = library.services().stream()

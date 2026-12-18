@@ -19,7 +19,7 @@
 | enum の定数のフィールドに入る値を書いた式（`Sort.NAME.column`、`Sort.NAME.getColumn()`） | `javasrc.EnumFields`。`${...}` の値と Provider の SQL の両方から使う |
 | 継承するだけで文を作るライブラリ（MyBatis-Plus など） | `javasrc.Library`。ライブラリを足すときは 1 行足す |
 | MyBatis-Plus がエンティティから作るテーブル名と列の名前（`@TableId`、`@TableField`、`@TableLogic`、`@Version`） | 規則は `javasrc.MybatisPlusTables`、設定ファイルの読み取りは `core.MybatisPlusConfig` |
-| MyBatis-Plus の BaseMapper が作るメソッドと、その SQL | `javasrc.MybatisPlusMethods`。`javasrc.Library` の MyBatis-Plus の行も、ここのメソッドの名前を使う。サービス（`IService`、`ServiceImpl`）と `Db` のメソッドが使う mapper のメソッドも `SERVICE_METHODS` に書く |
+| MyBatis-Plus の BaseMapper が作るメソッドと、その SQL | `javasrc.MybatisPlusMethods`。`javasrc.Library` の MyBatis-Plus の行も、ここのメソッドの名前を使う。サービス（`IService`、`ServiceImpl`）と `Db` のメソッドが使う mapper のメソッドも `SERVICE_METHODS` に、Wrapper を組み立てて実行するメソッド（`list`、`one` など）が使う mapper のメソッドは `CHAIN_ENDS` に書く |
 | JPA のエンティティのクラスとフィールドを、テーブルと列の名前にする（`@Table`、`@Column`、Spring Boot の命名の規則） | `javasrc.JpaEntities`。JPQL の書き換えと、メソッド名から作るクエリの両方から使う |
 | Spring Data のリポジトリが受け継ぐメソッド（`save`、`findById` など）と、その SQL | `javasrc.SpringDataMethods`。インターフェースを足すときは 1 行足す |
 | JPQL を SQL に書き換える | `javasrc.Jpql`。メソッド名から作るクエリ（`javasrc.DerivedQuery`）も、JPQL にしてからここで書き換える |

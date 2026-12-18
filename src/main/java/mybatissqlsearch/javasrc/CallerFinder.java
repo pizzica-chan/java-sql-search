@@ -756,6 +756,12 @@ public final class CallerFinder {
             String text = sources.textOnce(file);
             Declarations.collectClassTypedMethods(text, classTyped);
             Declarations.collectValueTypedMethods(text, valueTyped);
+            if (text.contains(MybatisPlusMethods.CHAIN_WRAPPER_SUFFIX)) {
+                java.util.regex.Matcher cm = CHAIN_WRAPPER_CLASS.matcher(text);
+                while (cm.find()) {
+                    ownChainWrappers.add(cm.group(1));
+                }
+            }
         }
         declarations.classTypedMethods(classTyped);
         declarations.valueTypedMethods(valueTyped);
@@ -783,7 +789,8 @@ public final class CallerFinder {
             // mapper の名前が出てこず、文の id や SqlSession のメソッドと同じ名前のメソッドも呼んでいないファイルは解析しない。
             // Mappers.user().findById(id) のように、mapper の名前を書かずに呼ぶファイルもある
             if (!mapperNames.matcher(text).find() && !callsStatementName(text)
-                    && (serviceNames == null || !serviceNames.matcher(text).find())) {
+                    && (serviceNames == null || !serviceNames.matcher(text).find())
+                    && !text.contains(MybatisPlusMethods.CHAIN_WRAPPER_SUFFIX)) {
                 if (text.contains("extends")) {
                     subclassCandidates.add(file);
                 }
@@ -899,6 +906,13 @@ public final class CallerFinder {
     }
 
     private final Set<String> wrapperNames = new HashSet<>();
+
+    /** 読み込んだフォルダに書いた、名前が ChainWrapper で終わるクラスの単純名 */
+    private final Set<String> ownChainWrappers = new HashSet<>();
+    /** ownChainWrappers のクラスのメソッドの名前（初めて使うときに作る） */
+    private Set<String> ownChainEnds;
+    private static final Pattern CHAIN_WRAPPER_CLASS = Pattern.compile("\\bclass\\s+(\\w+"
+            + MybatisPlusMethods.CHAIN_WRAPPER_SUFFIX + ")\\b");
 
     /**
      * 文の id を引数で受け取って SqlSession のメソッドに渡すメソッドを探す。そのメソッドに文の id を渡す呼び出しも、
@@ -1909,6 +1923,9 @@ public final class CallerFinder {
                 || MybatisPlusMethods.SERVICE_CHAINS.contains(method))) {
             serviceTargets(unit, call, result);
         }
+        if (result.isEmpty() && call.getScope().isPresent()) {
+            chainTargets(unit, call, result);
+        }
         return result;
     }
 
@@ -1936,7 +1953,8 @@ public final class CallerFinder {
                 && (args == 0 || !MybatisPlusMethods.SERVICE_METHODS.containsKey(method))) {
             boolean own = serviceImpls.get(service).keySet().stream()
                     .anyMatch(c -> overrides(c, method + "/" + args, 0));
-            if (!own) {
+            // 続けて list() などを呼んでいれば、そこで文を決める（chainTargets）
+            if (!own && !endsChain(call)) {
                 addCaller(unresolved, service + "#" + method, callerAt(call));
             }
             return;
@@ -1951,6 +1969,258 @@ public final class CallerFinder {
                 addCaller(unresolved, e.getKey() + "#" + e.getValue().get(0), callerAt(call));
             }
         }
+    }
+
+    /**
+     * Wrapper を組み立ててから文を実行する呼び出し（userService.lambdaQuery().eq(...).list()、
+     * ChainWrappers.lambdaQueryChain(userMapper).list()、new LambdaQueryChainWrapper&lt;&gt;(userMapper).one()、
+     * mapper の default メソッドが返す自前の XxxChainWrapper の exists() など）の最後のメソッドを、
+     * 組み立てを始めたサービスか mapper の文の呼び出し元にする。文の見つからないものは SQL の見つからない呼び出しにする
+     */
+    private void chainTargets(CompilationUnit unit, MethodCallExpr call, Map<String, String> result) {
+        if (!MybatisPlusMethods.CHAIN_ENDS.containsKey(call.getNameAsString())
+                && !ownChainEnds().contains(call.getNameAsString())) {
+            return;
+        }
+        ChainStart start = chainStart(unit, call.getScope().get(), call, 0);
+        if (start == null) {
+            return;
+        }
+        List<String> mapperMethods = chainMapperMethods(start.wrapper(), call.getNameAsString(),
+                call.getArguments().size());
+        if (mapperMethods.isEmpty()) {
+            return;
+        }
+        for (String ns : start.namespaces()) {
+            Set<String> found = new LinkedHashSet<>();
+            for (String mapperMethod : mapperMethods) {
+                found.addAll(callTargets(ns, mapperMethod));
+            }
+            found.forEach(f -> result.put(f, ""));
+            if (found.isEmpty()) {
+                addCaller(unresolved, ns + "#" + mapperMethods.get(0), callerAt(call));
+            }
+        }
+    }
+
+    /**
+     * Wrapper を組み立て始めた所。namespaces はその mapper の namespace、wrapper は組み立てるクラスの単純名
+     * （MyBatis-Plus のクラスなら null）
+     */
+    private record ChainStart(Set<String> namespaces, String wrapper) {
+    }
+
+    /**
+     * 式が、Wrapper を組み立て始めた所から続けて条件を足した式なら、組み立て始めた所。違えば null。
+     * ローカル変数に入れた Wrapper は、その変数の初期値からたどる
+     */
+    private ChainStart chainStart(CompilationUnit unit, Expression e, Node at, int depth) {
+        if (depth > 80) {
+            return null;
+        }
+        if (e instanceof EnclosedExpr en) {
+            return chainStart(unit, en.getInner(), at, depth + 1);
+        }
+        if (e instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o) {
+            String name = o.getType().getNameAsString();
+            if (!name.endsWith(MybatisPlusMethods.CHAIN_WRAPPER_SUFFIX) || o.getArguments().isEmpty()) {
+                return null;
+            }
+            Set<String> ns = mapperNamespaces(unit, o.getArgument(0), at);
+            return ns.isEmpty() ? null : new ChainStart(ns, ownChainWrapper(name) ? name : null);
+        }
+        if (e instanceof NameExpr n) {
+            com.github.javaparser.ast.body.VariableDeclarator v = localVariable(n.getNameAsString(), at);
+            if (v == null || v.getInitializer().isEmpty() || !(v.getType().isVarType()
+                    || v.getType() instanceof ClassOrInterfaceType c
+                    && c.getNameAsString().endsWith(MybatisPlusMethods.CHAIN_WRAPPER_SUFFIX))) {
+                return null;
+            }
+            return chainStart(unit, v.getInitializer().get(), at, depth + 1);
+        }
+        if (!(e instanceof MethodCallExpr m)) {
+            return null;
+        }
+        String name = m.getNameAsString();
+        Expression scope = m.getScope().orElse(null);
+        if (MybatisPlusMethods.CHAIN_FACTORIES.contains(name) && m.getArguments().size() == 1
+                && isChainWrappers(scope)) {
+            Set<String> ns = mapperNamespaces(unit, m.getArgument(0), at);
+            return ns.isEmpty() ? null : new ChainStart(ns, null);
+        }
+        if (MybatisPlusMethods.SERVICE_CHAINS.contains(name) && m.getArguments().isEmpty() && !serviceImpls.isEmpty()) {
+            String service = scope == null || scope instanceof ThisExpr || isSuper(scope)
+                    ? at.findAncestor(TypeDeclaration.class)
+                            .flatMap(t -> ((TypeDeclaration<?>) t).getFullyQualifiedName())
+                            .filter(serviceImpls::containsKey).orElse(null)
+                    : serviceType(unit, scope, at);
+            if (service != null) {
+                Set<String> ns = new LinkedHashSet<>();
+                serviceImpls.get(service).values().forEach(ns::addAll);
+                return ns.isEmpty() ? null : new ChainStart(ns, null);
+            }
+        }
+        if (scope == null || scope instanceof ThisExpr) {
+            return null;
+        }
+        if (commonDefaultNames.contains(name)) {
+            // userMapper.lambda() のように、共通の mapper の default メソッドが組み立てるクラスを返す
+            Set<String> ns = mapperNamespaces(unit, scope, at);
+            for (String n : ns) {
+                for (MethodDeclaration d : commonDefaultsOf(n, name)) {
+                    String type = d.getType() instanceof ClassOrInterfaceType c ? c.getNameAsString() : "";
+                    if (type.endsWith(MybatisPlusMethods.CHAIN_WRAPPER_SUFFIX)) {
+                        return new ChainStart(ns, ownChainWrapper(type) ? type : null);
+                    }
+                }
+            }
+        }
+        return chainStart(unit, scope, at, depth + 1);
+    }
+
+    /** 式の型が mapper なら、その namespace */
+    private Set<String> mapperNamespaces(CompilationUnit unit, Expression e, Node at) {
+        String type = typeOf(e, at);
+        if (type == null || type.isEmpty() || type.equals(VAR_UNKNOWN)) {
+            return Set.of();
+        }
+        Set<String> ns = new LinkedHashSet<>(namespaces(unit, typeVariableBound(type, at)));
+        ns.removeIf(n -> !idsByNamespace.containsKey(n) && !superOf.containsKey(n) && !subsOf.containsKey(n));
+        return ns;
+    }
+
+    /** 式が ChainWrappers のクラスか */
+    private static boolean isChainWrappers(Expression scope) {
+        if (scope instanceof FieldAccessExpr f) {
+            return f.toString().equals(MybatisPlusMethods.CHAIN_WRAPPERS_CLASS);
+        }
+        if (!(scope instanceof NameExpr n) || !n.getNameAsString().equals("ChainWrappers")) {
+            return false;
+        }
+        return scope.findCompilationUnit().map(u -> Imports.of(u)
+                .resolve("ChainWrappers", MybatisPlusMethods.CHAIN_WRAPPERS_CLASS::equals)).isPresent();
+    }
+
+    /** at を含むメソッドか、ラムダの外のメソッドで宣言したローカル変数。無ければ null */
+    private static com.github.javaparser.ast.body.VariableDeclarator localVariable(String name, Node at) {
+        Optional<CallableDeclaration> callable = at.findAncestor(CallableDeclaration.class);
+        if (callable.isEmpty()) {
+            return null;
+        }
+        com.github.javaparser.ast.body.VariableDeclarator found = null;
+        for (com.github.javaparser.ast.body.VariableDeclarator v
+                : callable.get().findAll(com.github.javaparser.ast.body.VariableDeclarator.class)) {
+            if (v.getNameAsString().equals(name)
+                    && v.getParentNode().filter(p -> !(p instanceof com.github.javaparser.ast.body.FieldDeclaration))
+                    .isPresent()) {
+                if (found != null) {
+                    // 同じ名前の変数が 2 つあれば、どちらか決めない
+                    return null;
+                }
+                found = v;
+            }
+        }
+        return found;
+    }
+
+    /** 組み立てるクラスが、読み込んだフォルダに書いたクラスか */
+    private boolean ownChainWrapper(String simpleName) {
+        return ownChainWrappers.contains(simpleName) && sources.findType(simpleName, null).isPresent();
+    }
+
+    /** 読み込んだフォルダに書いた、名前が ChainWrapper で終わるクラスのメソッドの名前 */
+    private Set<String> ownChainEnds() {
+        if (ownChainEnds == null) {
+            ownChainEnds = new HashSet<>();
+            for (String name : ownChainWrappers) {
+                sources.findType(name, null).ifPresent(t -> t.type().getMethods()
+                        .forEach(m -> ownChainEnds.add(m.getNameAsString())));
+            }
+        }
+        return ownChainEnds;
+    }
+
+    /**
+     * 組み立てるクラスの最後に呼んだメソッド（end）が、mapper で実行するメソッドの名前。MyBatis-Plus のクラス（wrapper が null）は
+     * {@link MybatisPlusMethods#CHAIN_ENDS} から、自前のクラスはそのメソッドの中で mapper のフィールドから呼ぶメソッド
+     * （crudMapper.selectList(this) の selectList）から決める
+     */
+    private List<String> chainMapperMethods(String wrapper, String end, int args) {
+        if (wrapper == null) {
+            return MybatisPlusMethods.CHAIN_ENDS.getOrDefault(end, List.of());
+        }
+        Optional<JavaSources.TypeLocation> type = sources.findType(wrapper, null);
+        if (type.isEmpty()) {
+            return List.of();
+        }
+        Set<String> fields = new HashSet<>();
+        for (com.github.javaparser.ast.body.FieldDeclaration f : type.get().type().getFields()) {
+            // mapper の型のフィールドだけを見る（BaseMapperPlus<T, V> crudMapper）
+            String fieldType = f.getElementType() instanceof ClassOrInterfaceType c ? c.getNameAsString() : "";
+            if (namespacesBySimple.containsKey(fieldType) || fieldType.endsWith("Mapper")) {
+                f.getVariables().forEach(v -> fields.add(v.getNameAsString()));
+            }
+        }
+        Set<String> out = new LinkedHashSet<>();
+        collectWrapperCalls(type.get().type(), end, args, fields, out, new HashSet<>());
+        return new ArrayList<>(out);
+    }
+
+    /** 自前の組み立てるクラスの method の中で、フィールドの mapper から呼ぶメソッドの名前を集める。自分のメソッドは中も見る */
+    private static void collectWrapperCalls(TypeDeclaration<?> type, String method, int args, Set<String> fields,
+                                            Set<String> out, Set<String> seen) {
+        if (seen.size() > 20 || !seen.add(method + "/" + args)) {
+            return;
+        }
+        for (MethodDeclaration m : type.getMethodsByName(method)) {
+            if (args >= 0 && m.getParameters().size() != args
+                    && m.getParameters().stream().noneMatch(p -> p.isVarArgs())) {
+                continue;
+            }
+            for (MethodCallExpr inner : m.findAll(MethodCallExpr.class)) {
+                Expression scope = inner.getScope().orElse(null);
+                String field = scope instanceof NameExpr n ? n.getNameAsString()
+                        : scope instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr ? f.getNameAsString()
+                        : null;
+                if (field != null && fields.contains(field)) {
+                    out.add(inner.getNameAsString());
+                } else if (scope == null || scope instanceof ThisExpr) {
+                    collectWrapperCalls(type, inner.getNameAsString(), -1, fields, out, seen);
+                }
+            }
+        }
+    }
+
+    /**
+     * サービスの lambdaQuery() などから続けて呼ぶ式の最後が、文を実行するメソッド（list() など）か。
+     * ローカル変数に入れたときは、その変数から文を実行するメソッドを呼んでいるか
+     */
+    private static boolean endsChain(MethodCallExpr start) {
+        Node top = start;
+        while (top.getParentNode().orElse(null) instanceof MethodCallExpr p && p.getScope().isPresent()
+                && p.getScope().get() == top) {
+            top = p;
+        }
+        if (top != start && MybatisPlusMethods.CHAIN_ENDS.containsKey(((MethodCallExpr) top).getNameAsString())) {
+            return true;
+        }
+        if (!(top.getParentNode().orElse(null) instanceof com.github.javaparser.ast.body.VariableDeclarator v)) {
+            return false;
+        }
+        String name = v.getNameAsString();
+        return start.findAncestor(CallableDeclaration.class).map(c -> c.findAll(MethodCallExpr.class).stream()
+                .anyMatch(m -> MybatisPlusMethods.CHAIN_ENDS.containsKey(m.getNameAsString())
+                        && innermostScope(m) instanceof NameExpr n && n.getNameAsString().equals(name)))
+                .orElse(false);
+    }
+
+    /** a.b().c().d() の a */
+    private static Expression innermostScope(MethodCallExpr call) {
+        Expression e = call.getScope().orElse(null);
+        while (e instanceof MethodCallExpr m && m.getScope().isPresent()) {
+            e = m.getScope().get();
+        }
+        return e;
     }
 
     /**

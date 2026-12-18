@@ -77,6 +77,33 @@ public final class MybatisPlusMethods {
     public static final Set<String> SERVICE_CHAINS = Set.of("query", "lambdaQuery", "ktQuery", "update",
             "lambdaUpdate", "ktUpdate");
 
+    /**
+     * Wrapper を組み立ててから文を実行するクラス（userService.lambdaQuery() や ChainWrappers.lambdaQueryChain(mapper)
+     * が返すもの）の、最後に呼んで文を実行するメソッドと、そのとき mapper で実行する BaseMapper のメソッド
+     */
+    public static final java.util.Map<String, List<String>> CHAIN_ENDS = java.util.Map.of(
+            "list", List.of("selectList"),
+            "one", List.of("selectOne"),
+            "oneOpt", List.of("selectOne"),
+            "count", List.of("selectCount"),
+            "exists", List.of("exists", "selectCount"),
+            "page", List.of("selectPage"),
+            "update", List.of("update"),
+            "remove", List.of("delete"));
+
+    /** mapper を渡して、Wrapper を組み立ててから文を実行するクラスを作る ChainWrappers のメソッド */
+    public static final Set<String> CHAIN_FACTORIES = Set.of("queryChain", "lambdaQueryChain", "ktQueryChain",
+            "updateChain", "lambdaUpdateChain", "ktUpdateChain");
+
+    /** ChainWrappers のクラス */
+    public static final String CHAIN_WRAPPERS_CLASS = "com.baomidou.mybatisplus.extension.toolkit.ChainWrappers";
+
+    /**
+     * Wrapper を組み立ててから文を実行するクラスの名前の終わり。MyBatis-Plus の LambdaQueryChainWrapper などと、
+     * 自前で書いた同じ役目のクラス（RuoYi-Vue-Plus の LambdaCrudChainWrapper）を見分ける
+     */
+    public static final String CHAIN_WRAPPER_SUFFIX = "ChainWrapper";
+
     private static final String WRAPPER_NOTE = "Wrapper で組み立てる条件（eq や like など）の列は入っていません。";
     private static final String MAP_NOTE = "Map のキーで決める条件の列は入っていません。";
 

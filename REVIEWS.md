@@ -620,3 +620,14 @@
 - モデル: claude-opus-5-5（エフォート: 不明）
 - 結果: `NamedParameterJdbcTemplate` に渡した 13 の SQL は読めていた。`SimpleJdbcInsert` の `executeAndReturnKey` で owners、pets、visits に行を足す所は、SQL を書かないので文にならず、警告も出ていなかった
   - 変数に入れたところで呼んだ `withTableName` などから、Spring が作る INSERT と、`SimpleJdbcCall` のプロシージャの呼び出しを推定して文にした（`JdbcQueryReader`、`JdbcQueryTest`）。テーブルの名前が分からないときは警告に出す
+
+## 2026-12-18 MyBatis-Plus で Wrapper を組み立てて実行する呼び出し
+
+- 観点: 技術的な正しさ（調べ漏れ）
+- 範囲: `userService.lambdaQuery().eq(...).list()`、`ChainWrappers` と `new LambdaQueryChainWrapper<>(mapper)` で始める呼び出しと、RuoYi-Vue-Plus の `userMapper.lambda().eq(...).exists()`。RuoYi-Vue-Plus、mybatis-plus-samples、eladmin、mall、litemall、newbee-mall で、呼び出し元の数と警告を比べた
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: こうした呼び出しは呼び出し元にならず、サービスから始めたものは「SQL の見つからない mapper の呼び出し」、mapper の default メソッドから始めたものは「型が決まらない式から、文の id と同じ名前のメソッドを呼んでいる所」の警告に出ていた。RuoYi-Vue-Plus では後者が 40 か所あった
+  - 最後に呼ぶメソッド（`list`、`one`、`count`、`exists`、`page`、`update`、`remove`）から、組み立てを始めたサービスか mapper までたどり、その mapper の文の呼び出し元にした（`CallerFinder.chainTargets`、`MybatisPlusMethods.CHAIN_ENDS`、`MybatisPlusChainTest`）。ローカル変数に入れた Wrapper は、変数の初期値からたどる
+  - 自前の `LambdaCrudChainWrapper` のようなクラスは、そのメソッドの中で mapper の型のフィールドから呼ぶメソッドの文にした。はじめは `sqlSelect.setStringValue(...)` のような mapper でないフィールドの呼び出しも数えて、SQL の見つからない呼び出しの警告に出していたので、フィールドを mapper の型のものに絞った
+  - RuoYi-Vue-Plus の呼び出し元は 655 から 753 に増え、型が決まらない呼び出しの警告は無くなった。ほかの 5 つのアプリでは、文と呼び出し元の数は変わらなかった
+  - まだ呼び出し元にしないもの: サービスから直接呼んだ `Db` のメソッド、`Db.lambdaQuery(User.class)` のようにエンティティのクラスで始める組み立て

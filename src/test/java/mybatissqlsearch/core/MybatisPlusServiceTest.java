@@ -22,7 +22,7 @@ import org.junit.jupiter.api.io.TempDir;
  * MyBatis-Plus のサービス（IService、ServiceImpl）から受け継ぐメソッド（getById、saveBatch など）を呼んだ所を、
  * 実装のクラスの型引数の mapper の文の呼び出し元にすることを確かめる。インターフェースの型の変数、実装のクラスの
  * 中の this と super の呼び出し、自前の共通の BaseServiceImpl&lt;M, T&gt; を挟んだクラス、* の import、
- * 実装のクラスが書き直したメソッド、lambdaQuery() で条件を組み立てる呼び出し
+ * 実装のクラスが書き直したメソッド、lambdaQuery() で条件を組み立てて実行する呼び出しと、組み立てるだけの呼び出し
  */
 class MybatisPlusServiceTest {
 
@@ -136,6 +136,9 @@ class MybatisPlusServiceTest {
                     public Object named(String name) {
                         return userService.lambdaQuery().eq(User::getName, name).list();
                     }
+                    public Object build() {
+                        return userService.lambdaQuery();
+                    }
                 }
                 """);
         result = MapperScanner.load(dir, null, false);
@@ -161,11 +164,13 @@ class MybatisPlusServiceTest {
                 "m.UserMapper.selectById", List.of("UserServiceImpl.rename", "UserController.get"),
                 "m.UserMapper.updateById", List.of("UserServiceImpl.rename"),
                 "m.UserMapper.insert", List.of("UserController.importAll"),
+                "m.UserMapper.selectList", List.of("UserController.named"),
                 "m.OrderMapper.selectList", List.of("UserController.orders")), callers());
     }
 
     @Test
-    void chainsAreWarnedAndServicesAreNotCountedAsGaps() {
+    void unfinishedChainsAreWarnedAndServicesAreNotCountedAsGaps() {
+        // build() は lambdaQuery() で組み立てるだけで、どの文を実行するかは呼んだ側で決まる
         assertEquals(List.of("IUserService.lambdaQuery"),
                 result.unresolvedCalls().stream().map(UnresolvedCall::label).toList());
         assertTrue(result.warnings().stream().anyMatch(w -> w.startsWith(
