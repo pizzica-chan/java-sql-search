@@ -667,3 +667,13 @@
   - R2DBC の `DatabaseClient` の `sql` に渡した SQL も、JdbcClient と同じく文にした（`JdbcQueryTest`）
   - Spring Data JDBC の `jdbc-named-queries.properties` の名前付きクエリを、リポジトリのメソッドの文として読むようにした
   - まだ読まないもの: 主キーのクラスの型の引数を渡すメソッドの名前のクエリ（`findById(EmployeeId id)` は主キーの列に分けない）
+
+## 2026-12-18 JeecgBoot での MyBatis-Plus のテーブルの推定の確認
+
+- 観点: 調べ漏れ（推定できる文を推定していなかった）
+- 範囲: JeecgBoot を読み込み、警告の一覧と MyBatis-Plus の文を見た
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: 64 個の mapper のどれも、BaseMapper から受け継ぐ文を推定していなかった。理由は 2 つあった
+  - クラウドで動かすアプリ（ゲートウェイなど）の設定ファイルが Nacos から設定を読むので、単体で動かすアプリの `application.yml` があっても、すべての mapper のテーブル名の作り方を分からないとしていた。設定ファイルを置いたフォルダを 1 つのアプリとみなし、どのアプリも設定サーバーから読むときだけ推定しないようにした。設定サーバーを使わないアプリもあれば、その設定ファイルから推定し、そのことを警告に書く（`MybatisPlusConfig`）
+  - `DynamicTableNameInnerInterceptor` を使うと、テーブル名を推定できないとしていた。このプラグインは、エンティティから作ったテーブル名を実行するときに変えるので、変える前の名前で推定するようにした。実際のテーブルは違うことがあるので、注記はいつも出す（`LibraryMappers`、`LibraryReport`、`MybatisPlusAppsTest`）
+  - JeecgBoot の文は 297 から 730 に、呼び出し元は 540 から 1696 になった。SQL の見つからない mapper の呼び出しの警告は 64 から 0 になった。ほかの 13 のアプリでは、文と呼び出し元の数は変わらなかった

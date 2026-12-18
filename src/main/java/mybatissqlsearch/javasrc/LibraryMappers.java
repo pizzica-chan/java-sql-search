@@ -41,9 +41,12 @@ public final class LibraryMappers {
      *                       MyBatis-Plus の文はエンティティのテーブルのほかに、これらのテーブルも使うことがある。
      *                       変数に入れた SQL や、テーブル名を足して組み立てた SQL があって、テーブルが分からなければ null
      * @param unknownReason  MyBatis-Plus の文のテーブルを推定できない理由（見つけた場所を付ける）。推定できるときは null
+     * @param dynamicTables  実行するときにテーブル名を変えるプラグイン（DynamicTableNameInnerInterceptor など）を使っている
+     *                       ことと、見つけた場所。テーブルはエンティティから推定するが、実際のテーブルはそれと違うことがある。
+     *                       使っていなければ null
      */
     public record Result(List<LibraryMapper> mappers, List<LibraryMapper> services, List<String> exampleClasses,
-                         List<String> wrapperTables, String unknownReason) {
+                         List<String> wrapperTables, String unknownReason, String dynamicTables) {
     }
 
     private LibraryMappers() {
@@ -76,6 +79,7 @@ public final class LibraryMappers {
         Set<String> wrapperTables = new TreeSet<>();
         String wrapperUnknown = null;
         String namingInCode = null;
+        String dynamicTables = null;
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             // MyBatis Generator は Example のクラスの中に GeneratedCriteria を作る
@@ -87,6 +91,10 @@ public final class LibraryMappers {
             }
             if (namingInCode == null && MybatisPlusTables.setsNamingInCode(text)) {
                 namingInCode = "Java のコードでテーブル名の作り方を設定しています: " + sources.relative(file);
+            }
+            if (dynamicTables == null && MybatisPlusTables.dynamicTableNames(text)) {
+                dynamicTables = "動的なテーブル名（DynamicTableNameInnerInterceptor など）を使っています: "
+                        + sources.relative(file);
             }
             Optional<CompilationUnit> unit;
             try {
@@ -118,7 +126,7 @@ public final class LibraryMappers {
         }
         return new Result(List.copyOf(mappers), List.copyOf(services), List.copyOf(examples),
                 wrapperUnknown != null ? null : List.copyOf(wrapperTables),
-                effective.unknown() ? effective.unknownReason() : wrapperUnknown);
+                effective.unknown() ? effective.unknownReason() : wrapperUnknown, dynamicTables);
     }
 
     /** ファイルの中の、ライブラリの mapper かサービスの型を継承した型を found に足す */

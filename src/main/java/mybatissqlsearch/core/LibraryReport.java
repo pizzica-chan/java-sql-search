@@ -39,23 +39,29 @@ final class LibraryReport {
         List<LibraryType> out = new ArrayList<>();
         for (LibraryMappers.LibraryMapper m : library.mappers()) {
             Set<String> inferred = m.entity() != null ? made.getOrDefault(m.mapper(), Set.of()) : Set.of();
-            LibraryType t = libraryType(m, library.wrapperTables(), inferred);
+            LibraryType t = libraryType(m, library, inferred);
             if (inferred.isEmpty() || !t.generatedMethods().isEmpty()) {
                 out.add(t);
             }
         }
         for (LibraryMappers.LibraryMapper m : library.services()) {
             if (!covered(m, made, serviceMappers)) {
-                out.add(libraryType(m, library.wrapperTables(), Set.of()));
+                out.add(libraryType(m, library, Set.of()));
             }
         }
         return out;
     }
 
-    private static LibraryType libraryType(LibraryMappers.LibraryMapper m, List<String> wrapperTables,
+    /**
+     * 動的なテーブル名を使うときは、推定したテーブルと実際のテーブルが違うことがあるので、テーブルを null にし、
+     * SQL を推定したメソッドも残す。どの検索でも注記を出す
+     */
+    private static LibraryType libraryType(LibraryMappers.LibraryMapper m, LibraryMappers.Result library,
                                            Set<String> made) {
+        List<String> wrapperTables = library.wrapperTables();
+        boolean dynamic = library.dynamicTables() != null && m.library().infersTables();
         List<String> tables = null;
-        if (m.table() != null && wrapperTables != null) {
+        if (m.table() != null && wrapperTables != null && !dynamic) {
             Set<String> all = new LinkedHashSet<>();
             all.add(m.table());
             all.addAll(wrapperTables);
@@ -66,7 +72,7 @@ final class LibraryReport {
         // Wrapper に書いた SQL のテーブルは推定した SQL に入らないので、そのテーブルがあるか分からなければ、
         // Wrapper を受け取るメソッドは残す
         boolean wrapperSql = wrapperTables == null || !wrapperTables.isEmpty();
-        made.stream().filter(name -> !wrapperSql || !MybatisPlusMethods.WRAPPER_METHODS.contains(name))
+        made.stream().filter(name -> !dynamic && (!wrapperSql || !MybatisPlusMethods.WRAPPER_METHODS.contains(name)))
                 .forEach(generated::remove);
         return new LibraryType(m.mapper(), m.library().label(), tables, Set.copyOf(generated));
     }
@@ -81,7 +87,7 @@ final class LibraryReport {
                     + "テーブルと列から MyBatis-Plus が実行する SQL を推定して、呼び出している所のあるものだけを一覧と "
                     + "CRUD 表に入れました。Wrapper や Map で渡す条件の列は入っていません。推定したテーブルと列が実際と"
                     + "違うときは、@TableName、@TableField と application.yml などの設定を見直してください"
-                    + wrapperNote(library));
+                    + wrapperNote(library) + dynamicNote(library));
         }
         List<LibraryMappers.LibraryMapper> rest = library.mappers().stream()
                 .filter(m -> m.entity() == null || !made.containsKey(m.mapper())).toList();
@@ -170,6 +176,16 @@ final class LibraryReport {
                 + "（selectList など）の文があるので、画面に「ここに入っていません」の注記を出します";
     }
 
+    /** 動的なテーブル名を使うときは、推定したテーブルと実際のテーブルが違うことがあるので、注記をいつも出すことを書く */
+    private static String dynamicNote(LibraryMappers.Result library) {
+        if (library.dynamicTables() == null) {
+            return "";
+        }
+        return "。実行するときにテーブル名を変えることがあるので、推定したテーブルは変える前の名前です。画面の"
+                + "「ここに入っていません」の注記は、検索のテーブルの条件にかかわらずいつも出します（"
+                + library.dynamicTables() + "）";
+    }
+
     /** テーブルを推定するライブラリでは、推定のしかたと、画面の注記の出し方を書く */
     private static String tableNote(Library lib, LibraryMappers.Result library) {
         if (!lib.infersTables()) {
@@ -179,9 +195,13 @@ final class LibraryReport {
             return "。テーブルを推定できないので、画面の「ここに入っていません」の注記は、検索のテーブルの条件にかかわらず"
                     + "いつも出します（" + library.unknownReason() + "）";
         }
+        String inferred = "。テーブルはエンティティの @TableName か、クラス名を小文字とアンダースコアにした名前に、"
+                + "application.yml などの table-prefix と schema を付けて推定しました";
+        if (library.dynamicTables() != null) {
+            return inferred + dynamicNote(library);
+        }
         List<String> wrapper = library.wrapperTables();
-        return "。テーブルはエンティティの @TableName か、クラス名を小文字とアンダースコアにした名前に、"
-                + "application.yml などの table-prefix と schema を付けて推定しました。"
+        return inferred + "。"
                 + (wrapper.isEmpty() ? "" : "Wrapper の inSql や apply などに書いた SQL の from と join のテーブル（"
                         + names(wrapper) + "）も、どの mapper の文も使うものとします。")
                 + "テーブルを指定した検索（table:user など）では、これらのテーブルと一致するときだけ、"

@@ -43,6 +43,10 @@ final class MybatisPlusConfig {
      * 設定を読む、Spring の XML の設定ファイルで設定しているとき。最初に見つけた理由だけを残す
      */
     private String unknownReason;
+    /** 設定ファイルを置いたフォルダ（アプリごとのフォルダ）のすべて */
+    private final Set<String> configDirs = new java.util.LinkedHashSet<>();
+    /** 設定サーバーから設定を読むアプリのフォルダと、そのことを書いた設定ファイル */
+    private final Map<String, String> configServer = new LinkedHashMap<>();
 
     /** Spring はキーの - と _ と大文字小文字の違いを同じキーとして扱う */
     static String relaxedKey(String key) {
@@ -55,13 +59,47 @@ final class MybatisPlusConfig {
         }
     }
 
-    /** 設定サーバー（Nacos など）から設定を読むキーなら、テーブル名の作り方は分からない */
+    private static String folder(String file) {
+        java.nio.file.Path parent = java.nio.file.Path.of(file).getParent();
+        return parent == null ? "" : parent.toString();
+    }
+
+    /** application.yml か bootstrap.yml を読んだことを受け取る。そのフォルダを 1 つのアプリの設定とみなす */
+    void configFile(String file) {
+        configDirs.add(folder(file));
+    }
+
+    /**
+     * 設定サーバー（Nacos など）から設定を読むキーなら、そのアプリのテーブル名の作り方は分からない。
+     * すべてのアプリが設定サーバーから読むときだけ、テーブル名を推定しない
+     */
     void checkConfigServer(String key, String value, String file) {
         String relaxed = relaxedKey(key);
         if (CONFIG_SERVER.stream().anyMatch(relaxed::startsWith)
                 || relaxed.equals("spring.config.import") && CONFIG_SERVER_IMPORT.matcher(value).find()) {
-            unknown("設定サーバー（Nacos など）から設定を読んでいるので、テーブル名の作り方の設定が分かりません: " + file);
+            configFile(file);
+            configServer.putIfAbsent(folder(file), file);
         }
+    }
+
+    /** どのアプリも設定サーバーから設定を読むなら true */
+    private boolean allFromConfigServer() {
+        return !configServer.isEmpty() && configServer.keySet().containsAll(configDirs);
+    }
+
+    /**
+     * 設定サーバーから設定を読むアプリと、読まないアプリがあるときの警告の文。テーブル名は読まないアプリの設定ファイルから
+     * 推定するので、設定サーバーの設定が違えば、推定したテーブル名も違う。そうでなければ null
+     */
+    String configServerWarning() {
+        if (configServer.isEmpty() || allFromConfigServer()) {
+            return null;
+        }
+        String first = configServer.values().iterator().next();
+        String more = configServer.size() > 1 ? " ほか " + (configServer.size() - 1) + " か所" : "";
+        return first + more + ": 設定サーバー（Nacos など）から設定を読んでいます。MyBatis-Plus のテーブル名と列の名前は、"
+                + "設定サーバーを使わないアプリの設定ファイルから推定しました。設定サーバーにある設定がそれと違えば、"
+                + "推定したテーブル名と列の名前も違います";
     }
 
     /** 設定ファイルの値を受け取る。db-config の値がほかのファイルの値と違えば、テーブル名の作り方は分からない */
@@ -118,6 +156,8 @@ final class MybatisPlusConfig {
         String logicDelete = dbConfig.getOrDefault("logicdeletevalue", "1");
         String logicNotDelete = dbConfig.getOrDefault("logicnotdeletevalue", "0");
         String reason = unknownReason != null ? unknownReason
+                : allFromConfigServer() ? "設定サーバー（Nacos など）から設定を読んでいるので、テーブル名の作り方の設定が"
+                + "分かりません: " + configServer.values().iterator().next()
                 : dbConfig.containsKey("tableformat") ? "db-config の table-format を設定しています"
                 : (prefix + underline + schema).contains("${") ? "db-config の値に ${...} を書いています"
                 : null;

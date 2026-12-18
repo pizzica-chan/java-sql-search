@@ -78,6 +78,11 @@ final class ConfigProperties {
         return mybatisPlus.naming();
     }
 
+    /** 設定サーバーから設定を読むアプリと読まないアプリがあるときの、MyBatis-Plus のテーブル名の警告。無ければ null */
+    String mybatisPlusConfigServerWarning() {
+        return mybatisPlus.configServerWarning();
+    }
+
     /** mybatis-config.xml の configuration 要素から properties を読む。 */
     void readConfiguration(XNode configuration, String location) {
         for (XNode properties : configuration.childElements("properties")) {
@@ -154,6 +159,7 @@ final class ConfigProperties {
                 }
             }
             String relative = root.relativize(file).toString();
+            mybatisPlus.configFile(relative);
             loaded.forEach((key, value) -> mybatisPlus.checkConfigServer(key, value, relative));
             if (bootstrap) {
                 // bootstrap.yml は設定サーバーを使うかを見るだけにする

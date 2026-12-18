@@ -544,11 +544,13 @@ MyBatis-Plus の型を継承した mapper とサービスのクラスでは、�
 - エンティティのソースが無いもの
 - `db-config` の `table-format` を設定したとき
 - `application.yml` と `application-prod.yml` のように、設定ファイルによって `db-config` のテーブル名にかかわる値（`table-prefix`、`table-underline`、`schema`、`table-format`）が違うとき。1 つの `application.yml` の中で、`---` で区切ったプロファイルごとに値が違うときと、`db-config: { table-prefix: t_ }` のように 1 行に書いたときも、値が分からないので推定しない
-- `bootstrap.yml` や `spring.config.import` で、Nacos などの設定サーバーから設定を読むとき
-- Java のコード（`setTablePrefix` など）か Spring の XML でテーブル名の作り方を設定したときと、動的なテーブル名（`DynamicTableNameInnerInterceptor`）を使うとき
+- `bootstrap.yml` や `spring.config.import` で、Nacos などの設定サーバーから設定を読むとき。設定ファイルを置いたフォルダを 1 つのアプリとみなし、どのアプリも設定サーバーから読むときだけ推定しない。設定サーバーを使わないアプリ（単体で動かすアプリと、クラウドで動かすアプリがあるプロジェクトの、単体のアプリなど）もあれば、その設定ファイルから推定し、設定サーバーの設定が違えば推定したテーブルも違うことを警告に書く
+- Java のコード（`setTablePrefix` など）か Spring の XML でテーブル名の作り方を設定したとき
 - Wrapper に変数の SQL を渡したときと、`"select id from " + table` のようにテーブル名を足して SQL を組み立てたとき
 - mapper に書いたメソッド（XML も注釈も無いメソッド）と、`BaseMapper` に無いメソッドの呼び出し
 - MyBatis-Plus 以外のライブラリ（mybatis-plus-join の `selectJoinList` など）の文と、SqlSession に渡した文字列の id
+
+動的なテーブル名（`DynamicTableNameInnerInterceptor`、`TableNameHandler`）を使うときは、変える前のテーブル名（エンティティから作る名前）で推定して SQL を一覧に入れます。実行するときに別のテーブルになることがあるので、注記はテーブルを指定した検索でもいつも出します。
 
 推定したテーブルは警告の一覧に「UserMapper: users」の形で出すので、実際のテーブルと違うときは、そこで分かります。推定できないときは、その理由と見つけた場所を警告に書きます。
 

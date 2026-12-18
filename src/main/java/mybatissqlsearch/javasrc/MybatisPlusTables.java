@@ -26,9 +26,12 @@ import java.util.regex.Pattern;
  */
 public final class MybatisPlusTables {
 
-    /** テーブル名の作り方を Java のコードで変える、MyBatis-Plus の設定と部品 */
+    /** テーブル名の作り方を Java のコードで変える、MyBatis-Plus の設定 */
     private static final Pattern NAMING_IN_CODE = Pattern.compile(
-            "\\b(?:setTablePrefix|setTableFormat|setTableUnderline)\\s*\\(|DynamicTableName(?:InnerInterceptor|Parser)|TableNameHandler");
+            "\\b(?:setTablePrefix|setTableFormat|setTableUnderline)\\s*\\(");
+    /** 実行するときにテーブル名を変えるプラグイン。変える前のテーブル名はエンティティから作る */
+    private static final Pattern DYNAMIC_NAMES = Pattern.compile(
+            "DynamicTableName(?:InnerInterceptor|Parser)|TableNameHandler");
 
     /**
      * MyBatis-Plus がエンティティからテーブル名を作る設定（application.yml の mybatis-plus.global-config.db-config）。
@@ -92,16 +95,21 @@ public final class MybatisPlusTables {
     private MybatisPlusTables() {
     }
 
-    /**
-     * ソースがテーブル名の作り方を Java のコードで変えているか（setTablePrefix、DynamicTableNameInnerInterceptor など）。
-     * コメントに書いた名前（設定のクラスの説明にある「DynamicTableNameInnerInterceptor 动态表名插件」など）は見ない
-     */
+    /** ソースがテーブル名の作り方を Java のコードで変えているか（setTablePrefix、DbConfig の setSchema など） */
     static boolean setsNamingInCode(String text) {
         if (!NAMING_IN_CODE.matcher(text).find() && !(text.contains("DbConfig") && text.contains("setSchema("))) {
             return false;
         }
         String code = withoutComments(text);
         return NAMING_IN_CODE.matcher(code).find() || code.contains("DbConfig") && code.contains("setSchema(");
+    }
+
+    /**
+     * ソースが、実行するときにテーブル名を変えるプラグイン（DynamicTableNameInnerInterceptor など）を使っているか。
+     * コメントに書いた名前（設定のクラスの説明にある「DynamicTableNameInnerInterceptor 动态表名插件」など）は見ない
+     */
+    static boolean dynamicTableNames(String text) {
+        return DYNAMIC_NAMES.matcher(text).find() && DYNAMIC_NAMES.matcher(withoutComments(text)).find();
     }
 
     /** Java のソースから、行末までのコメントと範囲のコメントを除いたもの。文字列と文字のリテラルの中はそのままにする */

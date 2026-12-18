@@ -164,6 +164,10 @@ public final class MapperScanner {
         Map<String, Set<String>> made = new HashMap<>();
         mybatisPlus.forEach(r -> made.computeIfAbsent(r.namespace(), k -> new HashSet<>()).add(r.id()));
         LibraryReport.warn(library, made, warnings);
+        String configServer = config.mybatisPlusConfigServerWarning();
+        if (configServer != null && library.unknownReason() == null && !mybatisPlus.isEmpty()) {
+            warnings.add(configServer);
+        }
 
         report.accept("呼び出し元を探し中");
         List<String[]> ids = resolved.stream().filter(r -> !jpaReader.outsideRepository(r) && !jdbcReader.made(r))
