@@ -698,3 +698,15 @@
   - クラスの中に書いた mapper（`TagMapperPilot.PilotTagMapper`）とエンティティ（`static class PilotTag`）から、BaseMapper の文を推定していなかった。ファイルの名前と違うクラスも探し（`JavaSources`）、ライブラリの mapper の名前を MyBatis の namespace（`Outer$InnerMapper`）にそろえた（`LibraryMappers`、`MybatisPlusNestedTest`）。これまでは、注釈に SQL を書いたメソッドの文（`Outer$InnerMapper`）の呼び出しを、ライブラリの mapper（`Outer.InnerMapper`）の SQL の見つからない呼び出しにしていた（RuoYi-Vue-Plus のテストで 3 つの文の呼び出し元が見つかるようになった）
   - JdbcTemplate の `execute("SHUTDOWN")` を、値の分からない SQL として数えていた。テーブルを使わない文に足した（`JdbcQueryReader`）
   - ShenYu の文は 997 から 1002 に、呼び出し元は 3590 から 3600 になった。RuoYi-Vue-Plus は 355/753 から 361/766 になった。ほかのアプリ（spring-data-examples は確かめていない）では変わらなかった
+
+## 2026-12-19 Activiti、xxl-job、Nacos での確認
+
+- 観点: 誤った警告と、調べ漏れ
+- 範囲: Activiti、xxl-job、Nacos を読み込み、警告の一覧と、呼び出し元の無い文を見た
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果:
+  - Activiti は XML の namespace にエンティティのクラスの名前（`ExecutionEntityImpl` など）を書き、文の id の文字列で SqlSession から呼ぶ。そのクラスの getter や setter の呼び出し（150 か所ほど）を、SQL の見つからない mapper の呼び出しとして警告していた。MyBatis はインターフェースにしか mapper を作らないので、namespace の型がソースにあるクラスなら警告しないようにした（`CallerFinder`、`EntityNamespaceTest`）
+  - Activiti の呼び出し元の無い 179 の文は、`"insert" + クラスの名前` のように id を組み立てて呼ぶものか、使っていないもので、id を組み立てる所は警告に出ている
+  - xxl-job の呼び出し元の無い文（`scheduleUpdate`）は、呼ぶ所がコメントになっていた
+  - Nacos の、値の分からない SQL を渡す 113 か所は、Nacos の独自の mapper（`mapper.select(columns, where)`）で組み立てた SQL を渡す所で、警告に出ている
+  - 文と呼び出し元の数は、どのアプリでも変わらない

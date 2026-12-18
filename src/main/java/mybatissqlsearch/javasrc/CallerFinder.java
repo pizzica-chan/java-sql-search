@@ -875,11 +875,35 @@ public final class CallerFinder {
             return;
         }
         for (String n : ns) {
-            if (!callTargets(n, method).isEmpty()) {
+            if (!callTargets(n, method).isEmpty() || isClass(n)) {
                 return;
             }
         }
         addCaller(unresolved, ns.iterator().next() + "#" + method, callerAt(at));
+    }
+
+    /** namespace の型がソースにあるクラスか、の作り置き */
+    private final Map<String, Boolean> classNamespaces = new HashMap<>();
+
+    /**
+     * namespace の型が、ソースにあるクラス（インターフェースでない型）か。MyBatis はインターフェースにしか mapper を
+     * 作らないので、namespace にエンティティのクラスの名前を書いたとき（Activiti の ExecutionEntityImpl など）の、
+     * そのクラスの getter や setter の呼び出しは、文の呼び出しではない
+     */
+    private boolean isClass(String namespace) {
+        return classNamespaces.computeIfAbsent(namespace, n -> {
+            String name = n.replace('$', '.');
+            int dot = name.lastIndexOf('.');
+            Optional<JavaSources.TypeLocation> loc;
+            try {
+                loc = sources.findType(name.substring(dot + 1), dot < 0 ? "" : name.substring(0, dot));
+            } catch (RuntimeException | StackOverflowError e) {
+                return false;
+            }
+            return loc.filter(l -> l.type().getFullyQualifiedName().map(f -> f.equals(name)).orElse(false))
+                    .map(l -> !(l.type() instanceof ClassOrInterfaceDeclaration c && c.isInterface()))
+                    .orElse(false);
+        });
     }
 
     /**
