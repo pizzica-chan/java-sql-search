@@ -63,6 +63,9 @@ import java.util.Set;
 final class ExprEvaluator {
 
     private static final int MAX_DEPTH = 40;
+    /** 文字列の 3 つの引数の replace(text, from, to) を持つクラス（Spring と Apache Commons Lang） */
+    private static final Set<String> REPLACE_UTILS = Set.of("StringUtils", "org.springframework.util.StringUtils",
+            "org.apache.commons.lang3.StringUtils", "org.apache.commons.lang.StringUtils");
     private static final Set<String> SAME_VALUE_METHODS = Set.of("toString", "trim", "strip", "intern", "stripLeading",
             "stripTrailing");
     private static final Set<String> APPEND_METHODS = Set.of("append", "add");
@@ -461,6 +464,21 @@ final class ExprEvaluator {
             }
             if (SAME_VALUE_METHODS.contains(name) && args.isEmpty()) {
                 return eval(scope.get(), ctx);
+            }
+            // テーブル名の印を置き換える replace（Spring Batch の StringUtils.replace(base, "%PREFIX%", tablePrefix)）。
+            // 置き換える文字列が分からないときは、置き換えずに分からない値にする
+            if (name.equals("replace") && (args.size() == 2 && !REPLACE_UTILS.contains(s)
+                    || args.size() == 3 && REPLACE_UTILS.contains(s))) {
+                List<Expression> parts = args.size() == 2 ? List.of(scope.get(), args.get(0), args.get(1)) : args;
+                boolean before = guessed;
+                guessed = false;
+                String target = eval(parts.get(1), ctx);
+                boolean targetGuessed = guessed;
+                guessed = before;
+                if (!targetGuessed && !target.isEmpty()) {
+                    return eval(parts.get(0), ctx).replace(target, eval(parts.get(2), ctx));
+                }
+                return unknown(m);
             }
             if (name.equals("toUpperCase") && args.size() <= 1) {
                 return eval(scope.get(), ctx).toUpperCase(Locale.ROOT);

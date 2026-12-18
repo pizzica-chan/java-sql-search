@@ -710,3 +710,13 @@
   - xxl-job の呼び出し元の無い文（`scheduleUpdate`）は、呼ぶ所がコメントになっていた
   - Nacos の、値の分からない SQL を渡す 113 か所は、Nacos の独自の mapper（`mapper.select(columns, where)`）で組み立てた SQL を渡す所で、警告に出ている
   - 文と呼び出し元の数は、どのアプリでも変わらない
+
+## 2026-12-19 Spring Batch での確認
+
+- 観点: 調べ漏れ
+- 範囲: Spring Batch を読み込み、JDBC に値の分からない SQL を渡している所を見た
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果:
+  - Spring Batch の DAO は、親クラスの `getJdbcClient()` が返す JdbcClient に、`getQuery(FIND)` で `%PREFIX%` をテーブル名の頭の文字（`BATCH_`）に置き換えた SQL を渡す。`getJdbcClient()` の戻り値の型を読んでいなかったので、JDBC の呼び出しと分からなかった。同じクラスか親クラスの、引数の無いメソッドの戻り値の型を見るようにした（`JdbcQueryReader`）
+  - `StringUtils.replace(text, from, to)` と `String.replace(from, to)` の値を読んでいなかった。置き換える文字列が分かるときは置き換えた値にし、分からないときは分からない値にした（`ExprEvaluator`、`JdbcGetterReplaceTest`）
+  - Spring Batch の文は 149 から 187 に、呼び出し元は 179 から 217 になった。値の分からない SQL を渡す 24 か所は、引数で受け取った SQL を渡す所などで、警告に出ている。ほかのアプリでは文と呼び出し元の数は変わらなかった

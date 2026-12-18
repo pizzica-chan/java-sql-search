@@ -221,7 +221,8 @@ public final class JdbcQueryReader {
             fieldsOnly = true;
         } else if (scope instanceof MethodCallExpr m && m.getArguments().isEmpty()
                 && (m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr)) {
-            return TEMPLATE_GETTERS.get(m.getNameAsString());
+            String known = TEMPLATE_GETTERS.get(m.getNameAsString());
+            return known != null ? known : getterType(m);
         } else {
             return null;
         }
@@ -244,6 +245,27 @@ public final class JdbcQueryReader {
             type = connectionOfCallback(scope, name);
         }
         return type == null || type.isEmpty() ? null : type.substring(type.lastIndexOf('.') + 1);
+    }
+
+    /**
+     * 同じクラスか親クラスの、引数の無いメソッド（Spring Batch の getJdbcClient()）の戻り値の型の単純名。
+     * 見つからなければ null
+     */
+    private String getterType(MethodCallExpr m) {
+        CompilationUnit unit = m.findCompilationUnit().orElse(null);
+        TypeDeclaration<?> type = m.findAncestor(TypeDeclaration.class).orElse(null);
+        if (unit == null || type == null) {
+            return null;
+        }
+        for (JavaSources.TypeLocation owner : evaluator.methodOwners(m, new ExprEvaluator.Ctx(unit, type, null))) {
+            for (MethodDeclaration md : owner.type().getMethodsByName(m.getNameAsString())) {
+                if (md.getParameters().isEmpty()) {
+                    String t = Declarations.typeName(md.getType());
+                    return t.substring(t.lastIndexOf('.') + 1);
+                }
+            }
+        }
+        return null;
     }
 
     /**
