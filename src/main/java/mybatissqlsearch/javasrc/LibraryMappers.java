@@ -44,9 +44,12 @@ public final class LibraryMappers {
      * @param dynamicTables  実行するときにテーブル名を変えるプラグイン（DynamicTableNameInnerInterceptor など）を使っている
      *                       ことと、見つけた場所。テーブルはエンティティから推定するが、実際のテーブルはそれと違うことがある。
      *                       使っていなければ null
+     * @param sqlRewriters   実行するときに文の WHERE などに条件を足すプラグイン（TenantLineInnerInterceptor など）を使う
+     *                       ファイルと型の名前（「path（TenantLineInnerInterceptor）」）。テストのファイルを後ろにする
      */
     public record Result(List<LibraryMapper> mappers, List<LibraryMapper> services, List<String> exampleClasses,
-                         List<String> wrapperTables, String unknownReason, String dynamicTables) {
+                         List<String> wrapperTables, String unknownReason, String dynamicTables,
+                         List<String> sqlRewriters) {
     }
 
     private LibraryMappers() {
@@ -80,6 +83,7 @@ public final class LibraryMappers {
         String wrapperUnknown = null;
         String namingInCode = null;
         String dynamicTables = null;
+        List<String> rewriters = new ArrayList<>();
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             // MyBatis Generator は Example のクラスの中に GeneratedCriteria を作る
@@ -91,6 +95,10 @@ public final class LibraryMappers {
             }
             if (namingInCode == null && MybatisPlusTables.setsNamingInCode(text)) {
                 namingInCode = "Java のコードでテーブル名の作り方を設定しています: " + sources.relative(file);
+            }
+            String rewriter = MybatisPlusTables.sqlRewriter(text);
+            if (rewriter != null) {
+                rewriters.add(sources.relative(file) + "（" + rewriter + "）");
             }
             if (dynamicTables == null && MybatisPlusTables.dynamicTableNames(text)) {
                 dynamicTables = "動的なテーブル名（DynamicTableNameInnerInterceptor など）を使っています: "
@@ -126,7 +134,13 @@ public final class LibraryMappers {
         }
         return new Result(List.copyOf(mappers), List.copyOf(services), List.copyOf(examples),
                 wrapperUnknown != null ? null : List.copyOf(wrapperTables),
-                effective.unknown() ? effective.unknownReason() : wrapperUnknown, dynamicTables);
+                effective.unknown() ? effective.unknownReason() : wrapperUnknown, dynamicTables,
+                rewriters.stream().sorted(java.util.Comparator.comparing(LibraryMappers::isTestFile)).toList());
+    }
+
+    /** テストのソース（src/test の下）のファイルか */
+    private static boolean isTestFile(String relative) {
+        return relative.replace('\\', '/').contains("src/test/");
     }
 
     /** ファイルの中の、ライブラリの mapper かサービスの型を継承した型を found に足す */

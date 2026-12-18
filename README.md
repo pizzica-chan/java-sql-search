@@ -531,6 +531,7 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 - Kotlin のソース（`.kt`）。その中に書いた mapper の SQL と mapper の呼び出しは、一覧、呼び出し元、影響範囲に出ない
 - MyBatis-Plus、mybatis-plus-join、MyBatis-Flex、通用 Mapper（tk.mybatis）、MyBatis Mapper（io.mybatis）、MyBatis Dynamic SQL の型を継承した mapper。継承するだけでライブラリが作る文（MyBatis-Plus の `selectById` など）は、SQL がソースに無いので、一覧と CRUD 表に出ない。MyBatis-Plus の `BaseMapper` から受け継ぐメソッドは、エンティティから SQL を推定して一覧と CRUD 表に入れる（[MyBatis-Plus の BaseMapper から受け継ぐメソッド](#mybatis-plus-の-basemapper-から受け継ぐメソッド)）。推定した mapper は、推定したテーブルと一緒に警告に出す
 - MyBatis Generator の Example のクラス。Example で組み立てる条件（`andNameEqualTo` など）の列は、SQL に `${criterion.condition}` としか書かれないので、列の検索と列の使われ方の表に出ない
+- MyBatis-Plus の、実行するときに文へ条件を足すプラグイン（`TenantLineInnerInterceptor`、`DataPermissionInterceptor` と、その条件を決める `TenantLineHandler`、`DataPermissionHandler` など）。足す列と条件（`tenant_id = ?` など）は SQL に書いていないので、XML や注釈の文も含めて、列の検索と列の使われ方の表に出ない
 - MyBatis-Plus の `IService` と `ServiceImpl` を継承した型。受け継ぐメソッド（`getById`、`list`、`save` など）を呼んだ所は、型引数の mapper の文の呼び出し元にする。mapper の文を推定できないとき（テーブルを推定できないときなど）は、その呼び出しは呼び出し元、影響範囲、CRUD 表に出ない
 - SQL の見つからない mapper の呼び出し（[呼び出し元](#呼び出し元)）。mapper ごとに、呼んでいるメソッドと呼んでいる所を書く。この呼び出しで使うテーブルは検索と CRUD 表に出ない
 - 文の id の値が決まらない SqlSession の呼び出し（メソッドの戻り値や引数から組み立てた id と、条件演算子の片方の値）。その呼び出しは文の呼び出し元と影響範囲に入らない

@@ -96,6 +96,13 @@ final class LibraryReport {
                 + lib.exampleMethod() + " など）は、"
                 + "SQL がソースに無いので、一覧と CRUD 表に出ません。この文を呼んでいる所は、「SQL の見つからない mapper の呼び出し」"
                 + "の警告に出します" + tableNote(lib, library)));
+        List<String> rewriters = library.sqlRewriters();
+        if (!rewriters.isEmpty()) {
+            warnings.add("MyBatis-Plus の、実行するときに文へ条件を足すプラグイン（テナントかデータ権限）を使っています（"
+                    + rewriters.get(0) + (rewriters.size() > 1 ? " ほか " + (rewriters.size() - 1) + " か所" : "")
+                    + "）。足す列と条件（tenant_id = ? など）は SQL に書いていないので、XML や注釈の文も含めて、"
+                    + "列の検索と列の使われ方の表に出ません");
+        }
         if (!library.exampleClasses().isEmpty()) {
             warnings.add("MyBatis Generator の Example のクラスが " + library.exampleClasses().size() + " 個あります（"
                     + library.exampleClasses().get(0) + (library.exampleClasses().size() > 1 ? " ほか" : "")

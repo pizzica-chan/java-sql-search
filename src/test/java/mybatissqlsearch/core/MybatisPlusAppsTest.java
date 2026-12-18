@@ -17,7 +17,8 @@ import org.junit.jupiter.api.io.TempDir;
  * 1 つのリポジトリに、設定サーバー（Nacos など）から設定を読むアプリと、手元の application.yml を読むアプリがあるとき
  * （JeecgBoot の単体のアプリとクラウドのアプリ）、手元の設定ファイルから MyBatis-Plus のテーブル名を推定し、そのことを
  * 警告に書くこと。どのアプリも設定サーバーから読むときは推定しないこと。動的なテーブル名（DynamicTableNameInnerInterceptor）を
- * 使うときは、変える前のテーブル名で SQL を推定し、画面の注記はいつも出すこと
+ * 使うときは、変える前のテーブル名で SQL を推定し、画面の注記はいつも出すこと。テナントのプラグインを使うときは、
+ * 足す列と条件が検索に入らないことを警告に書くこと
  */
 class MybatisPlusAppsTest {
 
@@ -146,5 +147,37 @@ class MybatisPlusAppsTest {
                 && w.endsWith("（動的なテーブル名（DynamicTableNameInnerInterceptor など）を使っています: " + config + "）")),
                 r.warnings().toString());
         assertEquals(List.of("MyBatis-Plus"), r.libraries());
+    }
+
+    @Test
+    void tenantPluginIsWarned() throws Exception {
+        writeShared();
+        // コメントに書いた名前だけでは警告しない
+        write("biz/src/main/java/p/Note.java", """
+                package p;
+                import com.baomidou.mybatisplus.annotation.TableName;
+                /** TenantLineInnerInterceptor は使わない */
+                public class Note {
+                }
+                """);
+        LoadResult none = MapperScanner.load(dir, null, false);
+        assertTrue(none.warnings().stream().noneMatch(w -> w.contains("条件を足すプラグイン")), none.warnings().toString());
+        write("biz/src/main/java/p/TenantConfig.java", """
+                package p;
+                import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
+                import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
+                public class TenantConfig {
+                    public MybatisPlusInterceptor interceptor() {
+                        MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();
+                        interceptor.addInnerInterceptor(new TenantLineInnerInterceptor());
+                        return interceptor;
+                    }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        String config = Path.of("biz", "src", "main", "java", "p", "TenantConfig.java").toString();
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("MyBatis-Plus の、実行するときに文へ条件を足すプラグイン"
+                + "（テナントかデータ権限）を使っています（" + config + "（TenantLineInnerInterceptor））。")),
+                r.warnings().toString());
     }
 }

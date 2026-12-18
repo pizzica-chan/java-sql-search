@@ -32,6 +32,10 @@ public final class MybatisPlusTables {
     /** 実行するときにテーブル名を変えるプラグイン。変える前のテーブル名はエンティティから作る */
     private static final Pattern DYNAMIC_NAMES = Pattern.compile(
             "DynamicTableName(?:InnerInterceptor|Parser)|TableNameHandler");
+    /** 実行するときに文の WHERE などに条件を足すプラグイン（テナントとデータ権限）と、その条件を決める型 */
+    private static final Pattern SQL_REWRITERS = Pattern.compile(
+            "\\b(?:TenantLine(?:InnerInterceptor|Handler)|DataPermissionInterceptor"
+                    + "|(?:Multi)?DataPermissionHandler)\\b");
 
     /**
      * MyBatis-Plus がエンティティからテーブル名を作る設定（application.yml の mybatis-plus.global-config.db-config）。
@@ -110,6 +114,18 @@ public final class MybatisPlusTables {
      */
     static boolean dynamicTableNames(String text) {
         return DYNAMIC_NAMES.matcher(text).find() && DYNAMIC_NAMES.matcher(withoutComments(text)).find();
+    }
+
+    /**
+     * ソースが、実行するときに文の WHERE などに条件を足すプラグイン（TenantLineInnerInterceptor など）を使っていれば、
+     * その型の名前。使っていなければ null。コメントに書いた名前は見ない
+     */
+    static String sqlRewriter(String text) {
+        if (!text.contains("com.baomidou") || !SQL_REWRITERS.matcher(text).find()) {
+            return null;
+        }
+        java.util.regex.Matcher m = SQL_REWRITERS.matcher(withoutComments(text));
+        return m.find() ? m.group() : null;
     }
 
     /** Java のソースから、行末までのコメントと範囲のコメントを除いたもの。文字列と文字のリテラルの中はそのままにする */

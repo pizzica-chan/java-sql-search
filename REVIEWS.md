@@ -677,3 +677,4 @@
   - クラウドで動かすアプリ（ゲートウェイなど）の設定ファイルが Nacos から設定を読むので、単体で動かすアプリの `application.yml` があっても、すべての mapper のテーブル名の作り方を分からないとしていた。設定ファイルを置いたフォルダを 1 つのアプリとみなし、どのアプリも設定サーバーから読むときだけ推定しないようにした。設定サーバーを使わないアプリもあれば、その設定ファイルから推定し、そのことを警告に書く（`MybatisPlusConfig`）
   - `DynamicTableNameInnerInterceptor` を使うと、テーブル名を推定できないとしていた。このプラグインは、エンティティから作ったテーブル名を実行するときに変えるので、変える前の名前で推定するようにした。実際のテーブルは違うことがあるので、注記はいつも出す（`LibraryMappers`、`LibraryReport`、`MybatisPlusAppsTest`）
   - JeecgBoot の文は 297 から 730 に、呼び出し元は 540 から 1696 になった。SQL の見つからない mapper の呼び出しの警告は 64 から 0 になった。ほかの 13 のアプリでは、文と呼び出し元の数は変わらなかった
+  - テナントとデータ権限のプラグイン（`TenantLineInnerInterceptor`、`DataPermissionInterceptor` など）が実行するときに足す列と条件（`tenant_id = ?` など）は、列の検索と列の使われ方の表に入らないのに、そのことをどこにも書いていなかった。警告に出すようにした（JeecgBoot、RuoYi-Vue-Plus、芋道、mybatis-plus-samples で出る）
