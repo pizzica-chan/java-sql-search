@@ -1802,7 +1802,14 @@ public final class VariableTracer {
                     return Optional.of(Val.unknown("フィールド " + name + " は final でないので、値が決まりません。"));
                 }
                 if (v.getInitializer().isEmpty()) {
-                    return Optional.of(Val.unknown("フィールド " + name + " の値は、コンストラクターなどで入れています。"));
+                    // コンストラクターで代入した値（this.column = byAge ? "age" : "name"）。引数を代入していれば決まらない
+                    Optional<List<Expression>> assigned = ExprEvaluator.fieldAssignments(name, type);
+                    if (assigned.isEmpty() || assigned.get().isEmpty()) {
+                        return Optional.of(Val.unknown("フィールド " + name
+                                + " の値は、コンストラクターの引数などから入れているので、決まりません。"));
+                    }
+                    return Optional.of(guarded(v, () -> union(assigned.get(), "フィールド " + name + " に入れる値"))
+                            .withOrigin(pathOf(v), lineOf(v)));
                 }
                 return Optional.of(guarded(v, () -> eval(v.getInitializer().get())).withOrigin(pathOf(v), lineOf(v)));
             }

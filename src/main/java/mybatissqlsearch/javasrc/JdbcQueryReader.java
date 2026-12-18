@@ -76,6 +76,15 @@ public final class JdbcQueryReader {
             "(?i)^\\s*\\(?\\s*(select|insert|update|delete|merge|replace|with|call|\\{\\s*(\\?\\s*=\\s*)?call|"
                     + "truncate|create|alter|drop)\\b");
 
+    /** テーブルを使わない、接続の設定やトランザクションの文 */
+    private static final Pattern SESSION_WORD = Pattern.compile(
+            "(?i)^\\s*(set|reset|show|begin|start\\s+transaction|commit|rollback|savepoint|release|use|pragma|discard|"
+                    + "listen|unlisten|notify|vacuum|analyze|checkpoint)\\b");
+    /** テストで JdbcTemplate のメソッドを置き換えるときに、引数に書く Mockito の引数の条件 */
+    private static final Set<String> MOCK_MATCHERS = Set.of("any", "anyString", "eq", "argThat", "contains",
+            "startsWith", "endsWith", "matches", "isNull", "notNull", "isNotNull", "nullable", "same", "refEq", "isA",
+            "anyObject", "capture");
+
     private final JavaSources sources;
     private final Consumer<String> warn;
     private final ExprEvaluator evaluator;
@@ -262,6 +271,9 @@ public final class JdbcQueryReader {
             // コールバックの中の prepareStatement は、別に読む
             return;
         }
+        if (isCallback(arg) || isMockMatcher(arg)) {
+            return;
+        }
         int line = call.getBegin().map(p -> p.line).orElse(1);
         TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
         MethodDeclaration method = call.findAncestor(MethodDeclaration.class).orElse(null);
@@ -272,6 +284,10 @@ public final class JdbcQueryReader {
         List<String> values = new ArrayList<>(evaluator.eachIfBranch(() -> evaluator.eval(arg, ctx).trim()));
         boolean guessed = evaluator.takeGuessed();
         boolean branched = evaluator.takeBranched();
+        if (!guessed && values.stream().allMatch(v -> SESSION_WORD.matcher(v).find())) {
+            // SET search_path TO public や COMMIT のような、テーブルを使わない文
+            return;
+        }
         values.removeIf(v -> !SQL_WORD.matcher(v).find());
         if (values.isEmpty()) {
             unreadable.add(sources.relative(file) + ":" + line);
@@ -295,6 +311,45 @@ public final class JdbcQueryReader {
             notes.add(ExprEvaluator.ifBranchesNote(variants.size()));
         }
         add(file, lines, unit, call, variants, notes, out);
+    }
+
+    /**
+     * 文字列ではない型にキャストした式か、文字列ではない型で宣言した変数か
+     * （execute((StatementCallback&lt;Object&gt;) stmt -&gt; ...) や、StatementCallback の変数）
+     */
+    private boolean isCallback(Expression arg) {
+        Expression e = arg;
+        while (e instanceof com.github.javaparser.ast.expr.EnclosedExpr en) {
+            e = en.getInner();
+        }
+        String type = null;
+        if (e instanceof com.github.javaparser.ast.expr.CastExpr c) {
+            type = c.getType().asString();
+        } else if (e instanceof NameExpr n) {
+            Declarations.Found found = declarations.find(n, n.getNameAsString(), false);
+            type = found == null ? null : found.type();
+        }
+        if (type == null || type.isEmpty()) {
+            return false;
+        }
+        String simple = type.replaceAll("<.*", "");
+        simple = simple.substring(simple.lastIndexOf('.') + 1);
+        return !Set.of("String", "CharSequence", "Object", "var").contains(simple);
+    }
+
+    /**
+     * Mockito の引数の条件か（when(jdbcTemplate.query(anyString(), ...)) の anyString()、captor.capture()）。
+     * テストで JdbcTemplate や EntityManager のメソッドを置き換える式で、SQL を実行しない
+     */
+    static boolean isMockMatcher(Expression arg) {
+        if (!(arg instanceof MethodCallExpr m) || !MOCK_MATCHERS.contains(m.getNameAsString())) {
+            return false;
+        }
+        if (m.getNameAsString().equals("capture")) {
+            return m.getArguments().isEmpty() && m.getScope().isPresent();
+        }
+        return m.getScope().isEmpty() || m.getScope().get() instanceof NameExpr n
+                && Set.of("Mockito", "ArgumentMatchers", "Matchers", "BDDMockito").contains(n.getNameAsString());
     }
 
     /** 呼んだ場所を namespace と id と呼び出し元にした文を作る */

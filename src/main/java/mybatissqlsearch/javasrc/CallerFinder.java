@@ -878,19 +878,26 @@ public final class CallerFinder {
 
     /**
      * 型の決まらない式が mapper かもしれないか。式の中に mapper か dao の語があるもの（getLogMapper()、orderDao など）。
-     * Mockito の verify(userMapper).find() や when(userMapper).find() は、モックを確かめるだけで SQL を実行しないので除く。
+     * Mockito の verify(userMapper).find() や when(userMapper).find()、BDDMockito の then(userDao).should().save() や
+     * willReturn(x).given(userDao).find() は、モックを確かめるか置き換えるだけで SQL を実行しないので除く。
      * getSqlSession().selectList(...) は、文の id の値が決まらない SqlSession の呼び出しとして別に調べるので除く
      */
     private static boolean maybeMapper(Expression scope) {
-        if (scope instanceof MethodCallExpr m && (MOCK_METHODS.contains(m.getNameAsString())
-                || SESSION_GETTERS.contains(m.getNameAsString()))) {
+        if (scope instanceof MethodCallExpr m && SESSION_GETTERS.contains(m.getNameAsString())) {
             return false;
+        }
+        Expression e = scope;
+        while (e instanceof MethodCallExpr m) {
+            if (MOCK_METHODS.contains(m.getNameAsString())) {
+                return false;
+            }
+            e = m.getScope().orElse(null);
         }
         return MAPPER_WORD.matcher(scope.toString()).find();
     }
 
     private static final Pattern MAPPER_WORD = Pattern.compile("(?i)mapper|dao");
-    private static final Set<String> MOCK_METHODS = Set.of("verify", "when", "then");
+    private static final Set<String> MOCK_METHODS = Set.of("verify", "when", "then", "given", "should");
 
     /** 文の id か SqlSession のメソッドと同じ名前のメソッドを、呼び出すか参照しているか */
     private boolean callsStatementName(String text) {
@@ -2268,14 +2275,20 @@ public final class CallerFinder {
         TypeDeclaration<?> type = at.findAncestor(TypeDeclaration.class).orElse(null);
         MethodDeclaration method = at.findAncestor(MethodDeclaration.class).orElse(null);
         evaluator.takeGuessed();
-        String value;
+        evaluator.takeBranched();
+        List<String> values;
         try {
-            value = evaluator.eval(arg, new ExprEvaluator.Ctx(unit, type, method));
+            // flag ? NS + ".a" : NS + ".b" は、両方の id を候補にする
+            ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
+            values = evaluator.eachIfBranch(() -> evaluator.eval(arg, ctx));
         } catch (RuntimeException | StackOverflowError e) {
             evaluator.takeGuessed();
+            evaluator.takeBranched();
             return List.of();
         }
-        return evaluator.takeGuessed() ? List.of() : List.of(value);
+        boolean guessed = evaluator.takeGuessed();
+        boolean branched = evaluator.takeBranched();
+        return guessed || branched ? List.of() : values;
     }
 
     /** scope の式の型が mapper なら、method の名前の文（namespace.id）。 */

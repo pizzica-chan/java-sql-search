@@ -23,7 +23,8 @@ import org.junit.jupiter.api.io.TempDir;
  * JDBC と Spring の JdbcTemplate に渡した SQL を文にし、呼んだ場所を呼び出し元にすることを確かめる。
  * フィールドの JdbcTemplate、親クラスのフィールド、getJdbcTemplate()、NamedParameterJdbcTemplate、JdbcClient、
  * Connection の prepareStatement と Statement の executeUpdate、KeyHolder で使うラムダの Connection、
- * 定数と + と StringBuilder でつないだ SQL、値の分からない SQL（警告に出す）、JDBC ではない execute（数えない）
+ * 定数と + と StringBuilder でつないだ SQL、コンストラクターなどでフィールドに代入した SQL と条件演算子、
+ * 値の分からない SQL（警告に出す）、JDBC ではない execute、コールバックを渡す execute、SET 文、Mockito の置き換え（数えない）
  */
 class JdbcQueryTest {
 
@@ -173,6 +174,41 @@ class JdbcQueryTest {
                     }
                 }
                 """);
+        write("d/AttrDao.java", """
+                package d;
+                import org.springframework.jdbc.core.ConnectionCallback;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                import org.springframework.jdbc.core.StatementCallback;
+                public class AttrDao {
+                    private static final String REMOVE = "DELETE FROM attr WHERE id = ?";
+                    private static final String REMOVE_CITUS = "DELETE FROM attr_v WHERE id = ?";
+                    private static final String UNLINK = "DELETE FROM rel WHERE a = ? %s";
+                    private final JdbcTemplate jdbcTemplate;
+                    private final String removeQuery;
+                    private String unlinkQuery;
+                    private String customQuery;
+                    public AttrDao(JdbcTemplate jdbcTemplate, boolean citus) {
+                        this.jdbcTemplate = jdbcTemplate;
+                        this.removeQuery = citus ? REMOVE_CITUS : REMOVE;
+                    }
+                    void init() { unlinkQuery = String.format(UNLINK, "RETURNING *"); }
+                    public void setCustomQuery(String customQuery) { this.customQuery = customQuery; }
+                    public void remove() { jdbcTemplate.update(removeQuery, 1); }
+                    public void unlink() { jdbcTemplate.update(unlinkQuery, 1); }
+                    public void custom() { jdbcTemplate.update(customQuery); }
+                    public void run(String sql) {
+                        jdbcTemplate.execute((StatementCallback<Object>) stmt -> stmt.execute(sql));
+                        StatementCallback<Void> probe = stmt -> null;
+                        jdbcTemplate.execute(probe);
+                        jdbcTemplate.execute((ConnectionCallback<Long>) con -> 1L);
+                        jdbcTemplate.execute("SET search_path TO public");
+                    }
+                    public void stub() {
+                        when(jdbcTemplate.queryForObject(anyString(), eq(Long.class))).thenReturn(1L);
+                        verify(jdbcTemplate).update(captor.capture());
+                    }
+                }
+                """);
         write("d/Jobs.java", """
                 package d;
                 import java.sql.Connection;
@@ -227,6 +263,9 @@ class JdbcQueryTest {
                 Map.entry("ItemDao.prices", "SELECT items(R)"),
                 Map.entry("VisitDao.add", "INSERT visits(C)"),
                 Map.entry("VisitDao.tag", "INSERT app.tags(C)"),
+                // コンストラクターと初期化のメソッドでフィールドに代入した SQL。条件演算子は両方の側を文にする
+                Map.entry("AttrDao.remove", "DELETE attr_v(D), attr(D)"),
+                Map.entry("AttrDao.unlink", "DELETE rel(D)"),
                 // ストアドプロシージャを呼ぶ文。プロシージャの中で使うテーブルは分からない
                 Map.entry("VisitDao.archive", "SELECT "))), sqlByMethod);
         assertEquals("SELECT id, name, email FROM users ORDER BY name",
@@ -249,8 +288,11 @@ class JdbcQueryTest {
         // Executor の execute は数えない
         List<String> jdbc = result.warnings().stream().filter(w -> w.startsWith("JDBC か JdbcTemplate に")).toList();
         assertEquals(1, jdbc.size(), result.warnings()::toString);
-        assertTrue(jdbc.get(0).contains("合わせて 2 か所") && jdbc.get(0).contains("UserDao.java:40")
+        assertTrue(jdbc.get(0).contains("合わせて 3 か所") && jdbc.get(0).contains("UserDao.java:40")
                 && jdbc.get(0).contains("VisitDao.java:29"), jdbc.get(0));
+        // 引数を代入したフィールドの SQL は読まない。StatementCallback と ConnectionCallback、テーブルを使わない SET 文、
+        // テストで Mockito の anyString() や capture() を渡す式は、SQL を実行しないので数えない
+        assertTrue(jdbc.get(0).contains("AttrDao.java:21"), jdbc.get(0));
     }
 
     @Test

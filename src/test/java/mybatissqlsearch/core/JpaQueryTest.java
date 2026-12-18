@@ -276,6 +276,7 @@ class JpaQueryTest {
                 + "    var cq = em.getCriteriaBuilder().createQuery(UserAccount.class);\n"
                 + "    return em.createQuery(cq).getResultList(); }\n"
                 + "  public List<?> missing() { return em.createNamedQuery(\"User.nothing\").getResultList(); }\n"
+                + "  void stub() { when(em.createNativeQuery(anyString())).thenReturn(null); }\n"
                 + "}");
         write("s/UserService.java", "package s;\n"
                 + "public class UserService { private UserDao dao; public void run() { dao.byMail(\"x\"); } }");
@@ -289,7 +290,8 @@ class JpaQueryTest {
         // createNamedQuery は、名前付きクエリの文の呼び出し元にする
         assertEquals(List.of("UserDao.active"),
                 statement(r, "d.UserAccount.findActive").callers().stream().map(c -> c.method()).toList());
-        // Criteria API のクエリと、見つからない名前付きクエリは警告に出す
+        // Criteria API のクエリと、見つからない名前付きクエリは警告に出す。テストで Mockito の anyString() を渡して
+        // 置き換える式は、クエリを作らないので数えない
         // 警告のパスの区切りは OS のもの（Windows では \）なので、/ にそろえて比べる
         List<String> warnings = r.warnings().stream().map(w -> w.replace('\\', '/')).toList();
         assertTrue(warnings.stream().anyMatch(w -> w.contains("Criteria API") && w.contains("1 か所") && w.contains("s/UserDao.java:16")),

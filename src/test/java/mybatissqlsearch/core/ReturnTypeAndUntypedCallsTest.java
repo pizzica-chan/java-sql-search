@@ -67,6 +67,10 @@ class ReturnTypeAndUntypedCallsTest {
                     public Object held() { return holder.getLogMapper().findByHolder(); }
                     public Object untyped() { return factory.getBean("logMapper").findUntyped(); }
                     public void mock() { verify(factory.getBean("logMapper")).findUntyped(); }
+                    public void bdd() {
+                        then(factory.getBean("logMapper")).should().findUntyped();
+                        willReturn(null).given(factory.getBean("logMapper")).findUntyped();
+                    }
                 }
                 """);
         result = MapperScanner.load(dir, null, true);
@@ -93,7 +97,8 @@ class ReturnTypeAndUntypedCallsTest {
 
     @Test
     void untypedCallsAreWarned() {
-        // getBean("logMapper") の型は決まらないので呼び出し元には入れず、警告に出す。Mockito の verify(...) は数えない
+        // getBean("logMapper") の型は決まらないので呼び出し元には入れず、警告に出す。Mockito の verify(...) と、
+        // BDDMockito の then(...).should() と given(...) は数えない
         assertEquals(List.of(), callers("findUntyped"));
         List<String> warnings = result.warnings().stream().filter(w -> w.startsWith("型が決まらない式から")).toList();
         assertEquals(1, warnings.size(), result.warnings().toString());

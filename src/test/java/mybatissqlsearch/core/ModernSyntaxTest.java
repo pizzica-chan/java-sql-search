@@ -119,15 +119,20 @@ class ModernSyntaxTest {
     }
 
     @Test
-    void providerUsesOneValueAndSaysSo() {
+    void providerUsesOneValueOrEachSideAndSaysSo() {
         // 直す前は switch 式を ${switch(k) ...} のまま残していた
         assertEquals("SELECT * FROM one_t", statement("bySwitch").plainSql());
         assertEquals("SELECT * FROM first_t", statement("byYield").plainSql());
         assertEquals("SELECT * FROM yes_t", statement("byCondition").plainSql());
         assertEquals("SELECT * FROM archive_t", statement("annotated").plainSql());
-        for (String id : List.of("bySwitch", "byYield", "byCondition", "annotated")) {
+        for (String id : List.of("bySwitch", "byYield", "annotated")) {
             assertTrue(statement(id).notes().stream().anyMatch(n -> n.contains("ほかの値で使うテーブルと列は入っていません")),
                     id + ": " + statement(id).notes());
         }
+        // 条件演算子は、if と else と同じく側ごとに SQL を作り、両方のテーブルを入れる
+        SqlStatement byCondition = statement("byCondition");
+        assertEquals("yes_t(R), no_t(R)", byCondition.tables());
+        assertTrue(byCondition.notes().stream().anyMatch(n -> n.contains("2 通りの SQL")), byCondition.notes().toString());
+        assertTrue(byCondition.notes().stream().noneMatch(n -> n.contains("入っていません")), byCondition.notes().toString());
     }
 }

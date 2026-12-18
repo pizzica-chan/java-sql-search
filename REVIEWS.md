@@ -641,3 +641,14 @@
   - `MPJBaseMapper` を継承した型は、mybatis-plus-join の型と MyBatis-Plus の `BaseMapper` の型の 2 つとして見つける。共通の型を継承した型を探す処理（`LibraryMappers.withSubtypes`）は、調べた型を名前だけで覚えていたので、2 つ目の MyBatis-Plus の分を調べていなかった。名前とライブラリの組で覚えるようにした（`MybatisPlusCommonMapperTest`）
   - 芋道の文は 265 から 4901 に、呼び出し元は 357 から 24763 に増えた。RuoYi-Vue-Plus の結果は変わらなかった
 
+## 2026-12-18 ThingsBoard での JDBC と JPA の確認
+
+- 観点: 技術的な正しさ（調べ漏れと、誤った警告）
+- 範囲: ThingsBoard を読み込み、JDBC と `EntityManager` の読めない所の警告と、型が決まらない呼び出しの警告を 1 つずつ見た
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: JDBC の読めない所が 147、`EntityManager` が 18、型が決まらない呼び出しが 30 か所と出ていた。多くは SQL を実行しない所だった
+  - 初期値を書かないフィールドに、コンストラクターや初期化のメソッドで代入した SQL（`this.removeQuery = citus ? REMOVE_CITUS : REMOVE;`、`String.format(TEMPLATE, ...)`）を読んでいなかった。代入した値を読むようにした。引数を代入したもの（セッターなど）は、値が決まらないとする（`ExprEvaluator.fieldAssignments`）。`${...}` の値も、`final` のフィールドにコンストラクターで代入した値を読む（`VariableTracer`、`FieldAssignmentTest`）
+  - 条件演算子は、JDBC と JPA の SQL、Provider の SQL で、`if` と `else` と同じく分かれ道の側ごとに読むようにした。これまでは条件が成り立つ側だけを使い、もう一方のテーブルと列が入らなかった（`ModernSyntaxTest`、`JdbcQueryTest`）。SqlSession に渡す id も、条件演算子で選ぶ値を入れたローカル変数（`String id = f ? NS + "a" : NS + "b";`）なら、両方の文の呼び出しにする。これまでは id が決まらないとして警告に出していた（`FieldAssignmentTest`）
+  - `execute((StatementCallback<Object>) stmt -> ...)` のようにキャストしたコールバックや、コールバックの型の変数を渡す呼び出しを、値の分からない SQL として数えていた。`SET search_path TO public` のようなテーブルを使わない文も数えていた。どちらも数えないようにした
+  - テストで `when(jdbcTemplate.query(anyString(), ...))` や `when(em.createNativeQuery(anyString()))` のように Mockito で置き換える式を、値の分からない SQL として数えていた。BDDMockito の `then(dao).should().save(...)` と `willReturn(x).given(dao).find(...)` を、型が決まらない呼び出しとして警告していた。どちらも数えないようにした（`JpaQueryTest`、`ReturnTypeAndUntypedCallsTest`）
+  - JDBC の読めない所は 41、`EntityManager` は 2、型が決まらない呼び出しは 0 になった。残る JDBC の所は、ファイルから読んだ SQL、引数で受け取った SQL、実行するときに組み立てる検索の SQL など。ほかのアプリと芋道では、文と呼び出し元の数は変わらなかった

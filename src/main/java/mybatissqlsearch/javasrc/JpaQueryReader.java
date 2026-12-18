@@ -254,6 +254,10 @@ public final class JpaQueryReader {
     private void readEntityManagerCall(Path file, String[] lines, CompilationUnit unit,
                                        com.github.javaparser.ast.expr.MethodCallExpr call, List<ResolvedStatement> out,
                                        java.util.Set<Path> files, List<String> unreadable, List<String> unknownNames) {
+        if (JdbcQueryReader.isMockMatcher(call.getArgument(0))) {
+            // テストで when(entityManager.createNativeQuery(anyString())) のように置き換える式。クエリを作らない
+            return;
+        }
         int line = call.getBegin().map(p -> p.line).orElse(1);
         int endLine = call.getEnd().map(p -> p.line).orElse(line);
         TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);

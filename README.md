@@ -67,7 +67,7 @@ Provider のメソッドは実行しないで、ソースを読んで SQL を組
 - 文字列の組み立ては、`+` による連結、`+=`、`StringBuilder#append`、`StringJoiner#add`、`String.join`（`List.of` や `Arrays.asList` で並べた値を含む）、`String.format`、メソッドの戻り値を追う。メソッドに渡した値（`build("users")` の `"users"`）は、そのメソッドの引数の値として使う
 - 追うメソッドは同じクラスと外側のクラス、親クラスのメソッド、static import したメソッド、`SqlUtils.where(...)` のように型の名前で呼ぶほかのクラスの static メソッド。変数に入れたオブジェクトのメソッド（`helper.where()`）は追わない。親クラスのメソッドの中で呼ぶ `table()` のようなメソッドは、Java と同じく、Provider に指定したクラスで上書きしたものを使う
 - `if` の中で足す句もすべて含める。`if` と `else`（`else if` を含む）で別の句を足すときは、すべてつなげると文にならないので、分かれ道の側ごとに SQL を作り、そのすべてのテーブルと列を解析に含める。表示するのは、それぞれの `if` の最初の側を通った SQL
-- 条件演算子（`条件 ? a : b`）は条件が成り立つ側（`a`）の値を、switch 式は最初の case の値を使う。ほかの値で使うテーブルと列は入らないので、そのことを「注意」に表示する
+- 条件演算子（`条件 ? a : b`）は、`if` と `else` と同じく、分かれ道の側ごとに SQL を作る（`a ? x : b ? y : z` なら 3 通り）。switch 式は最初の case の値を使う。ほかの値で使うテーブルと列は入らないので、そのことを「注意」に表示する
 - enum の定数の `name()` と `final` のフィールド（`Sort.NAME.column`、`Sort.NAME.getColumn()`）は、[`${...}` に入る値](#-に入る値)と同じ規則で値を読む。enum の定数を入れたローカル変数（`Sort sort = Sort.NAME;` の `sort.column`。`var` で宣言したものを含む）も読む。値を 1 つに決めるので、あとで別の値を入れる変数は `${式}` の形で残す
 - メソッドの引数のように、ソースから値が決まらない部分は `${式}` の形で残す
 
@@ -107,7 +107,7 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 | `save`、`findById`、`findAll`、`deleteById` など、`JpaRepository` や `CrudRepository` から受け継ぐメソッド | エンティティのテーブルと列から、Spring Data JPA が実行する SQL を推定して文にする。`save` は INSERT と UPDATE、削除するメソッドは削除の前に読む SELECT も含め、多対多の関連の結合のテーブルにも書き込む。すべてのリポジトリに同じメソッドが並ばないように、Java のコードに呼び出し元が見つかったものだけを一覧に出す。`Repository` だけを継承して `findAll()` や `save` を書いたリポジトリでも、同じ SQL にする。Example、Specification、Querydsl で条件を渡す呼び出しの条件の列は入らない。Specification を渡す `update`（Spring Data JPA 4）は、主キーのほかのすべての列を更新する列の候補にする。Spring Data Envers の `findRevisions` などは、既定の名前の履歴のテーブル（「テーブル_AUD」と REVINFO）を読む文にする |
 | 共通のリポジトリ（`@NoRepositoryBean` を付けた `BaseRepository<T, ID>` など） | そこに書いた `@Query` やメソッドの名前のクエリは、継承したリポジトリごとに、そのエンティティのクエリとして読む。これも呼び出し元が見つかったものだけを一覧に出す |
 | リポジトリの部品（`UserRepositoryCustom` と、それを実装する `UserRepositoryImpl`） | 部品のインターフェースのメソッドは、メソッドの名前のクエリにしない。SQL は実装のクラスの `EntityManager` の呼び出しから読み、そのメソッドの呼び出しを「SQL の見つからない呼び出し」に数えない |
-| `EntityManager` と Hibernate の `Session` の `createQuery`、`createNativeQuery` | 渡した文字列を、Provider の SQL と同じ規則で読む（定数、連結、`StringBuilder` など）。`if` と `else` で足す文字列が分かれるときは、分かれ道の側ごとに SQL を作り、そのすべてのテーブルと列を解析に含める。文の namespace は呼んだクラス、id は `byMail@42` のように「メソッドの名前@行」になり、呼んだメソッドが呼び出し元になる。`createNamedQuery` を呼んだ所は、その名前付きクエリの文の呼び出し元にする |
+| `EntityManager` と Hibernate の `Session` の `createQuery`、`createNativeQuery` | 渡した文字列を、Provider の SQL と同じ規則で読む（定数、連結、`StringBuilder` など）。`if` と `else` か、条件演算子で文字列が分かれるときは、分かれ道の側ごとに SQL を作り、そのすべてのテーブルと列を解析に含める。テストで Mockito の `anyString()` などを渡して置き換える式（`when(em.createNativeQuery(anyString()))`）は数えない。文の namespace は呼んだクラス、id は `byMail@42` のように「メソッドの名前@行」になり、呼んだメソッドが呼び出し元になる。`createNamedQuery` を呼んだ所は、その名前付きクエリの文の呼び出し元にする |
 | `@NamedQuery`、`@NamedNativeQuery` | `UserRepository.findByEmail` のように、リポジトリのメソッドに対応する名前のクエリは、そのメソッドの文として読む。対応するメソッドの無いクエリは、エンティティのクラスを namespace にした文として読む。いくつものアプリを 1 つのフォルダに置いて、同じ名前のエンティティや名前付きクエリがいくつもあるときは、リポジトリのエンティティか、クエリを書いたファイルに近いフォルダのエンティティのものにする |
 | `@Procedure`、`@NamedStoredProcedureQuery`、`EntityManager` の `createStoredProcedureQuery` | ストアドプロシージャを呼ぶ文（`{call plus1inout(?)}`）にする。プロシージャの名前で検索できる。プロシージャの中で使うテーブルは分からない。`createNamedStoredProcedureQuery` を呼んだ所は、名前付きのストアドプロシージャの文の呼び出し元にする |
 | `orm.xml` の `named-query`、`named-native-query`、`named-stored-procedure-query` | ルートの要素が `entity-mappings` の XML を、ファイルの名前にかかわらず読む。エンティティは、`entity` 要素の `class` か、名前の最後の「.」の前（`User.byCity` なら `User`）で決める。決まらないときは、名前の最後の「.」の前を namespace にした文として読む。リポジトリのメソッドとの対応は `@NamedQuery` と同じ |
@@ -131,8 +131,9 @@ mapper も JPA も使わず、JDBC や Spring の `JdbcTemplate` に SQL を渡�
 | Spring の `JdbcClient` の `sql` | 渡した文字列を SQL にする |
 | Spring の `SimpleJdbcInsert` と `SimpleJdbcCall` の `execute`、`executeAndReturnKey` など | SQL を書かないので、変数に入れたところ（フィールドの初期値か、コンストラクターなどでの代入）で呼んだ `withTableName`、`withSchemaName`、`usingColumns`、`withProcedureName` から、Spring が作る SQL を推定する。`usingColumns` が無ければ、INSERT の列は実行するときに決まるので入らない（「注意」に表示する）。テーブルの名前が分からないときは警告に出す |
 | `jdbcTemplate.update(con -> con.prepareStatement(sql, ...), keyHolder)` | 型を書かないラムダの引数を `Connection` として、`prepareStatement` に渡した SQL を読む |
-| 渡す文字列 | `EntityManager` の `createNativeQuery` と同じく、定数、`+` でつないだ文字列、`StringBuilder` の `append` から読む。`if` と `else` で足す文字列が分かれるときは、分かれ道の側ごとに SQL を作る。`CREATE TABLE` などのテーブルを作る SQL は、mapper XML の `<update>` と同じく UPDATE の文にする |
+| 渡す文字列 | `EntityManager` の `createNativeQuery` と同じく、定数、`+` でつないだ文字列、`StringBuilder` の `append` から読む。初期値を書かないフィールドは、コンストラクターなどで代入した値から読む（引数を代入したものは読まない）。`if` と `else` か、条件演算子（`条件 ? a : b`）で文字列が分かれるときは、分かれ道の側ごとに SQL を作る。`CREATE TABLE` などのテーブルを作る SQL は、mapper XML の `<update>` と同じく UPDATE の文にする |
 | 呼んだ変数の型 | 変数やフィールドの宣言から決める。親クラスで宣言したフィールドのように宣言が見つからないときは、`jdbcTemplate` のような名前から決める |
+| SQL を渡さない呼び出し | `execute((StatementCallback<T>) stmt -> ...)` のようにコールバックを渡す呼び出し、`SET search_path TO public` のようなテーブルを使わない文、テストで Mockito の `anyString()` などを渡して置き換える式（`when(jdbcTemplate.query(anyString(), ...))`）は、文にせず、警告にも出さない |
 
 次のものはまだ読みません。
 
@@ -338,7 +339,7 @@ SQL に `${...}` が残った文では、mapper のメソッドの呼び出し�
 値として読むのは、次の式です。推測はしないので、ここに無い式は「値が決まらない」と表示します。
 
 - 文字列、数、真偽値のリテラル。`null` は、MyBatis と同じく空の文字列になる
-- `final` のフィールドの定数（同じクラス、ほかのクラス、static import、インターフェースの定数）と、enum の定数
+- `final` のフィールドの定数（同じクラス、ほかのクラス、static import、インターフェースの定数）と、enum の定数。初期値を書かない `final` のフィールドは、コンストラクターで代入した値を使う（`this.column = byAge ? "age" : "name";`）。引数を代入したもの（`this.column = column;`）は値が決まらないとする
 - それらを `+` でつないだ式、`toUpperCase()` などの文字列のメソッド、`String.format`（書式の `%s` と `%d`）、enum の `name()`。enum の型の変数の `kind.name()` はその enum のすべての定数を値の候補にする
 - enum の定数の `final` のフィールド（`Sort.NAME.column`）と、フィールドを返すだけのメソッド（`Sort.NAME.getColumn()`。Lombok の `@Getter` が作るものを含む）。値はフィールドの初期値か、コンストラクターでフィールドに入れる引数に定数が渡す値（`NAME("name")` の `"name"`）を使う。enum の型の変数（`sort.getColumn()`）は、すべての定数の値を候補にする。`var sort = Sort.NAME;` のように型を書かない変数も初期値の enum の型の変数として読む。定数ごとにメソッドを上書きしているものは、値が決まらないとする
 - 条件演算子（`条件 ? a : b`）と switch 式。すべての値が決まるときは、すべてを値の候補にする
@@ -506,7 +507,7 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 - MyBatis-Plus の `IService` と `ServiceImpl` を継承した型。受け継ぐメソッド（`getById`、`list`、`save` など）を呼んだ所は、型引数の mapper の文の呼び出し元にする。mapper の文を推定できないとき（テーブルを推定できないときなど）は、その呼び出しは呼び出し元、影響範囲、CRUD 表に出ない
 - SQL の見つからない mapper の呼び出し（[呼び出し元](#呼び出し元)）。mapper ごとに、呼んでいるメソッドと呼んでいる所を書く。この呼び出しで使うテーブルは検索と CRUD 表に出ない
 - 文の id の値が決まらない SqlSession の呼び出し（メソッドの戻り値や引数から組み立てた id と、条件演算子の片方の値）。その呼び出しは文の呼び出し元と影響範囲に入らない
-- 型が決まらない式から、文の id と同じ名前のメソッドを呼んでいる所のうち、式に mapper か dao の語があるもの（`factory.getBean("userMapper").findAll()` など）と、リフレクションで探すメソッドのうち、相手の型が決まらないもの（`dao.getClass().getMethod("insertList", List.class)` の `dao` が `Object` で、渡した所から型を決められないとき）。mapper の呼び出しなら、文の呼び出し元と影響範囲に入らない。Mockito の `verify(...)` と `when(...)` から呼ぶ所は、モックを確かめるだけで SQL を実行しないので数えない
+- 型が決まらない式から、文の id と同じ名前のメソッドを呼んでいる所のうち、式に mapper か dao の語があるもの（`factory.getBean("userMapper").findAll()` など）と、リフレクションで探すメソッドのうち、相手の型が決まらないもの（`dao.getClass().getMethod("insertList", List.class)` の `dao` が `Object` で、渡した所から型を決められないとき）。mapper の呼び出しなら、文の呼び出し元と影響範囲に入らない。Mockito の `verify(...)` と `when(...)`、BDDMockito の `then(...).should()` と `given(...)` から呼ぶ所は、モックを確かめるか置き換えるだけで SQL を実行しないので数えない
 - ストアドプロシージャと、FROM や JOIN に書いた関数の中で使うテーブルと列。テーブルと列の条件の検索、CRUD 表、列の使われ方の表に出ない（文の注意に、呼んでいる名前を表示する）
 
 SQL の見つからない mapper の呼び出しがあると、CRUD 表、列の使われ方の表、影響範囲の上の件数の行に「SQL の見つからない mapper の呼び出しが 6 か所あります」のような注記と「警告を見る」のボタンを表示します。読めなかったファイル（解析できない mapper XML や Java のソースなど）があるとき、ライブラリの型を継承した mapper かサービスのクラスがあるとき（「MyBatis-Plus が作る文（SQL がソースに無い文）のテーブルは、ここに入っていません。」）、Kotlin のソースがあるとき、列の使われ方の表で Example のクラスがあるとき、ストアドプロシージャか関数を呼ぶ文があるときも、注記を表示します。ストアドプロシージャか関数を呼ぶ文は、CRUD 表と列の使われ方の表では、テーブルと列の条件を除けば検索に一致する文を数えます。SQL の一覧と影響範囲では、そのうちテーブルと列の条件で外れた文を数えます。SQL の一覧の上には「この一覧に入っていない文があります。」と表示し、押すと同じ注記を読めます。

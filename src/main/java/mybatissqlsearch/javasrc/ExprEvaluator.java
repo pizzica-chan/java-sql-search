@@ -157,8 +157,9 @@ final class ExprEvaluator {
 
     /** {@link #eachIfBranch} で n 通りの値を読んだ文の注記 */
     static String ifBranchesNote(int n) {
-        return "if と else で足す文字列が分かれるので、分かれ道の側ごとに " + n + " 通りの SQL を作り、"
-                + "すべてのテーブルと列を解析に含めています。表示しているのは、それぞれの if の最初の側の SQL です。";
+        return "if と else か、条件演算子（条件 ? a : b）で文字列が分かれるので、分かれ道の側ごとに " + n
+                + " 通りの SQL を作り、すべてのテーブルと列を解析に含めています。表示しているのは、それぞれの分かれ道の"
+                + "最初の側の SQL です。";
     }
 
     /** if と else の両方で同じ変数に足すとき、index 番目の側だけを使うようにする。-1 で、すべての側を使う読み方に戻す */
@@ -215,8 +216,16 @@ final class ExprEvaluator {
             return eval(b.getLeft(), ctx) + eval(b.getRight(), ctx);
         }
         if (e instanceof ConditionalExpr c) {
+            if (ifBranch >= 0) {
+                // 分かれ道の側ごとに読むときは、a ? x : b ? y : z の x、y、z を、if と else の側と同じく順に使う
+                List<Expression> sides = conditionalSides(c);
+                ifBranches = Math.max(ifBranches, sides.size());
+                if (sides.size() > MAX_IF_BRANCHES) {
+                    branched = true;
+                }
+                return eval(sides.get(Math.min(ifBranch, sides.size() - 1)), ctx);
+            }
             // 実行時の条件は分からないので、条件が成り立つ側を使う
-            guessed = true;
             branched = true;
             return eval(c.getThenExpr(), ctx);
         }
@@ -249,6 +258,21 @@ final class ExprEvaluator {
             return evalCreation(o, ctx);
         }
         return unknown(e);
+    }
+
+    /** 条件演算子の値になる式。else の側の条件演算子は開く（a ? x : b ? y : z なら x、y、z） */
+    private static List<Expression> conditionalSides(ConditionalExpr c) {
+        List<Expression> out = new ArrayList<>();
+        Expression e = c;
+        while (e instanceof ConditionalExpr ce) {
+            out.add(ce.getThenExpr());
+            e = ce.getElseExpr();
+            while (e instanceof EnclosedExpr en) {
+                e = en.getInner();
+            }
+        }
+        out.add(e);
+        return out;
     }
 
     /** switch 式の最初の case の値（case 1 -> "a" の "a" か、ブロックの yield の値）。無ければ null */
@@ -980,10 +1004,102 @@ final class ExprEvaluator {
                             visiting.remove(v);
                         }
                     }
+                    if (v.getNameAsString().equals(name)) {
+                        return assignedFieldValue(name, v, type, unit);
+                    }
                 }
             }
         }
         return Optional.empty();
+    }
+
+    /**
+     * 初期値を書かないフィールドに、コンストラクターや @PostConstruct のメソッドで代入した値
+     * （this.query = citus ? Q_A : Q_B）。違う値を代入する所が複数あれば、最初の値を使い、ほかの値を捨てたことを記録する
+     */
+    private Optional<String> assignedFieldValue(String name, VariableDeclarator v, TypeDeclaration<?> type,
+                                                CompilationUnit unit) {
+        Optional<List<Expression>> values = fieldAssignments(name, type);
+        if (values.isEmpty() || values.get().isEmpty() || !visiting.add(v)) {
+            return Optional.empty();
+        }
+        try {
+            if (values.get().size() > 1) {
+                guessed = true;
+                branched = true;
+            }
+            return Optional.of(eval(values.get().get(0), new Ctx(unit, type, null)));
+        } finally {
+            visiting.remove(v);
+        }
+    }
+
+    /**
+     * 型 type のコンストラクターやメソッドで、フィールド name に = で代入した式（同じ式は 1 つにする）。代入する式が、
+     * そのメソッドの引数かローカル変数を値に使うとき（this.sql = sql のようなセッター）は、値がソースから決まらないので空
+     */
+    static Optional<List<Expression>> fieldAssignments(String name, TypeDeclaration<?> type) {
+        List<Expression> values = new ArrayList<>();
+        for (AssignExpr a : type.findAll(AssignExpr.class, a -> a.getOperator() == AssignExpr.Operator.ASSIGN)) {
+            Expression target = a.getTarget();
+            boolean plain = target instanceof NameExpr n && n.getNameAsString().equals(name);
+            boolean own = plain || target instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr
+                    && f.getNameAsString().equals(name);
+            if (!own || a.findAncestor(TypeDeclaration.class).orElse(null) != type) {
+                continue;
+            }
+            Optional<com.github.javaparser.ast.body.CallableDeclaration> at =
+                    a.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class);
+            if (at.isPresent() && usesOwnVariable(a.getValue(), at.get(), plain, name)) {
+                if (plain && declaresLocal(at.get(), name)) {
+                    // 同じ名前のローカル変数への代入。フィールドではない
+                    continue;
+                }
+                return Optional.empty();
+            }
+            if (values.stream().noneMatch(x -> x.equals(a.getValue()))) {
+                values.add(a.getValue());
+            }
+        }
+        return Optional.of(values);
+    }
+
+    /** メソッドかコンストラクターに、name の引数かローカル変数があるか */
+    private static boolean declaresLocal(com.github.javaparser.ast.body.CallableDeclaration<?> at, String name) {
+        return at.getParameters().stream().anyMatch(p -> p.getNameAsString().equals(name))
+                || !at.findAll(VariableDeclarator.class, d -> d.getNameAsString().equals(name)).isEmpty();
+    }
+
+    /**
+     * 式が、メソッドかコンストラクターの引数かローカル変数を値に使うか。plain なら、フィールドと同じ名前のローカル変数
+     * への代入かもしれないので、その名前のローカル変数か引数があるときも true
+     */
+    private static boolean usesOwnVariable(Expression value, com.github.javaparser.ast.body.CallableDeclaration<?> at,
+                                           boolean plain, String field) {
+        Set<String> own = new java.util.HashSet<>();
+        for (Object p : at.getParameters()) {
+            own.add(((com.github.javaparser.ast.body.Parameter) p).getNameAsString());
+        }
+        at.findAll(VariableDeclarator.class).forEach(d -> own.add(d.getNameAsString()));
+        if (plain && own.contains(field)) {
+            return true;
+        }
+        // 条件演算子の条件は値にならないので、引数を使ってもよい（citus ? Q_A : Q_B）
+        return value.findAll(NameExpr.class).stream()
+                .anyMatch(n -> own.contains(n.getNameAsString()) && !inCondition(n, value));
+    }
+
+    /** n が、root の中の条件演算子の条件に入っているか */
+    private static boolean inCondition(Node n, Node root) {
+        Node child = n;
+        while (child != root && child.getParentNode().isPresent()) {
+            Node parent = child.getParentNode().get();
+            if (parent instanceof ConditionalExpr c && c.getCondition() == child) {
+                return true;
+            }
+            child = parent;
+        }
+        return false;
     }
 
     private Optional<String> staticImportValue(String name, CompilationUnit unit) {
