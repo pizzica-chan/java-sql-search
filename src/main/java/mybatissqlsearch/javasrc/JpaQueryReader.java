@@ -118,12 +118,19 @@ public final class JpaQueryReader {
 
     /**
      * @param xmlFiles 読み込んだフォルダの XML。orm.xml（ルートが entity-mappings）の名前付きクエリを読む
+     * @param propertiesFiles 読み込んだフォルダの .properties。Spring Data JDBC の jdbc-named-queries.properties の
+     *                        名前付きクエリを読む
      */
-    public List<ResolvedStatement> read(List<Path> javaFiles, List<Path> xmlFiles) {
+    public List<ResolvedStatement> read(List<Path> javaFiles, List<Path> xmlFiles, List<Path> propertiesFiles) {
         Map<String, Named> named = new HashMap<>();
         List<Named> namedOrder = new ArrayList<>();
         for (Path file : xmlFiles) {
             readOrmXml(file, named, namedOrder);
+        }
+        for (Path file : propertiesFiles) {
+            if (file.getFileName().toString().equals(JDBC_NAMED_QUERIES)) {
+                readJdbcNamedQueries(file, named);
+            }
         }
         List<JavaSources.TypeLocation> repositories = new ArrayList<>();
         for (Path file : javaFiles) {
@@ -662,6 +669,7 @@ public final class JpaQueryReader {
             namedKeys.putIfAbsent(n.name(), namespace + "." + id);
             List<String> notes = new ArrayList<>();
             notes.add((n.file().toString().endsWith(".xml") ? "orm.xml"
+                    : n.file().toString().endsWith(".properties") ? JDBC_NAMED_QUERIES
                     : "エンティティ " + (n.entity() != null ? n.entity().entityName() : "")) + " に書いた名前付き"
                     + (procedure(n) ? "のストアドプロシージャ " : "クエリ ")
                     + n.name() + " を実行するメソッドです（" + sources.relative(n.file()) + ":" + n.start() + "）。");
@@ -835,6 +843,45 @@ public final class JpaQueryReader {
             }
         } else {
             warn.accept(sources.relative(n.file()) + ":" + n.start() + ": 名前付きクエリの名前が重複しています: " + n.name());
+        }
+    }
+
+    /** Spring Data JDBC が名前付きクエリを読むファイルの名前（既定は META-INF の下） */
+    private static final String JDBC_NAMED_QUERIES = "jdbc-named-queries.properties";
+
+    /**
+     * Spring Data JDBC の jdbc-named-queries.properties の名前付きクエリを読む。キーは「エンティティのクラスの単純名.メソッド名」、
+     * 値は SQL。リポジトリのメソッドの文としてだけ使うので、namedOrder には足さない
+     */
+    private void readJdbcNamedQueries(Path file, Map<String, Named> named) {
+        String text;
+        java.util.Properties props = new java.util.Properties();
+        try {
+            text = java.nio.file.Files.readString(file, java.nio.charset.StandardCharsets.UTF_8);
+            props.load(new java.io.StringReader(text));
+        } catch (java.io.IOException | IllegalArgumentException e) {
+            warn.accept(sources.relative(file) + ": 名前付きクエリのファイルを読めません: " + e.getMessage());
+            return;
+        }
+        String[] lines = text.split("\\r\\n|\\n|\\r", -1);
+        for (String key : props.stringPropertyNames()) {
+            String query = props.getProperty(key).trim();
+            if (query.isEmpty()) {
+                continue;
+            }
+            int line = 1;
+            for (int i = 0; i < lines.length; i++) {
+                String l = lines[i].stripLeading();
+                if (l.startsWith(key)
+                        && (l.length() == key.length() || "=: \t".indexOf(l.charAt(key.length())) >= 0)) {
+                    line = i + 1;
+                    break;
+                }
+            }
+            Named n = new Named(key, query, true, file, line, line, key + "=" + query, null);
+            if (named.putIfAbsent(key, n) != null) {
+                warn.accept(sources.relative(file) + ":" + line + ": 名前付きクエリの名前が重複しています: " + key);
+            }
         }
     }
 

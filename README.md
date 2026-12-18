@@ -138,14 +138,14 @@ Spring Data JDBC と Spring Data R2DBC のリポジトリも、JPA のリポジ�
 | ほかのクラスの型のフィールドと、そのリストや Map | 集約の中のエンティティにして、そのクラスのテーブルに書き込む。親の主キーを入れる列は `@MappedCollection` の `idColumn`、無ければ親のテーブルの名前にする。リストと Map の位置の列は `keyColumn`、無ければ「親のテーブル_key」にする。3 段の深さまで読む |
 | `@Embedded` のフィールドと、主キーのクラス（`@Id EmployeeId id`） | そのクラスのフィールドの列にする。`@Embedded` の `prefix` も付ける |
 | `@Query` | いつもデータベースの SQL として読む |
+| `jdbc-named-queries.properties` の名前付きクエリ | 「エンティティのクラスの単純名.メソッド名」（`LegoSet.findOld`）のキーの SQL を、そのメソッドの文として読む。Spring Data JDBC だけが読むファイル |
 | メソッドの名前のクエリ | JPA と同じ規則で SQL にする |
 | `save`、`findById`、`deleteById` などの受け継ぐメソッド | Spring Data JDBC は、`save` で集約の中のエンティティのテーブルの行を消して入れ直し、`findById` などで集約の中のエンティティのテーブルも読む。削除は、集約の中のエンティティのテーブルを先に消す。R2DBC は集約の中のエンティティを扱わないので、そのことを「注意」に表示する |
 
 次のものはまだ読みません。
 
-- `jdbc-named-queries.properties` に書いた名前付きクエリ
-- R2DBC の `DatabaseClient` の `sql` に渡した SQL
-- `pom.xml` も `build.gradle` も無く、import から決まらないリポジトリは JPA のリポジトリとして扱う。JPA のエンティティが 1 つも無ければ読まない
+- `pom.xml` も `build.gradle` も無く、import からストアが決まらないリポジトリ。JPA のリポジトリとして扱うので、JPA のエンティティが 1 つも無ければ読まない
+- 主キーのクラスの値を渡すメソッドの名前のクエリ（`findById(EmployeeId id)`）。主キーのクラスの列には分けない
 
 ## 対応する JDBC の書き方
 
@@ -155,7 +155,7 @@ mapper も JPA も使わず、JDBC や Spring の `JdbcTemplate` に SQL を渡�
 |---|---|
 | `java.sql` の `Connection` の `prepareStatement`、`prepareCall` と、`Statement` の `executeQuery`、`executeUpdate`、`execute`、`addBatch` | 渡した文字列を SQL にする。`ps.executeQuery()` のように引数の無い呼び出しは、`prepareStatement` で読んだので数えない |
 | Spring の `JdbcTemplate`、`NamedParameterJdbcTemplate` の `query`、`queryForObject`、`queryForList`、`update`、`batchUpdate`、`execute` など | 最初の引数の文字列を SQL にする。`:name` のパラメーターもそのまま読む。`JdbcDaoSupport` の `getJdbcTemplate()` から呼んだものも読む |
-| Spring の `JdbcClient` の `sql` | 渡した文字列を SQL にする |
+| Spring の `JdbcClient` の `sql`、R2DBC の `DatabaseClient` の `sql` | 渡した文字列を SQL にする |
 | Spring の `SimpleJdbcInsert` と `SimpleJdbcCall` の `execute`、`executeAndReturnKey` など | SQL を書かないので、変数に入れたところ（フィールドの初期値か、コンストラクターなどでの代入）で呼んだ `withTableName`、`withSchemaName`、`usingColumns`、`withProcedureName` から、Spring が作る SQL を推定する。`usingColumns` が無ければ、INSERT の列は実行するときに決まるので入らない（「注意」に表示する）。テーブルの名前が分からないときは警告に出す |
 | `jdbcTemplate.update(con -> con.prepareStatement(sql, ...), keyHolder)` | 型を書かないラムダの引数を `Connection` として、`prepareStatement` に渡した SQL を読む |
 | 渡す文字列 | `EntityManager` の `createNativeQuery` と同じく、定数、`+` でつないだ文字列、`StringBuilder` の `append` から読む。初期値を書かないフィールドは、コンストラクターなどで代入した値から読む（引数を代入したものは読まない）。`if` と `else` か、条件演算子（`条件 ? a : b`）で文字列が分かれるときは、分かれ道の側ごとに SQL を作る。`CREATE TABLE` などのテーブルを作る SQL は、mapper XML の `<update>` と同じく UPDATE の文にする |

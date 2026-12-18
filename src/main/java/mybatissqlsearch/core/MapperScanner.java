@@ -148,7 +148,7 @@ public final class MapperScanner {
         JpaEntities jpaEntities = new JpaEntities(sources, files.java(), jpaSnakeCase(files.properties()));
         JpaQueryReader jpaReader = new JpaQueryReader(sources, jpaEntities, warnings::add);
         report.accept("JPA のクエリを読み込み中");
-        resolved.addAll(jpaReader.read(files.java(), files.xml()));
+        resolved.addAll(jpaReader.read(files.java(), files.xml(), files.properties()));
         // JDBC と Spring の JdbcTemplate に渡した SQL
         JdbcQueryReader jdbcReader = new JdbcQueryReader(sources, warnings::add);
         report.accept("JDBC の SQL を読み込み中");

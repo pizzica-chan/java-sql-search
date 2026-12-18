@@ -39,6 +39,7 @@ import mybatissqlsearch.model.SqlStatement;
  *       addBatch に渡した文字列</li>
  *   <li>Spring の JdbcTemplate と NamedParameterJdbcTemplate の query、queryForObject、update、batchUpdate、execute などと、
  *       JdbcClient の sql に渡した文字列</li>
+ *   <li>Spring の R2DBC の DatabaseClient の sql に渡した文字列</li>
  *   <li>Spring の SimpleJdbcInsert の execute などと、SimpleJdbcCall の execute など。SQL は書かないので、変数に入れた
  *       ところで呼んだ withTableName や withProcedureName から、Spring が作る SQL を推定する</li>
  * </ul>
@@ -69,7 +70,8 @@ public final class JdbcQueryReader {
     private static final Set<String> CALL_TYPES = Set.of("SimpleJdbcCall", "SimpleJdbcCallOperations");
     private static final Set<String> CALL_METHODS = Set.of("execute", "executeFunction", "executeObject");
     /** 宣言の見つからない変数の名前から、Spring の型を推定する */
-    private static final Pattern TEMPLATE_NAME = Pattern.compile("(?i).*(jdbcTemplate|jdbcOperations|jdbcClient)");
+    private static final Pattern TEMPLATE_NAME = Pattern.compile(
+            "(?i).*(jdbcTemplate|jdbcOperations|jdbcClient|databaseClient)");
 
     /** SQL の文らしいか（JdbcTemplate の execute に渡したコールバックなどを除く） */
     private static final Pattern SQL_WORD = Pattern.compile(
@@ -118,7 +120,7 @@ public final class JdbcQueryReader {
     }
 
     /** 呼び出しの種類（Spring の型か java.sql の型か） */
-    private enum Kind { JDBC, SPRING, CLIENT, SIMPLE_INSERT, SIMPLE_CALL }
+    private enum Kind { JDBC, SPRING, CLIENT, R2DBC_CLIENT, SIMPLE_INSERT, SIMPLE_CALL }
 
     public List<ResolvedStatement> read(List<Path> javaFiles) {
         List<ResolvedStatement> out = new ArrayList<>();
@@ -126,7 +128,8 @@ public final class JdbcQueryReader {
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             // 親クラスのフィールドの jdbcTemplate を使うだけのファイルは、import が無い
-            if (!(text.contains("java.sql") || text.contains("jdbc") || text.contains("Jdbc"))) {
+            if (!(text.contains("java.sql") || text.contains("jdbc") || text.contains("Jdbc")
+                    || text.contains("DatabaseClient"))) {
                 continue;
             }
             Optional<CompilationUnit> unit;
@@ -165,7 +168,8 @@ public final class JdbcQueryReader {
             }
         }
         if (!unreadable.isEmpty()) {
-            warn.accept("JDBC か JdbcTemplate に値の分からない文字列を SQL として渡している所と、テーブルかプロシージャの名前の"
+            warn.accept("JDBC、JdbcTemplate、R2DBC の DatabaseClient などに値の分からない文字列を SQL として渡している所と、"
+                    + "テーブルかプロシージャの名前の"
                     + "分からない SimpleJdbcInsert か SimpleJdbcCall を実行している所が、合わせて " + unreadable.size()
                     + " か所あります（" + JpaQueryReader.places(unreadable) + "）。引数で受け取った SQL や、ファイルから読んだ SQL "
                     + "などです。その SQL のテーブルと列は、検索と CRUD 表に出ません");
@@ -200,6 +204,9 @@ public final class JdbcQueryReader {
         if (simpleCall && CALL_TYPES.contains(type)) {
             return Kind.SIMPLE_CALL;
         }
+        if (client && type.equals("DatabaseClient")) {
+            return Kind.R2DBC_CLIENT;
+        }
         return client && type.equals("JdbcClient") ? Kind.CLIENT : null;
     }
 
@@ -227,6 +234,9 @@ public final class JdbcQueryReader {
             }
             String word = m.group(1).toLowerCase(Locale.ROOT);
             boolean named = name.toLowerCase(Locale.ROOT).contains("named");
+            if (word.equals("databaseclient")) {
+                return "DatabaseClient";
+            }
             return word.equals("jdbcclient") ? "JdbcClient" : named ? "NamedParameterJdbcTemplate" : "JdbcTemplate";
         }
         String type = found.type();
@@ -295,7 +305,8 @@ public final class JdbcQueryReader {
         }
         List<String> notes = new ArrayList<>();
         String owner = kind == Kind.JDBC ? "JDBC の " + call.getNameAsString()
-                : kind == Kind.CLIENT ? "JdbcClient の sql" : "JdbcTemplate の " + call.getNameAsString();
+                : kind == Kind.CLIENT ? "JdbcClient の sql"
+                : kind == Kind.R2DBC_CLIENT ? "R2DBC の DatabaseClient の sql" : "JdbcTemplate の " + call.getNameAsString();
         notes.add(owner + " に渡した SQL です。");
         if (guessed) {
             notes.add("SQL の文字列に、ソースから値が決まらない部分があります。その部分は ${式} の形で残しました。");

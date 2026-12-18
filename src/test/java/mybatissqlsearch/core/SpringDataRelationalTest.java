@@ -51,11 +51,15 @@ class SpringDataRelationalTest {
                 + "import org.springframework.data.jdbc.repository.query.Query;\n"
                 + "public interface LegoSetRepository extends CrudRepository<LegoSet, Long> {\n"
                 + "  @Query(\"select * from lego_sets where set_name = :name\") LegoSet byName(String name);\n"
-                + "  java.util.List<LegoSet> findBySetName(String name); }");
+                + "  java.util.List<LegoSet> findBySetName(String name);\n"
+                + "  java.util.List<LegoSet> findOld(int age); }");
+        // Spring Data JDBC の名前付きクエリ。キーは「エンティティのクラスの単純名.メソッド名」
+        write("src/main/resources/META-INF/jdbc-named-queries.properties",
+                "# 古いセット\nLegoSet.findOld=SELECT * FROM lego_sets \\\n  WHERE MIN > :age\n");
         write("a/LegoService.java", "package a;\n"
                 + "public class LegoService { private LegoSetRepository repo;\n"
                 + "  void run(LegoSet s) { repo.save(s); repo.findById(1L); repo.deleteById(1L); repo.byName(\"x\");\n"
-                + "    repo.findBySetName(\"x\"); } }");
+                + "    repo.findBySetName(\"x\"); repo.findOld(3); } }");
         LoadResult r = MapperScanner.load(dir, null, true);
         SqlStatement save = statement(r, "a.LegoSetRepository.save");
         assertEquals(SqlStatement.Source.SPRING_DATA_JDBC, save.source());
@@ -74,6 +78,10 @@ class SpringDataRelationalTest {
         assertEquals("select * from lego_sets where set_name = :name", sql(r, "a.LegoSetRepository.byName"));
         assertEquals(SqlStatement.Source.SPRING_DATA_JDBC, statement(r, "a.LegoSetRepository.byName").source());
         assertEquals("SELECT x.* FROM lego_sets x WHERE x.set_name = ?1", sql(r, "a.LegoSetRepository.findBySetName"));
+        SqlStatement old = statement(r, "a.LegoSetRepository.findOld");
+        assertEquals("SELECT * FROM lego_sets WHERE MIN > :age", sql(r, "a.LegoSetRepository.findOld"));
+        assertTrue(old.notes().stream().anyMatch(n -> n.contains("jdbc-named-queries.properties")
+                && n.endsWith(":2）。")), old.notes().toString());
     }
 
     @Test

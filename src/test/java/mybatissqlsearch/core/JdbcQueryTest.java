@@ -22,6 +22,7 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * JDBC と Spring の JdbcTemplate に渡した SQL を文にし、呼んだ場所を呼び出し元にすることを確かめる。
  * フィールドの JdbcTemplate、親クラスのフィールド、getJdbcTemplate()、NamedParameterJdbcTemplate、JdbcClient、
+ * R2DBC の DatabaseClient、
  * Connection の prepareStatement と Statement の executeUpdate、KeyHolder で使うラムダの Connection、
  * 定数と + と StringBuilder でつないだ SQL、コンストラクターなどでフィールドに代入した SQL と条件演算子、
  * 値の分からない SQL（警告に出す）、JDBC ではない execute、コールバックを渡す execute、SET 文、Mockito の置き換え（数えない）
@@ -117,9 +118,11 @@ class JdbcQueryTest {
                 import java.sql.Statement;
                 import javax.sql.DataSource;
                 import org.springframework.jdbc.core.simple.JdbcClient;
+                import org.springframework.r2dbc.core.DatabaseClient;
                 public class ItemDao {
                     private DataSource dataSource;
                     private JdbcClient jdbcClient;
+                    private DatabaseClient databaseClient;
                     public String name(long id) throws Exception {
                         try (Connection conn = dataSource.getConnection();
                              PreparedStatement ps = conn.prepareStatement("SELECT name FROM items WHERE id = ?")) {
@@ -138,6 +141,9 @@ class JdbcQueryTest {
                     }
                     public Object prices() {
                         return jdbcClient.sql("SELECT id, price FROM items").query().listOfRows();
+                    }
+                    public Object restock() {
+                        return databaseClient.sql("UPDATE stock SET qty = 10 WHERE qty = 0").fetch().rowsUpdated();
                     }
                 }
                 """);
@@ -261,6 +267,8 @@ class JdbcQueryTest {
                 // DELETE と UPDATE の 2 つの文
                 Map.entry("ItemDao.purge", "DELETE items(D) / UPDATE stock(U), items(R)"),
                 Map.entry("ItemDao.prices", "SELECT items(R)"),
+                // R2DBC の DatabaseClient
+                Map.entry("ItemDao.restock", "UPDATE stock(U)"),
                 Map.entry("VisitDao.add", "INSERT visits(C)"),
                 Map.entry("VisitDao.tag", "INSERT app.tags(C)"),
                 // コンストラクターと初期化のメソッドでフィールドに代入した SQL。条件演算子は両方の側を文にする
@@ -286,7 +294,7 @@ class JdbcQueryTest {
         assertEquals(4, result.statements().stream().filter(query::matches).count());
         // 引数で受け取った SQL を渡す jdbc.execute(sql) と、引数で受け取ったテーブルの SimpleJdbcInsert は警告に出す。
         // Executor の execute は数えない
-        List<String> jdbc = result.warnings().stream().filter(w -> w.startsWith("JDBC か JdbcTemplate に")).toList();
+        List<String> jdbc = result.warnings().stream().filter(w -> w.startsWith("JDBC、JdbcTemplate、R2DBC の DatabaseClient などに")).toList();
         assertEquals(1, jdbc.size(), result.warnings()::toString);
         assertTrue(jdbc.get(0).contains("合わせて 3 か所") && jdbc.get(0).contains("UserDao.java:40")
                 && jdbc.get(0).contains("VisitDao.java:29"), jdbc.get(0));

@@ -664,4 +664,6 @@
   - Spring Data JDBC と R2DBC のエンティティを Spring Data Relational の規則で読み、集約の中のエンティティ、主キーのクラス、`@Embedded` の列を含めた文にした（`JpaEntities.relational`、`SpringDataMethods`、`SpringDataRelationalTest`）。`@Query` はいつも SQL として読む
   - `example.springdata/jdbc/...` のように「.」を含むフォルダに置いたクラスを、そのパッケージのクラスとして見つけられなかった。同じフォルダの名前として扱うようにした（`JavaSources.hasTypeFile`）
   - spring-data-examples の文は 6323 から 6256 に、呼び出し元は 4603 から 4498 になった（誤った文が減り、jdbc と r2dbc の文が増えた）。ほかの 12 のアプリでは、文と呼び出し元の数は変わらなかった
-  - まだ読まないもの: `jdbc-named-queries.properties` の名前付きクエリ、R2DBC の `DatabaseClient` に渡した SQL、主キーのクラスの型の引数を渡すメソッドの名前のクエリ（`findById(EmployeeId id)` は主キーの列に分けない）
+  - R2DBC の `DatabaseClient` の `sql` に渡した SQL も、JdbcClient と同じく文にした（`JdbcQueryTest`）
+  - Spring Data JDBC の `jdbc-named-queries.properties` の名前付きクエリを、リポジトリのメソッドの文として読むようにした
+  - まだ読まないもの: 主キーのクラスの型の引数を渡すメソッドの名前のクエリ（`findById(EmployeeId id)` は主キーの列に分けない）
