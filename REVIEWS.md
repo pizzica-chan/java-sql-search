@@ -730,3 +730,5 @@
   - MySQL の `UPDATE users u JOIN orders o ON ... SET total = 1` で、CRUD 表に users だけを更新するテーブルとして出していた。ほかのソースは見ておらず、UPDATE の直後のテーブルを決め打ちしていた。テーブルを付けない列は、どのテーブルの列か SQL だけでは決まらないので、JOIN したテーブルをすべて更新の候補にした。列にテーブルを付けたときは、そのテーブルだけを更新とし、JOIN しただけのテーブルは読むテーブルにした（`SqlAnalyzer`、`SqlAnalyzerTest`）
   - 「ファイル全体」で、選んでいる文の札のヒントが「右上に表示している文です。」で、どこを指すのか分からなかった。選んでいる文で、テーブルや列はこの欄の上に出していると書いた
   - 一覧で、MyBatis の XML の文には書き方の札を出していなかった。どの行にも「MyBatis XML」「JPA」などの札を出し、押すとその書き方の文に絞り込むようにした。MyBatis で実行する文をまとめて探す `source:mybatis` を足した（`SqlStatement.Source`、`SearchQuery`、`SamplesTest`）
+  - JPQL の `b.author.name` のように関連をたどる式を、LEFT JOIN でつないでいた。JPA の決まり（パスの式は内部結合）と Hibernate の SQL に合わせて INNER JOIN にした。Spring Data JPA がメソッドの名前から作るクエリは、null にできる関連を LEFT JOIN でつなぐので、そのままにした（`Jpql`、`JpaQueryTest`）
+  - CSV の「書いた場所」の列は「MyBatis XML」や「JPA」などを出すので「書き方」にした。並べ方や欄の幅によっては右にない欄を「右の欄」と書いていたヒントを、欄の名前で書いた

@@ -327,7 +327,7 @@ public final class JpaQueryReader {
         if (!others.isEmpty()) {
             List<String> variants = new ArrayList<>(s.resolved().variants());
             for (String other : others) {
-                variants.add(toSql(other, nativeQuery, null, file, notes));
+                variants.add(toSql(other, nativeQuery, null, file, notes, false));
             }
             notes.add(ExprEvaluator.ifBranchesNote(variants.size()));
             s = new ResolvedStatement(s.file(), s.relativePath(), s.namespace(), s.id(), s.type(), s.databaseId(),
@@ -696,7 +696,7 @@ public final class JpaQueryReader {
             notes.add("Near と Within のベクトル検索の条件は、" + DerivedQuery.VECTOR_DISTANCE + " という関数で書きました。"
                     + "実際の関数（cosine_distance など）は、Score の型とデータベースで決まります。");
         }
-        return statement(file, namespace, id, jpql, false, null, entity, start, end, raw, notes);
+        return statement(file, namespace, id, jpql, false, null, entity, start, end, raw, notes, true);
     }
 
     /** 同じ名前のメソッドの文を 1 つにまとめる。SQL が違えば、両方の SQL を文の SQL にする */
@@ -964,10 +964,17 @@ public final class JpaQueryReader {
     private ResolvedStatement statement(Path file, String namespace, String id, String query, boolean nativeQuery,
                                         String countQuery, JpaEntities.Entity entity, int start, int end, String raw,
                                         List<String> notes) {
-        String sql = toSql(query, nativeQuery, entity, file, notes);
+        return statement(file, namespace, id, query, nativeQuery, countQuery, entity, start, end, raw, notes, false);
+    }
+
+    /** derived なら、メソッドの名前から作るクエリ（関連をたどる式を LEFT JOIN でつなぐ） */
+    private ResolvedStatement statement(Path file, String namespace, String id, String query, boolean nativeQuery,
+                                        String countQuery, JpaEntities.Entity entity, int start, int end, String raw,
+                                        List<String> notes, boolean derived) {
+        String sql = toSql(query, nativeQuery, entity, file, notes, derived);
         List<String> variants = new ArrayList<>(List.of(sql));
         if (countQuery != null) {
-            String count = toSql(countQuery, nativeQuery, entity, file, notes);
+            String count = toSql(countQuery, nativeQuery, entity, file, notes, false);
             variants.add(count);
             notes.add("ページ分けの件数を数える countQuery（" + count + "）のテーブルと列も、解析に含めています。");
         }
@@ -984,7 +991,8 @@ public final class JpaQueryReader {
     private static final java.util.regex.Pattern LIKE_WILDCARD = java.util.regex.Pattern.compile(
             "(?i)(\\bLIKE\\s*)(?:%(\\?\\d*|:[A-Za-z_]\\w*)%?|(?=[:?])(\\?\\d*|:[A-Za-z_]\\w*)%)");
 
-    private String toSql(String query, boolean nativeQuery, JpaEntities.Entity entity, Path file, List<String> notes) {
+    private String toSql(String query, boolean nativeQuery, JpaEntities.Entity entity, Path file, List<String> notes,
+                         boolean derived) {
         String text = query;
         if (entity != null) {
             text = ENTITY_NAME.matcher(text).replaceAll(java.util.regex.Matcher.quoteReplacement(
@@ -1011,7 +1019,7 @@ public final class JpaQueryReader {
         if (nativeQuery) {
             return SqlText.format(text.replaceAll("[:?]#\\{(?:[^{}]|\\{[^{}]*\\})*\\}", "?"));
         }
-        Jpql.Result r = Jpql.toSql(entities, text, entity, file);
+        Jpql.Result r = Jpql.toSql(entities, text, entity, file, derived);
         for (String note : r.notes()) {
             if (!notes.contains(note)) {
                 notes.add(note);

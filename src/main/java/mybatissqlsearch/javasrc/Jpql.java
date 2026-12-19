@@ -75,20 +75,36 @@ public final class Jpql {
     private final JpaEntities.Entity preferred;
     private final java.nio.file.Path near;
 
-    private Jpql(JpaEntities entities, String jpql, JpaEntities.Entity preferred, java.nio.file.Path near) {
+    /** 関連をたどる式でつなぐ JOIN（JPQL では INNER JOIN、Spring Data のメソッドの名前から作るクエリでは LEFT JOIN） */
+    private final String implicitJoin;
+
+    private Jpql(JpaEntities entities, String jpql, JpaEntities.Entity preferred, java.nio.file.Path near,
+                 boolean outerImplicitJoins) {
         this.entities = entities;
         this.tokens = tokenize(jpql);
         this.preferred = preferred;
         this.near = near;
+        this.implicitJoin = outerImplicitJoins ? " LEFT JOIN " : " INNER JOIN ";
     }
 
     /**
      * JPQL を SQL に置き換える。いくつものアプリを 1 つのフォルダに置いて、同じ名前のエンティティがいくつもあるときは、
-     * preferred か、near のファイルに近いエンティティにする
+     * preferred か、near のファイルに近いエンティティにする。関連をたどる式（b.author.name）は、JPA の決まりのとおり
+     * INNER JOIN でつなぐ
      */
     public static Result toSql(JpaEntities entities, String jpql, JpaEntities.Entity preferred,
                                java.nio.file.Path near) {
-        Jpql j = new Jpql(entities, jpql.replaceAll("[:?]#\\{(?:[^{}]|\\{[^{}]*\\})*\\}", "?"), preferred, near);
+        return toSql(entities, jpql, preferred, near, false);
+    }
+
+    /**
+     * JPQL を SQL に置き換える。outerImplicitJoins なら、関連をたどる式を LEFT JOIN でつなぐ。Spring Data JPA が
+     * メソッドの名前から作るクエリは、null にできる関連を LEFT JOIN でつなぐ
+     */
+    public static Result toSql(JpaEntities entities, String jpql, JpaEntities.Entity preferred,
+                               java.nio.file.Path near, boolean outerImplicitJoins) {
+        Jpql j = new Jpql(entities, jpql.replaceAll("[:?]#\\{(?:[^{}]|\\{[^{}]*\\})*\\}", "?"), preferred, near,
+                outerImplicitJoins);
         return j.translate();
     }
 
@@ -351,7 +367,7 @@ public final class Jpql {
         return curAlias;
     }
 
-    /** 関連をたどる式のために、関連先のテーブルを LEFT JOIN で足し、その別名を返す */
+    /** 関連をたどる式のために、関連先のテーブルを JOIN で足し、その別名を返す */
     private String implicitJoin(Item owner, String alias, JpaEntities.Entity entity, JpaEntities.Field f,
                                 JpaEntities.Entity target) {
         String key = alias + "." + f.name();
@@ -364,7 +380,7 @@ public final class Jpql {
         StringBuilder sb = new StringBuilder();
         String cond = joinCondition(alias, entity, f, joined, target, sb);
         int at = owner.aliasIndex >= 0 ? owner.aliasIndex : owner.itemIndex;
-        after.computeIfAbsent(at, k -> new StringBuilder()).append(" LEFT JOIN ").append(target.table()).append(' ')
+        after.computeIfAbsent(at, k -> new StringBuilder()).append(implicitJoin).append(target.table()).append(' ')
                 .append(joined).append(" ON ").append(cond);
         return joined;
     }

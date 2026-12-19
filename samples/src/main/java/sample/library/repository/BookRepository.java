@@ -14,7 +14,7 @@ public interface BookRepository extends JpaRepository<Book, Long> {
     /** メソッドの名前から作るクエリ。title の LIKE の条件になる */
     List<Book> findByTitleContainingOrderByPublishedYearDesc(String word);
 
-    /** JPQL。b.author.name のように関連をたどる式は、authors を LEFT JOIN でつなぐ */
+    /** JPQL。b.author.name のように関連をたどる式は、JPA の決まりのとおり authors を INNER JOIN でつなぐ */
     @Query("select b from Book b where b.author.name = :name")
     List<Book> findByAuthorName(@Param("name") String name);
 

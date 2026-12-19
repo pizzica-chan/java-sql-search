@@ -156,7 +156,7 @@
 | 文 | 呼び出し元 | 確かめる書き方 |
 |---|---|---|
 | `BookRepository.findByTitleContainingOrderByPublishedYearDesc` | `BookService.search` | メソッドの名前から作るクエリ。`title LIKE` の条件と `published_year` の ORDER BY になる |
-| `BookRepository.findByAuthorName` | `BookService.byAuthor` | `@Query` の JPQL。`b.author.name` は `authors` を LEFT JOIN でつないで、`author_name` の列にする |
+| `BookRepository.findByAuthorName` | `BookService.byAuthor` | `@Query` の JPQL。`b.author.name` は `authors` を INNER JOIN でつないで、`author_name` の列にする |
 | `BookRepository.countPublishedSince` | `BookService.countSince` | `@Query(nativeQuery = true)` の SQL |
 | `BookRepository.findById`、`save` | `BookService.find`、`BookService.register` | `JpaRepository` から受け継ぐメソッド。エンティティのテーブルと列から SQL を推定する。`save` は INSERT と UPDATE の 2 つの SQL になる |
 | `AuthorRepository.findByName` | `BookService.register` | フィールドの `name` を `@Column` に書いた `author_name` の列にする |

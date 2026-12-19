@@ -82,14 +82,18 @@ class JpaQueryTest {
                 + "@Query(\"select u from User u where u.address.zipCode = ?1\")\n"
                 + "List<UserAccount> byZip(String zip);\n"
                 + "@Modifying @Query(\"update User u set u.active = false where u.email = :m\")\n"
-                + "int deactivate(String m);");
+                + "int deactivate(String m);\n"
+                + "List<UserAccount> findByDepartmentName(String name);");
         LoadResult r = MapperScanner.load(dir, null, true);
         assertEquals("SELECT u.* FROM users u JOIN departments d ON d.id = u.dept_id WHERE d.name = :dept AND u.mail = :m",
                 sql(r, "byDept"));
         assertEquals("users(R), departments(R)", tables(r, "byDept"));
         // 関連をたどる式は、関連先のテーブルを結合する。主キーと比べるときは外部キーの列にする
-        assertEquals("select u.display_name, u_department.name from users u LEFT JOIN departments u_department"
+        assertEquals("select u.display_name, u_department.name from users u INNER JOIN departments u_department"
                 + " ON u_department.id = u.dept_id where u.dept_id = ?1", sql(r, "names"));
+        // JPQL の関連をたどる式は JPA の決まりのとおり INNER JOIN にし、Spring Data JPA がメソッドの名前から作るクエリは、
+        // null にできる関連を LEFT JOIN でつなぐ
+        assertTrue(sql(r, "findByDepartmentName").contains(" LEFT JOIN departments "), sql(r, "findByDepartmentName"));
         // 埋め込みのクラスのフィールドは、その列にする
         assertEquals("select u.* from users u where u.zip = ?1", sql(r, "byZip"));
         assertEquals("UPDATE", statement(r, "r.UserRepository.deactivate").type());
