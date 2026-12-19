@@ -374,7 +374,9 @@ public final class Jpql {
                 JpaEntities.Field id = embedded == null ? cur.idField() : null;
                 String column = id != null && id.name().equals(name) && id.column() != null ? id.column()
                         : entities.physical(name);
-                if (embedded == null && (id == null || !id.name().equals(name)) && !"id".equals(name)) {
+                // m.${...} のように、ソースから値の決まらない式でフィールドを選ぶときは、${...} の値の注意だけにする
+                if (embedded == null && (id == null || !id.name().equals(name)) && !"id".equals(name)
+                        && !name.startsWith("$")) {
                     notes.add("エンティティ " + cur.entityName() + " にフィールド " + name + " が見つからないので、列の名前を "
                             + column + " と推定しました。");
                 }

@@ -622,4 +622,20 @@ class JpaQueryTest {
         assertEquals("customers(R), countries(R)", s.tables());
         assertTrue(s.notes().stream().noneMatch(n -> n.contains("分からない")), s.notes().toString());
     }
+
+    @Test
+    void unknownFieldNameFromArgument() throws Exception {
+        // order by u. + 引数 の、値の決まらないフィールドは、${...} の注意だけにし、見つからないフィールドの注意にしない
+        repository("");
+        write("s/SortDao.java", "package s; import jakarta.persistence.*; import java.util.List;\n"
+                + "public class SortDao {\n"
+                + "  @PersistenceContext private EntityManager em;\n"
+                + "  public List<?> sorted(String field) {\n"
+                + "    return em.createQuery(\"select u from User u order by u.\" + field).getResultList(); }\n"
+                + "}");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        SqlStatement s = statement(r, "s.SortDao.sorted@5");
+        assertEquals("users(R)", s.tables());
+        assertTrue(s.notes().stream().noneMatch(n -> n.contains("フィールド $")), s.notes().toString());
+    }
 }
