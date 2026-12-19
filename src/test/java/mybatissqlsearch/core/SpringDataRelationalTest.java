@@ -164,4 +164,35 @@ class SpringDataRelationalTest {
                 + " UPDATE employee SET name = ? WHERE organization = ? AND employee_number = ?",
                 sql(r, "example.app.e.EmployeeRepository.save"));
     }
+
+    @Test
+    void immutablesInterfaceEntity() throws Exception {
+        // Immutables の @Value.Immutable を付けたインターフェースのエンティティ。プロパティは抽象メソッドで書き、
+        // 実装のクラスは注釈処理で作るのでソースに無い
+        write("pom.xml", "<project><dependencies><dependency><artifactId>spring-boot-starter-data-jdbc</artifactId>"
+                + "</dependency></dependencies></project>");
+        write("i/Enigma.java", "package i; import java.util.List; import org.immutables.value.Value;\n"
+                + "import org.springframework.data.annotation.Id;\n"
+                + "import org.springframework.data.relational.core.mapping.*;\n"
+                + "@Value.Immutable @Table(\"ENIGMA\") public interface Enigma {\n"
+                + "  @Id Long getId(); String getModel(); boolean isActive();\n"
+                + "  @MappedCollection(idColumn = \"ENIGMA_ID\", keyColumn = \"ROTOR_KEY\") List<Rotor> getRotors();\n"
+                + "  default String label() { return getModel(); } static Enigma empty() { return null; } }");
+        write("i/Rotor.java", "package i; import org.immutables.value.Value;\n"
+                + "import org.springframework.data.relational.core.mapping.Table;\n"
+                + "@Value.Immutable @Table(\"ROTOR\") public interface Rotor { String getName(); char notch(); }");
+        write("i/EnigmaRepository.java", "package i; import org.springframework.data.repository.CrudRepository;\n"
+                + "public interface EnigmaRepository extends CrudRepository<Enigma, Long> {\n"
+                + "  Enigma findByModel(String model); }");
+        write("i/Svc.java", "package i;\n"
+                + "class Svc { private EnigmaRepository repo;\n"
+                + "  void run(Enigma e) { repo.save(e); repo.findByModel(\"x\"); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("INSERT INTO ENIGMA (id, model, active) VALUES (?, ?, ?);"
+                + " UPDATE ENIGMA SET model = ?, active = ? WHERE id = ?; DELETE FROM ROTOR WHERE ENIGMA_ID = ?;"
+                + " INSERT INTO ROTOR (name, notch, ENIGMA_ID, ROTOR_KEY) VALUES (?, ?, ?, ?)",
+                sql(r, "i.EnigmaRepository.save"));
+        SqlStatement find = statement(r, "i.EnigmaRepository.findByModel");
+        assertTrue(find.notes().stream().noneMatch(n -> n.contains("見つからない")), find.notes().toString());
+    }
 }

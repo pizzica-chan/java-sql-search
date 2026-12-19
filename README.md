@@ -134,7 +134,7 @@ Spring Data JDBC と Spring Data R2DBC のリポジトリも、JPA のリポジ�
 
 | 書き方 | 扱い |
 |---|---|
-| エンティティのクラス | Spring Data Relational の規則で読む。テーブルは `@Table`、無ければクラスの名前を `user_name` のようにした名前、列は `@Column`、無ければフィールドの名前を同じようにした名前にする。record のエンティティも読む。`@Transient` と `transient` と `static` のフィールドは列にしない |
+| エンティティのクラス | Spring Data Relational の規則で読む。テーブルは `@Table`、無ければクラスの名前を `user_name` のようにした名前、列は `@Column`、無ければフィールドの名前を同じようにした名前にする。record のエンティティも読む。Immutables の `@Value.Immutable` か AutoValue の `@AutoValue` を付けたインターフェースと抽象クラスは、`String getModel();` のような抽象メソッドをプロパティにする。`@Transient` と `transient` と `static` のフィールドは列にしない |
 | ほかのクラスの型のフィールドと、そのリストや Map | 集約の中のエンティティにして、そのクラスのテーブルに書き込む。親の主キーを入れる列は `@MappedCollection` の `idColumn`、無ければ親のテーブルの名前にする。リストと Map の位置の列は `keyColumn`、無ければ「親のテーブル_key」にする。3 段の深さまで読む |
 | `@Embedded` のフィールドと、主キーのクラス（`@Id EmployeeId id`） | そのクラスのフィールドの列にする。`@Embedded` の `prefix` も付ける |
 | `@Query` | いつもデータベースの SQL として読む |

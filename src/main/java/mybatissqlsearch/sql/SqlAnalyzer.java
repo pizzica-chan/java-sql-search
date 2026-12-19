@@ -187,6 +187,17 @@ public final class SqlAnalyzer {
         try {
             return parseOnce(sql);
         } catch (Exception e) {
+            // MySQL の DELETE FROM a USING a JOIN b ... は、同じ意味の DELETE a FROM a JOIN b ... にして読む。
+            // PostgreSQL の DELETE FROM a USING b は、そのまま読める
+            Matcher using = MYSQL_DELETE_USING.matcher(sql);
+            if (using.find()) {
+                try {
+                    return parseOnce(using.group(1) + using.group(2).replace(".*", "") + " FROM "
+                            + sql.substring(using.end()));
+                } catch (Exception ignored) {
+                    // 次の方法を試す
+                }
+            }
             String cleaned = UNSUPPORTED_CLAUSES.matcher(sql).replaceAll(" ");
             if (cleaned.equals(sql)) {
                 throw e;
@@ -198,6 +209,10 @@ public final class SqlAnalyzer {
             }
         }
     }
+
+    /** MySQL の DELETE FROM 消す表 USING 表の並び（消す表の並びと、USING のあとの位置） */
+    private static final Pattern MYSQL_DELETE_USING = Pattern.compile(
+            "(?is)^(\\s*DELETE\\s+)FROM\\s+([\\w.$`\"*]+(?:\\s*,\\s*[\\w.$`\"*]+)*)\\s+USING\\s+");
 
     private static Parsed parseOnce(String sql) throws Exception {
         Prepared withNames = prepare(sql, true);

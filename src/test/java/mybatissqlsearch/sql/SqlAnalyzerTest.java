@@ -55,6 +55,21 @@ class SqlAnalyzerTest {
     }
 
     @Test
+    void mysqlDeleteUsingIsParsed() {
+        // MySQL の DELETE FROM 消す表 USING 表の並び。PostgreSQL の DELETE FROM a USING b とは別の書き方
+        SqlAnalysis mysql = analyze("DELETE FROM users USING users JOIN orders ON orders.uid = users.id"
+                + " WHERE orders.amount = 0", "DELETE");
+        assertTrue(mysql.parsed() && !mysql.heuristic(), mysql.error());
+        assertEquals("users(D), orders(R)", mysql.tablesLabel());
+        assertEquals(EnumSet.of(Clause.WHERE), mysql.columns().get("orders.amount"));
+        SqlAnalysis both = analyze("DELETE FROM users.*, orders USING users JOIN orders ON orders.uid = users.id",
+                "DELETE");
+        assertEquals("users(D), orders(RD)", both.tablesLabel());
+        SqlAnalysis postgres = analyze("DELETE FROM users u USING orders o WHERE o.uid = u.id", "DELETE");
+        assertEquals("users(D), orders(R)", postgres.tablesLabel());
+    }
+
+    @Test
     void mergeIsCreateAndUpdate() {
         SqlAnalysis a = analyze("MERGE INTO stock t USING incoming s ON (t.id = s.id) "
                 + "WHEN MATCHED THEN UPDATE SET t.qty = s.qty "

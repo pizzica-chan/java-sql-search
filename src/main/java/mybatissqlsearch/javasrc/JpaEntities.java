@@ -373,6 +373,21 @@ public final class JpaEntities {
                 relationalProperty(name, m.getType(), m.getAnnotations(), loc, ctx, table, out, children, childTypes);
             }
         }
+        // Immutables や AutoValue のように、インターフェースか抽象クラスの抽象メソッドでプロパティを書いたエンティティ
+        // （String getModel(); や String model();）。実装のクラスは注釈処理で作るので、ソースに無い
+        boolean abstractType = loc.type() instanceof ClassOrInterfaceDeclaration c
+                && (c.isInterface() || c.isAbstract() && generatedValue(c));
+        for (MethodDeclaration m : loc.type().getMethods()) {
+            if (!abstractType || m.getBody().isPresent() || m.isStatic() || m.isDefault()
+                    || !m.getParameters().isEmpty() || m.getType().isVoidType()
+                    || annotation(m.getAnnotations(), "Transient").isPresent()) {
+                continue;
+            }
+            String name = propertyName(m) != null ? propertyName(m) : m.getNameAsString();
+            if (!out.containsKey(name)) {
+                relationalProperty(name, m.getType(), m.getAnnotations(), loc, ctx, table, out, children, childTypes);
+            }
+        }
     }
 
     private void relationalProperty(String name, Type type, List<AnnotationExpr> anns, JavaSources.TypeLocation loc,
@@ -444,7 +459,13 @@ public final class JpaEntities {
     /** 集約の中のエンティティになるクラスか（enum とインターフェースは列の値にする） */
     private static boolean entityClass(JavaSources.TypeLocation loc) {
         return loc.type() instanceof com.github.javaparser.ast.body.RecordDeclaration
-                || loc.type() instanceof ClassOrInterfaceDeclaration c && !c.isInterface();
+                || loc.type() instanceof ClassOrInterfaceDeclaration c && (!c.isInterface() || generatedValue(c));
+    }
+
+    /** 注釈処理で実装のクラスを作る値の型（Immutables の @Value.Immutable、AutoValue の @AutoValue）か */
+    private static boolean generatedValue(ClassOrInterfaceDeclaration c) {
+        return c.getAnnotations().stream().map(a -> a.getName().getIdentifier())
+                .anyMatch(a -> a.equals("Immutable") || a.equals("AutoValue"));
     }
 
     private static String mark(TypeDeclaration<?> t) {
