@@ -732,3 +732,5 @@
   - 一覧で、MyBatis の XML の文には書き方の札を出していなかった。どの行にも「MyBatis XML」「JPA」などの札を出し、押すとその書き方の文に絞り込むようにした。MyBatis で実行する文をまとめて探す `source:mybatis` を足した（`SqlStatement.Source`、`SearchQuery`、`SamplesTest`）
   - JPQL の `b.author.name` のように関連をたどる式を、LEFT JOIN でつないでいた。JPA の決まり（パスの式は内部結合）と Hibernate の SQL に合わせて INNER JOIN にした。Spring Data JPA がメソッドの名前から作るクエリは、null にできる関連を LEFT JOIN でつなぐので、そのままにした（`Jpql`、`JpaQueryTest`）
   - CSV の「書いた場所」の列は「MyBatis XML」や「JPA」などを出すので「書き方」にした。並べ方や欄の幅によっては右にない欄を「右の欄」と書いていたヒントを、欄の名前で書いた
+  - Spring Data の例の `Order` のように、JPQL のキーワードと同じ名前のエンティティを読めず、テーブルを `Order` にしていた（実際は `SampleOrder`）。FROM などの後ろの語がエンティティの名前なら、キーワードでもエンティティにした。値が 1 つの埋め込みのクラス（`CustomerId`）と比べる式は、その列にした（`Jpql`、`JpaQueryTest`）
+  - Shopizer の `left join fetch c.billing cb left join fetch cb.country` のような、埋め込みのフィールドの結合を読めず、`COUNTRY` と `ZONE` のテーブルが文に入っていなかった（注意には出ていた）。埋め込みのフィールドの結合を取り除き、その中の関連を元のテーブルの列でつなぐようにした（`Jpql`、`JpaQueryTest`）

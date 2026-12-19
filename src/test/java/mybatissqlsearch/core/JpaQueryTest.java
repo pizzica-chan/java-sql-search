@@ -572,4 +572,54 @@ class JpaQueryTest {
         // 部品の実装で処理するメソッドと flush は、SQL の見つからない呼び出しにしない
         assertTrue(r.warnings().stream().noneMatch(w -> w.contains("SQL の見つからない")), r.warnings().toString());
     }
+
+    @Test
+    void entityNamedLikeKeywordAndSingleValueEmbeddable() throws Exception {
+        // Spring Data の例の、キーワードと同じ名前のエンティティ Order と、値が 1 つの埋め込みのクラス
+        write("o/CustomerId.java", "package o; import jakarta.persistence.*;\n"
+                + "@Embeddable public class CustomerId { private Long customerId; }");
+        write("o/Order.java", "package o; import jakarta.persistence.*;\n"
+                + "@Entity @Table(name = \"SampleOrder\") public class Order {\n"
+                + "  @Id @GeneratedValue private Long id; private CustomerId customer; }");
+        write("o/OrderRepository.java", "package o; import java.util.List;\n"
+                + "import org.springframework.data.repository.CrudRepository;\n"
+                + "import org.springframework.data.jpa.repository.Query;\n"
+                + "public interface OrderRepository extends CrudRepository<Order, Long> {\n"
+                + "  List<Order> findByCustomer(CustomerId id);\n"
+                + "  @Query(\"select o from Order o where o.customer = ?1 order by o.id\")\n"
+                + "  List<Order> sorted(CustomerId id); }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("SELECT x.* FROM SampleOrder x WHERE x.customer_id = ?1",
+                statement(r, "o.OrderRepository.findByCustomer").plainSql().replaceAll("\\s+", " "));
+        assertEquals("select o.* from SampleOrder o where o.customer_id = ?1 order by o.id",
+                statement(r, "o.OrderRepository.sorted").plainSql().replaceAll("\\s+", " "));
+        assertEquals("SampleOrder(R)", statement(r, "o.OrderRepository.sorted").tables());
+    }
+
+    @Test
+    void joinThroughEmbeddedField() throws Exception {
+        // Hibernate は埋め込みのフィールドも JOIN に書ける（Shopizer の left join fetch c.billing cb）。
+        // 埋め込みのクラスの中の関連は、元のテーブルの列で関連先のテーブルにつなぐ
+        write("e/Country.java", "package e; import jakarta.persistence.*;\n"
+                + "@Entity @Table(name = \"countries\")\n"
+                + "public class Country { @Id private Long id; private String isoCode; }");
+        write("e/Billing.java", "package e; import jakarta.persistence.*;\n"
+                + "@Embeddable public class Billing { private String city;\n"
+                + "  @ManyToOne @JoinColumn(name = \"billing_country_id\") private Country country; }");
+        write("e/Customer.java", "package e; import jakarta.persistence.*;\n"
+                + "@Entity @Table(name = \"customers\") public class Customer {\n"
+                + "  @Id private Long id; private String nick; @Embedded private Billing billing; }");
+        write("e/CustomerRepository.java", "package e; import java.util.List;\n"
+                + "import org.springframework.data.jpa.repository.*;\n"
+                + "public interface CustomerRepository extends JpaRepository<Customer, Long> {\n"
+                + "  @Query(\"select c from Customer c left join fetch c.billing cb left join fetch cb.country cbc\"\n"
+                + "      + \" where c.nick = ?1 and cb.city = ?2 and cbc.isoCode = ?3\")\n"
+                + "  Customer byNick(String n, String c, String i); }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        SqlStatement s = statement(r, "e.CustomerRepository.byNick");
+        assertEquals("select c.* from customers c left join countries cbc ON cbc.id = c.billing_country_id"
+                + " where c.nick = ?1 and c.city = ?2 and cbc.iso_code = ?3", s.plainSql().replaceAll("\\s+", " "));
+        assertEquals("customers(R), countries(R)", s.tables());
+        assertTrue(s.notes().stream().noneMatch(n -> n.contains("分からない")), s.notes().toString());
+    }
 }

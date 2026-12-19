@@ -103,9 +103,71 @@ public final class Jpql {
      */
     public static Result toSql(JpaEntities entities, String jpql, JpaEntities.Entity preferred,
                                java.nio.file.Path near, boolean outerImplicitJoins) {
-        Jpql j = new Jpql(entities, jpql.replaceAll("[:?]#\\{(?:[^{}]|\\{[^{}]*\\})*\\}", "?"), preferred, near,
-                outerImplicitJoins);
+        String text = jpql.replaceAll("[:?]#\\{(?:[^{}]|\\{[^{}]*\\})*\\}", "?");
+        // 埋め込みのフィールドの結合（JOIN c.billing cb）は、別名を元のパスに戻してから置き換える
+        for (int round = 0; round < 5; round++) {
+            String inlined = new Jpql(entities, text, preferred, near, outerImplicitJoins).inlineEmbeddedJoin();
+            if (inlined == null) {
+                break;
+            }
+            text = inlined;
+        }
+        Jpql j = new Jpql(entities, text, preferred, near, outerImplicitJoins);
         return j.translate();
+    }
+
+    /**
+     * 埋め込みのフィールドの結合（Hibernate の LEFT JOIN FETCH c.billing cb）を 1 つ取り除き、その別名を使う式を
+     * 元のパス（cb.country を c.billing.country）にした JPQL。埋め込みのフィールドの結合が無ければ null
+     */
+    private String inlineEmbeddedJoin() {
+        declare();
+        for (Item item : items) {
+            if (item.join || item.alias == null) {
+                continue;
+            }
+            item.entity = entities.byName(tokens.get(item.itemIndex).text(), preferred, near);
+        }
+        for (Item item : items) {
+            String[] parts = tokens.get(item.itemIndex).text().split("\\.");
+            Item owner = parts.length == 2 ? aliases.get(parts[0].toLowerCase(Locale.ROOT)) : null;
+            if (!item.join || item.alias == null || owner == null || owner == item || owner.entity == null) {
+                continue;
+            }
+            JpaEntities.Field f = owner.entity.field(parts[1]);
+            if (f == null || !f.embedded()) {
+                continue;
+            }
+            int start = item.itemIndex;
+            for (int k = start - 1; k >= 0; k--) {
+                Token t = tokens.get(k);
+                if (t.kind() == Kind.SPACE || t.is("JOIN") || t.is("FETCH") || t.is("LEFT") || t.is("INNER")
+                        || t.is("OUTER")) {
+                    start = k;
+                    if (t.kind() != Kind.SPACE && !t.is("FETCH") && !t.is("JOIN")) {
+                        continue;
+                    }
+                } else {
+                    break;
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            String prefix = item.alias + ".";
+            for (int k = 0; k < tokens.size(); k++) {
+                if (k >= start && k <= item.aliasIndex) {
+                    continue;
+                }
+                Token t = tokens.get(k);
+                if (t.kind() == Kind.WORD && t.text().startsWith(prefix)) {
+                    sb.append(owner.alias).append('.').append(parts[1]).append('.')
+                            .append(t.text().substring(prefix.length()));
+                } else {
+                    sb.append(t.text());
+                }
+            }
+            return sb.toString();
+        }
+        return null;
     }
 
     private Result translate() {
@@ -320,6 +382,13 @@ public final class Jpql {
             }
             if (f.embedded()) {
                 embedded = entities.embeddedFields(f);
+                if (last && embedded.size() == 1) {
+                    // 値が 1 つの埋め込みのクラス（CustomerId など）は、そのフィールドの列と比べる
+                    JpaEntities.Field only = embedded.values().iterator().next();
+                    if (only.column() != null && !only.relation() && !only.embedded()) {
+                        return curAlias + "." + only.column();
+                    }
+                }
                 if (embedded.isEmpty() || last) {
                     notes.add("埋め込みのフィールド " + name + " の列が分からないので、列の名前を推定しました。");
                     return join(curAlias, entities.physical(last ? name : parts[i + 1]), parts, i + 2);
@@ -422,7 +491,8 @@ public final class Jpql {
             if (j >= 0 && tokens.get(j).is("FETCH")) {
                 j = nextNonSpace(j + 1);
             }
-            if (j < 0 || tokens.get(j).kind() != Kind.WORD || KEYWORDS.contains(tokens.get(j).upper())) {
+            if (j < 0 || tokens.get(j).kind() != Kind.WORD
+                    || KEYWORDS.contains(tokens.get(j).upper()) && !keywordEntity(j)) {
                 fromList = false;
                 continue;
             }
@@ -450,6 +520,18 @@ public final class Jpql {
         }
     }
 
+    /**
+     * FROM などの後ろに書いた、キーワードと同じ名前のエンティティ（Spring Data の例の Order）か。
+     * 後ろが BY のとき（ORDER BY）は、エンティティにしない
+     */
+    private boolean keywordEntity(int index) {
+        int next = nextNonSpace(index + 1);
+        if (next >= 0 && tokens.get(next).is("BY")) {
+            return false;
+        }
+        return entities.byName(tokens.get(index).text(), preferred, near) != null;
+    }
+
     private void resolveItem(Item item) {
         String text = tokens.get(item.itemIndex).text();
         String[] parts = text.split("\\.");
@@ -458,6 +540,8 @@ public final class Jpql {
             JpaEntities.Entity cur = owner.entity;
             JpaEntities.Field f = null;
             java.util.Map<String, JpaEntities.Field> embedded = null;
+            // 元の別名のテーブルの列だけでたどる（あいだが埋め込みのフィールドだけの）関連か
+            boolean direct = true;
             for (int i = 1; i < parts.length && cur != null; i++) {
                 f = embedded != null ? embedded.get(parts[i]) : cur.field(parts[i]);
                 if (f == null) {
@@ -466,10 +550,11 @@ public final class Jpql {
                     embedded = entities.embeddedFields(f);
                 } else if (i < parts.length - 1) {
                     embedded = null;
+                    direct = false;
                     cur = f.relation() ? entities.byClass(f.target()) : null;
                 }
             }
-            if (f != null && f.relation() && entities.byClass(f.target()) != null && parts.length == 2) {
+            if (f != null && f.relation() && entities.byClass(f.target()) != null && direct) {
                 item.owner = owner.entity;
                 item.ownerAlias = owner.alias;
                 item.relation = f;
