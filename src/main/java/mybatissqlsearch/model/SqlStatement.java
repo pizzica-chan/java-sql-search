@@ -48,30 +48,43 @@ public record SqlStatement(
     /** 文を書いた場所の種類。 */
     public enum Source {
         /** mapper XML */
-        XML("XML"),
+        XML("MyBatis XML", "xml"),
         /** @Select などのアノテーション */
-        ANNOTATION("アノテーション"),
+        ANNOTATION("MyBatis アノテーション", "annotation"),
         /** @SelectProvider などの Provider クラス */
-        PROVIDER("Provider"),
+        PROVIDER("MyBatis Provider", "provider"),
         /** JPA（Spring Data JPA の @Query、メソッドの名前から作るクエリ、名前付きクエリ） */
-        JPA("JPA"),
+        JPA("JPA", "jpa"),
         /** JDBC と Spring の JdbcTemplate に渡した SQL */
-        JDBC("JDBC"),
+        JDBC("JDBC", "jdbc"),
         /** Spring Data JDBC のリポジトリ（@Query、メソッドの名前から作るクエリ、受け継ぐメソッド） */
-        SPRING_DATA_JDBC("Spring Data JDBC"),
+        SPRING_DATA_JDBC("Spring Data JDBC", "datajdbc"),
         /** Spring Data R2DBC のリポジトリ（@Query、メソッドの名前から作るクエリ、受け継ぐメソッド） */
-        SPRING_DATA_R2DBC("Spring Data R2DBC"),
+        SPRING_DATA_R2DBC("Spring Data R2DBC", "r2dbc"),
         /** MyBatis-Plus の BaseMapper から受け継ぐメソッド（selectById など）。エンティティから SQL を推定した文 */
-        MYBATIS_PLUS("MyBatis-Plus");
+        MYBATIS_PLUS("MyBatis-Plus", "mybatisplus");
 
         private final String label;
+        private final String keyword;
 
-        Source(String label) {
+        Source(String label, String keyword) {
             this.label = label;
+            this.keyword = keyword;
         }
 
+        /** 画面と CSV に出す名前 */
         public String label() {
             return label;
+        }
+
+        /** 絞り込みの条件 source: に書く値（source:jpa など） */
+        public String keyword() {
+            return keyword;
+        }
+
+        /** MyBatis で実行する文（mapper XML、アノテーション、Provider、MyBatis-Plus が作る文） */
+        public boolean mybatis() {
+            return this == XML || this == ANNOTATION || this == PROVIDER || this == MYBATIS_PLUS;
         }
     }
 

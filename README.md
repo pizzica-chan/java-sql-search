@@ -258,7 +258,8 @@ SQL の中の改行や連続する空白は 1 つの空白として扱うので�
 | `selcol:`、`group:`、`having:`、`order:`、`set:`、`value:` | SELECT の列の並び、GROUP BY、HAVING、ORDER BY、値を書き込む列（UPDATE の SET の左辺と INSERT の列の並び）、書き込む値の式（SET の右辺と VALUES）に列を書いた文 |
 | `col@where,order:users.id` | WHERE か ORDER BY に `users.id` を書いた文。`@` のあとに句の名前を `,` で区切って並べる |
 | `table:users\|accounts` | `users` か `accounts` を使う文 |
-| `source:xml`、`source:annotation`、`source:provider`、`source:java`、`source:jpa`、`source:datajdbc`、`source:r2dbc`、`source:jdbc`、`source:mybatisplus` | mapper XML の文、アノテーションの文、Provider の文、Java に書いたすべての文、JPA のクエリ、Spring Data JDBC のリポジトリの文、Spring Data R2DBC のリポジトリの文、JDBC と JdbcTemplate に渡した SQL、MyBatis-Plus の BaseMapper から受け継ぐメソッドの文（`source:mp` でもよい） |
+| `source:mybatis` | MyBatis で実行する文。mapper XML、アノテーション、Provider の文と、MyBatis-Plus が作る文。`-source:mybatis` で、JPA や JDBC などの MyBatis でない文に絞り込める |
+| `source:xml`、`source:annotation`、`source:provider`、`source:java`、`source:jpa`、`source:datajdbc`、`source:r2dbc`、`source:jdbc`、`source:mybatisplus` | MyBatis の mapper XML の文、MyBatis のアノテーションの文、MyBatis の Provider の文、Java に書いたすべての文、JPA のクエリ、Spring Data JDBC のリポジトリの文、Spring Data R2DBC のリポジトリの文、JDBC と JdbcTemplate に渡した SQL、MyBatis-Plus の BaseMapper から受け継ぐメソッドの文（`source:mp` でもよい）。一覧と詳細の文の書き方の札（「MyBatis XML」や「JPA」など）を押しても、その書き方の文に絞り込める |
 | `db:mysql`、`db:none` | databaseId が `mysql` の文、databaseId の無い文 |
 | `parse:ng` | 構文解析できなかった文 |
 | `called:no`、`called:yes` | Java のコードに呼び出し元が見つからない文、見つかった文 |

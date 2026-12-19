@@ -187,6 +187,11 @@ class SamplesTest {
         assertHits("source:mp", "selectById", "selectList", "insert", "updateById", "deleteById");
         assertHits("table:authors", "findByAuthorName", "findByName");
         assertHits("source:jdbc", "loansByTitle@23");
+        // source:mybatis は、mapper XML、アノテーション、Provider と、MyBatis-Plus が作る文
+        assertEquals(hits("source:xml").size() + hits("source:annotation").size() + hits("source:provider").size()
+                + hits("source:mp").size(), hits("source:mybatis").size());
+        assertCount("source:mybatis", 87);
+        assertCount("-source:mybatis", 15);
         assertHits("table:books table:loans", "titlesOnLoan@23", "loansByTitle@23");
         assertHits("update:loans", "updateById", "deleteById");
         assertHits("where:authors.author_name", "findByAuthorName", "findByName");

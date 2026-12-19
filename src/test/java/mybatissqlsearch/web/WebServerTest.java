@@ -410,7 +410,7 @@ class WebServerTest {
     void searchHitsCarrySourceAndTables() throws Exception {
         String body = get("/api/search?q=" + enc("source:provider table:account_history"), token).body();
         assertTrue(body.contains("\"total\":2"), body);
-        assertTrue(body.contains("\"sourceLabel\":\"Provider\""), body);
+        assertTrue(body.contains("\"sourceLabel\":\"MyBatis Provider\",\"sourceKey\":\"provider\""), body);
         assertTrue(body.contains("{\"name\":\"account_history\",\"ops\":\"D\"}"), body);
     }
 

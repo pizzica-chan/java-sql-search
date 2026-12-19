@@ -720,3 +720,13 @@
   - Spring Batch の DAO は、親クラスの `getJdbcClient()` が返す JdbcClient に、`getQuery(FIND)` で `%PREFIX%` をテーブル名の頭の文字（`BATCH_`）に置き換えた SQL を渡す。`getJdbcClient()` の戻り値の型を読んでいなかったので、JDBC の呼び出しと分からなかった。同じクラスか親クラスの、引数の無いメソッドの戻り値の型を見るようにした（`JdbcQueryReader`）
   - `StringUtils.replace(text, from, to)` と `String.replace(from, to)` の値を読んでいなかった。置き換える文字列が分かるときは置き換えた値にし、分からないときは分からない値にした（`ExprEvaluator`、`JdbcGetterReplaceTest`）
   - Spring Batch の文は 149 から 187 に、呼び出し元は 179 から 217 になった。値の分からない SQL を渡す 24 か所は、引数で受け取った SQL を渡す所などで、警告に出ている。ほかのアプリでは文と呼び出し元の数は変わらなかった
+
+## 2026-12-19 サンプルの画面での確認
+
+- 観点: 誤った断定と、画面の分かりにくさ
+- 範囲: samples を読み込んだ画面
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果:
+  - MySQL の `UPDATE users u JOIN orders o ON ... SET total = 1` で、CRUD 表に users だけを更新するテーブルとして出していた。ほかのソースは見ておらず、UPDATE の直後のテーブルを決め打ちしていた。テーブルを付けない列は、どのテーブルの列か SQL だけでは決まらないので、JOIN したテーブルをすべて更新の候補にした。列にテーブルを付けたときは、そのテーブルだけを更新とし、JOIN しただけのテーブルは読むテーブルにした（`SqlAnalyzer`、`SqlAnalyzerTest`）
+  - 「ファイル全体」で、選んでいる文の札のヒントが「右上に表示している文です。」で、どこを指すのか分からなかった。選んでいる文で、テーブルや列はこの欄の上に出していると書いた
+  - 一覧で、MyBatis の XML の文には書き方の札を出していなかった。どの行にも「MyBatis XML」「JPA」などの札を出し、押すとその書き方の文に絞り込むようにした。MyBatis で実行する文をまとめて探す `source:mybatis` を足した（`SqlStatement.Source`、`SearchQuery`、`SamplesTest`）

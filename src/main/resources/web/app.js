@@ -1405,7 +1405,7 @@ function describeFilter(term) {
   const value = t.slice(colon + 1).replace(/^"(.*)"$/, '$1');
   const v = value.toLowerCase();
   const fixed = {
-    source: { xml: 'mapper XML の文', annotation: 'アノテーションの文', provider: 'Provider の文', jpa: 'JPA のクエリ', datajdbc: 'Spring Data JDBC のリポジトリの文', r2dbc: 'Spring Data R2DBC のリポジトリの文', jdbc: 'JDBC と JdbcTemplate に渡した SQL', mybatisplus: 'MyBatis-Plus が作る文', mp: 'MyBatis-Plus が作る文', java: 'Java に書いた文' },
+    source: { mybatis: 'MyBatis で実行する文', xml: 'MyBatis の mapper XML の文', annotation: 'MyBatis のアノテーションの文', anno: 'MyBatis のアノテーションの文', provider: 'MyBatis の Provider の文', jpa: 'JPA のクエリ', datajdbc: 'Spring Data JDBC のリポジトリの文', r2dbc: 'Spring Data R2DBC のリポジトリの文', jdbc: 'JDBC と JdbcTemplate に渡した SQL', mybatisplus: 'MyBatis-Plus が作る文', mp: 'MyBatis-Plus が作る文', java: 'Java に書いた文' },
     parse: { ok: '構文解析できた文', ng: '構文解析できなかった文' },
     called: { yes: '呼び出し元が見つかった文', no: '呼び出し元が見つからない文' },
   };
@@ -1524,10 +1524,23 @@ function noHitsHelp() {
   return box;
 }
 
-/** 一覧の 3 行目: 書いた場所、databaseId、テーブルと操作 */
+/** 文の書き方（MyBatis の XML、JPA など）の札。押すと、同じ書き方の文に絞り込む */
+function setSourceTag(tag, d) {
+  const filter = () => addFilter('source', d.sourceKey);
+  tag.textContent = d.sourceLabel;
+  tag.className = 'tag src src-' + d.source;
+  tag.setAttribute('role', 'button');
+  tag.tabIndex = 0;
+  tag.title = `${d.sourceLabel} の文です。\n押すと、${describeFilter('source:' + d.sourceKey)}に絞り込みます（source:${d.sourceKey}）。`;
+  tag.onclick = (e) => { e.stopPropagation(); filter(); };
+  tag.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); filter(); } };
+  return tag;
+}
+
+/** 一覧の 3 行目: 文の書き方、databaseId、テーブルと操作 */
 function resultTags(h) {
   const row = el('div', { class: 'r3' });
-  if (h.source !== 'XML') row.append(el('span', { class: 'tag src-' + h.source, text: h.sourceLabel }));
+  row.append(setSourceTag(el('span'), h));
   if (h.databaseId) row.append(el('span', { class: 'tag db', text: h.databaseId, title: 'databaseId' }));
   if (h.heuristic) {
     row.append(el('span', { class: 'tag guess', text: '推定', title: '構文解析できなかったので、テーブルを FROM などの直後の名前から推定しています' }));
@@ -1898,8 +1911,7 @@ function showDetail(d) {
   badge.className = 'badge t-' + d.type;
   $('d-id').textContent = d.fullId;
   $('d-id').actTarget = { kind: 'statement', idx: ui.selectedIdx, fullId: d.fullId, path: d.relativePath };
-  $('d-source').textContent = d.sourceLabel;
-  $('d-source').className = 'tag src-' + d.source;
+  setSourceTag($('d-source'), d);
   $('d-db').hidden = !d.databaseId;
   $('d-db').textContent = d.databaseId ? 'databaseId: ' + d.databaseId : '';
   $('d-file').textContent = `${d.relativePath} : ${d.startLine}〜${d.endLine} 行`;
@@ -2065,7 +2077,7 @@ async function renderFileCode(scrollToFirst) {
     if (!first) continue;
     const label = el('button', {
       type: 'button', class: 'lens-btn',
-      'data-tip': isCurrent ? '右上に表示している文です。'
+      'data-tip': isCurrent ? 'いま選んでいる文です。使うテーブルや列は、この欄の上に表示しています。'
         : `押すと、この文を選びます。${s.match ? '' : '\nこの文は、今の検索に一致しません。'}`,
       onclick: () => select(s.idx),
     }, el('span', { class: 'badge t-' + s.type, text: s.type }), el('span', { class: 'mono', text: ' ' + s.id }),

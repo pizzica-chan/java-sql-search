@@ -281,6 +281,18 @@ class SqlAnalyzerTest {
         // MySQL の UPDATE a JOIN b SET ... は、JOIN したテーブルの列も更新できるので決めない
         SqlAnalysis multi = analyze("UPDATE users u JOIN orders o ON o.uid = u.id SET total = 1", "UPDATE");
         assertTrue(multi.columns().containsKey("?.total"), multi.columns().toString());
+        // 書き換える表も決まらないので、どちらも書き換える候補にする
+        assertEquals(EnumSet.of(SqlAnalysis.Op.U), multi.tables().get("users"), multi.tables().toString());
+        assertEquals(EnumSet.of(SqlAnalysis.Op.U), multi.tables().get("orders"), multi.tables().toString());
+        // 列に表の名前を付けたときは、その表だけを書き換える。JOIN しただけの表は読む
+        SqlAnalysis named = analyze("UPDATE users u JOIN orders o ON o.uid = u.id SET o.total = 1", "UPDATE");
+        assertEquals(EnumSet.of(SqlAnalysis.Op.R), named.tables().get("users"), named.tables().toString());
+        assertEquals(EnumSet.of(SqlAnalysis.Op.U), named.tables().get("orders"), named.tables().toString());
+        SqlAnalysis comma = analyze("UPDATE users u, orders o SET u.total = o.amount WHERE o.uid = u.id", "UPDATE");
+        assertEquals(EnumSet.of(SqlAnalysis.Op.U), comma.tables().get("users"), comma.tables().toString());
+        assertEquals(EnumSet.of(SqlAnalysis.Op.R), comma.tables().get("orders"), comma.tables().toString());
+        SqlAnalysis commaBare = analyze("UPDATE users u, orders o SET total = 1 WHERE o.uid = u.id", "UPDATE");
+        assertEquals(EnumSet.of(SqlAnalysis.Op.U), commaBare.tables().get("orders"), commaBare.tables().toString());
     }
 
     @Test

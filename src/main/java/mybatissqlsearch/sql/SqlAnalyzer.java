@@ -32,6 +32,7 @@ import net.sf.jsqlparser.statement.merge.Merge;
 import net.sf.jsqlparser.statement.select.ParenthesedSelect;
 import net.sf.jsqlparser.statement.select.PlainSelect;
 import net.sf.jsqlparser.statement.select.Select;
+import net.sf.jsqlparser.statement.select.Join;
 import net.sf.jsqlparser.statement.select.SetOperationList;
 import net.sf.jsqlparser.statement.truncate.Truncate;
 import net.sf.jsqlparser.statement.update.Update;
@@ -335,6 +336,44 @@ public final class SqlAnalyzer {
         return new Prepared(sb.toString(), map);
     }
 
+    /**
+     * UPDATE で書き換える表。MySQL の複数テーブルの UPDATE（UPDATE a JOIN b SET ...）では、SET の列に付けた
+     * 表の名前で書き換える表が決まる。表の名前を付けない列は、どの表の列かが SQL だけでは決まらないので、
+     * UPDATE の後ろに書いたすべての表を書き換える候補にする
+     */
+    private static void updateTargets(Update upd, Map<String, Set<Op>> writes, Map<String, String> aliases) {
+        List<Table> targets = new ArrayList<>();
+        targets.add(upd.getTable());
+        if (upd.getStartJoins() != null) {
+            for (Join j : upd.getStartJoins()) {
+                if (j.getFromItem() instanceof Table t) {
+                    targets.add(t);
+                }
+            }
+        }
+        if (targets.size() == 1) {
+            addOp(writes, upd.getTable(), Op.U, aliases);
+            return;
+        }
+        boolean unqualified = upd.getUpdateSets() == null;
+        if (upd.getUpdateSets() != null) {
+            for (UpdateSet set : upd.getUpdateSets()) {
+                for (Column col : set.getColumns()) {
+                    if (col.getTable() != null && col.getTable().getName() != null) {
+                        addOp(writes, col.getTable(), Op.U, aliases);
+                    } else {
+                        unqualified = true;
+                    }
+                }
+            }
+        }
+        if (unqualified) {
+            for (Table t : targets) {
+                addOp(writes, t, Op.U, aliases);
+            }
+        }
+    }
+
     private static void collect(Parsed parsed, Map<String, Set<Op>> tables, Map<String, Set<Clause>> columns,
                                 Set<String> routines) {
         for (Statement st : parsed.statements()) {
@@ -374,17 +413,7 @@ public final class SqlAnalyzer {
                     addOp(writes, ins.getTable(), Op.U, aliases);
                 }
             } else if (st instanceof Update upd) {
-                addOp(writes, upd.getTable(), Op.U, aliases);
-                // MySQL の複数テーブルの UPDATE では、SET の列に付けた表の名前で、書き換える表が決まる
-                if (upd.getUpdateSets() != null) {
-                    for (UpdateSet set : upd.getUpdateSets()) {
-                        for (Column col : set.getColumns()) {
-                            if (col.getTable() != null && col.getTable().getName() != null) {
-                                addOp(writes, col.getTable(), Op.U, aliases);
-                            }
-                        }
-                    }
-                }
+                updateTargets(upd, writes, aliases);
             } else if (st instanceof Delete del) {
                 if (del.getTables() != null && !del.getTables().isEmpty()) {
                     for (Table t : del.getTables()) {

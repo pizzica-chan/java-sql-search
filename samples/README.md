@@ -174,6 +174,7 @@
 | `source:jpa` | 8 件。リポジトリの 6 件と `EntityManager` の 2 件 |
 | `source:jdbc` | 1 件。`loansByTitle@23` |
 | `source:mp` | 5 件。`selectById`、`selectList`、`insert`、`updateById`、`deleteById` |
+| `source:mybatis` | 87 件。mapper XML、アノテーション、Provider の文と、MyBatis-Plus が作る 5 件。`-source:mybatis` は 15 件で、JPA の 8 件、JDBC の 1 件、Spring Data JDBC の 6 件 |
 | `table:authors` | 2 件。`findByAuthorName` と `findByName` |
 | `table:books table:loans` | 2 件。`titlesOnLoan@23` と `loansByTitle@23` |
 | `update:loans` | 2 件。`updateById` と `deleteById` |

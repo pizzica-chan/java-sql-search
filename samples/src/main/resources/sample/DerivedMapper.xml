@@ -64,7 +64,8 @@
     WHERE users.id = s.id
   </update>
 
-  <!-- MySQL の UPDATE a JOIN b SET は、テーブルを付けない total を決めない: ?.total -->
+  <!-- MySQL の UPDATE a JOIN b SET の、テーブルを付けない total は、どちらのテーブルの列か SQL だけでは決まらない: ?.total。
+       更新するテーブルも決まらないので、users と orders をどちらも更新する候補にする -->
   <update id="updateJoined" databaseId="mysql">
     UPDATE users u JOIN orders o ON o.user_id = u.id
     SET total = 1

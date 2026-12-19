@@ -347,6 +347,7 @@ final class WebServer {
             h.put("id", s.id());
             h.put("source", s.source().name());
             h.put("sourceLabel", s.source().label());
+            h.put("sourceKey", s.source().keyword());
             h.put("databaseId", s.databaseId());
             h.put("parsed", s.analysis().parsed());
             h.put("heuristic", s.analysis().heuristic());
@@ -440,6 +441,7 @@ final class WebServer {
         m.put("endLine", s.endLine());
         m.put("source", s.source().name());
         m.put("sourceLabel", s.source().label());
+        m.put("sourceKey", s.source().keyword());
         m.put("databaseId", s.databaseId());
         m.put("notes", s.notes());
         List<Map<String, Object>> callers = new ArrayList<>();
