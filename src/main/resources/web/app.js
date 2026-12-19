@@ -1807,7 +1807,7 @@ function renderEmpty() {
       el('li', { text: '上の欄に、mapper XML や mapper の Java のソースがあるフォルダのパスを入れるか、「参照…」で選ぶ' }),
       el('li', { text: '「読み込み」を押す。フォルダの下にある mapper XML と、アノテーションで SQL を書いた Java のソースをすべて読み込む' }),
       el('li', { text: '検索欄に SQL の語を入れる。「テーブル（CRUD）」でテーブルごとの操作の数を、「列の使われ方」で列を WHERE や JOIN などのどこで使うかを見られる' }),
-      el('li', { text: '一覧で文を選ぶと、右の欄に SQL と呼び出し元を表示する。「影響範囲」では一致した文から API などの入口まで、「呼び出しの流れ」では選んだ文の呼び出し元のコードをさかのぼれる' })));
+      el('li', { text: '一覧で文を選ぶと、詳細の欄に SQL と呼び出し元を表示する。「影響範囲」では一致した文から API などの入口まで、「呼び出しの流れ」では選んだ文の呼び出し元のコードをさかのぼれる' })));
   if (recent.length) {
     box.append(el('h3', { text: '最近読み込んだフォルダ' }),
       el('ul', { class: 'recent-list' }, ...recent.map((f) =>
@@ -2234,8 +2234,8 @@ function renderFileTree() {
         class: 'ft-row file' + (sql ? ' sql' : ' nosql') + (f.hits || !sql ? '' : ' none'), role: 'treeitem', tabindex: '-1',
         'data-path': f.path, 'data-key': 'f:' + f.path,
         'data-tip': sql
-          ? `${f.path}\n${fileCountText(f)}\n押すと、ファイルの全体を右の「SQL」のタブに表示します。`
-          : `${f.path}\nSQL を書いた文はありません。\n押すと、ファイルを右の「ソース」のタブに表示します。`,
+          ? `${f.path}\n${fileCountText(f)}\n押すと、ファイルの全体を詳細の「SQL」のタブに表示します。`
+          : `${f.path}\nSQL を書いた文はありません。\n押すと、ファイルを詳細の「ソース」のタブに表示します。`,
         onclick: () => (sql ? showFile(f.path) : showSource({ path: f.path, line: 1 })),
       }, el('span', { class: 'ft-icon ft-' + ext, text: (FILE_ICON[ext] || ext.charAt(0)).toUpperCase() }),
       el('span', { class: 'ft-name', text: f.name }),
@@ -3164,7 +3164,7 @@ async function renderDefinitions(h, jump = false) {
     items.push(el('li', {
       class: 'muted',
       text: decls.length
-        ? 'メソッドやクラスの定義は見つかりません。変数なら、右の一覧の「宣言」の行を見てください。'
+        ? 'メソッドやクラスの定義は見つかりません。変数なら、「このファイルで出てくる行」の一覧で「宣言」の印の付いた行を見てください。'
         : '定義は見つかりません。',
     }));
   }
@@ -4676,7 +4676,7 @@ function setResultsWide(wide) {
   b.textContent = wide ? '元の幅に戻す' : '広げる';
   b.setAttribute('aria-pressed', String(wide));
   b.dataset.tip = wide ? '一覧の欄を、広げる前の幅に戻します。'
-    : '一覧の欄を広げます。影響範囲の経路や表が折り返さずに読めます。右の欄は狭くなります。';
+    : '一覧の欄を広げます。影響範囲の経路や表が折り返さずに読めます。詳細の欄は狭くなります。';
 }
 
 /** ソースのタブの下の欄（語の欄）の高さを、上の縁のドラッグで変える。高さはソースのタブに対する割合で覚える */
