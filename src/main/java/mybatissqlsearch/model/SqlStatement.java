@@ -45,7 +45,7 @@ public record SqlStatement(
         List<String> runBy,
         List<SqlVariable> variables) {
 
-    /** 文を書いた場所の種類。 */
+    /** 文の書き方（MyBatis の mapper XML、JPA など）。 */
     public enum Source {
         /** mapper XML */
         XML("MyBatis XML", "xml"),

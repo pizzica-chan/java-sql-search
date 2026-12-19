@@ -30,7 +30,7 @@ import mybatissqlsearch.model.SqlStatement;
  *   <li>col:列（column:）… 列を参照する文。「テーブル.列」でも書け、「テーブル.*」はテーブルのどれかの列</li>
  *   <li>where: / join: / group: / having: / order: / set: / value: / selcol: … その句に列を書いた文。
  *       cond: は WHERE・JOIN・HAVING のどれか。col@where,join:列 のように句を並べても書ける</li>
- *   <li>source:mybatis / xml / annotation / provider / mp / jpa / datajdbc / r2dbc / jdbc / java … 文を書いた場所</li>
+ *   <li>source:mybatis / xml / annotation / provider / mp / jpa / datajdbc / r2dbc / jdbc / java … 文の書き方</li>
  *   <li>db:名前 … databaseId。db:none は databaseId の無い文</li>
  *   <li>parse:ok / parse:ng … SQL を構文解析できた文 / できなかった文</li>
  * </ul>

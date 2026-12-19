@@ -1419,7 +1419,7 @@ final class WebServer {
             return;
         }
         StringBuilder sb = new StringBuilder("\uFEFF");
-        Csv.row(sb, List.of("種類", "namespace", "id", "databaseId", "書いた場所", "テーブル（操作）", "列（句）",
+        Csv.row(sb, List.of("種類", "namespace", "id", "databaseId", "書き方", "テーブル（操作）", "列（句）",
                 "構文解析", "ファイル", "行", "SQL"));
         List<SqlStatement> list = snap.result().statements();
         List<Integer> matched = new ArrayList<>();
