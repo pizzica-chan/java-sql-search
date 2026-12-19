@@ -177,7 +177,7 @@ public final class JpaQueryReader {
             if (used.contains(n)) {
                 continue;
             }
-            // orm.xml の名前付きクエリは、名前の「エンティティ名.」でエンティティを決める。決まらなければ、名前の最後の . の前を namespace にする
+            // orm.xml の名前付きクエリは名前の「エンティティ名.」でエンティティを決める。決まらなければ、名前の最後の . の前を namespace にする
             int dot = n.name().lastIndexOf('.');
             String prefix = n.entity() != null ? n.entity().entityName() + "." : dot > 0 ? n.name().substring(0, dot + 1) : "";
             String id = n.name().startsWith(prefix) ? n.name().substring(prefix.length()) : n.name();
@@ -187,7 +187,7 @@ public final class JpaQueryReader {
             notes.add((n.file().toString().endsWith(".xml") ? "orm.xml " : "エンティティ") + "に書いた名前付きクエリ " + n.name()
                     + " です。この名前のメソッドを持つリポジトリが見つからないので、namespace は"
                     + (n.entity() != null ? "エンティティのクラスにしました。" : "名前の最後の . の前にしました。")
-                    + "呼び出し元は、EntityManager の createNamedQuery にこの名前を渡している所です。");
+                    + "呼び出し元は EntityManager の createNamedQuery にこの名前を渡している所です。");
             namedKeys.put(n.name(), namespace + "." + id);
             ResolvedStatement s = statement(n.file(), namespace, id, n.query(), n.nativeQuery(), null, n.entity(),
                     n.start(), n.end(), n.raw(), notes);

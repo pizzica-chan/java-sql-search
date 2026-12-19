@@ -456,7 +456,7 @@ function renderTables() {
   summary.replaceChildren(`一致した文 ${r.statements} 件が使うテーブル: ${r.tableCount} 個`
     + (r.truncated ? `（多い順に ${r.rows.length} 個を表示）` : ''));
   if (r.unparsed) {
-    summary.append(el('br'), `うち ${r.unparsed} 件の文は構文解析できませんでした。これらの文のテーブルは、FROM などの直後の名前から推定しています。`,
+    summary.append(el('br'), `うち ${r.unparsed} 件の文は構文解析できませんでした。これらの文のテーブルは FROM などの直後の名前から推定しています。`,
       el('button', { type: 'button', class: 'linkish', text: 'その文を見る', onclick: () => addFilter('parse', 'ng') }));
   }
   summary.append(...gapNotes('tables', r.gaps));
@@ -535,7 +535,7 @@ function renderColumns() {
     summary.append(el('br'), '「?.列」は、どのテーブルの列かが決まらない列です（FROM と JOIN にテーブルなどを 2 つ以上書いた SELECT で、テーブルを付けずに書いた列など）。');
   }
   if (r.rows.some((row) => row.name.endsWith('.*'))) {
-    summary.append(el('br'), '「テーブル.*」は、SELECT * や列を書かない INSERT で、テーブルのすべての列を読み書きすることを表します。');
+    summary.append(el('br'), '「テーブル.*」は SELECT * や列を書かない INSERT で、テーブルのすべての列を読み書きすることを表します。');
   }
   const f = $('colview-filter').value.trim().toLowerCase();
   const { key, desc } = ui.colSort;
@@ -907,8 +907,8 @@ function impactMarkdown(r) {
   }
   const tree = impactTreeMarkdown(r);
   lines.push('', '## 文から呼び出し元へ', '', ...tree.lines);
-  if (multi || tree.multi) lines.push('', `※「実装 N 個」は、${IMPACT_MULTI_TIP}`);
-  if (notes || tree.notes) lines.push('', `※「namespace 不明」は、${IMPACT_NOTE_NOTE}`);
+  if (multi || tree.multi) lines.push('', `※「実装 N 個」は${IMPACT_MULTI_TIP}`);
+  if (notes || tree.notes) lines.push('', `※「namespace 不明」は${IMPACT_NOTE_NOTE}`);
   if (privates || tree.privates) lines.push('', `※ private と書いたメソッドは、${IMPACT_PRIVATE_NOTE}`);
   if (tree.cut) lines.push('', `※「文から呼び出し元へ」は行が多いので、${MAX_MD_TREE_LINES.toLocaleString()} 行で打ち切りました。`);
   if (r.truncated) lines.push('', `※ ${impactLimitNote(r)}`);
@@ -1623,7 +1623,7 @@ function varTag(idx, v) {
   const tip = (v.values.length
     ? (v.open
       ? '呼び出し元が渡す定数の値です。ソースから値が決まらない呼び出し元もあります。'
-      : '呼び出し元が渡す値です。見つけた呼び出し元は、どれも定数を渡しています。')
+      : '呼び出し元が渡す値です。見つけた呼び出し元はどれも定数を渡しています。')
     : 'ソースから値が決まりません。')
     + (v.upValues && v.upValues.length ? `
 呼び出し元をさかのぼって見つけた値: ${v.upValues.map(varValueText).join(' | ')}` : '');
@@ -1786,7 +1786,7 @@ async function traceUp(li, s, chain, btn) {
     box.append(el('div', {
       class: 'var-why',
       text: `${r.method.name} の呼び出し元は見つかりません。`
-        + (entry ? `このメソッドは、${withParticle(entry.kindLabel, 'の')}入口（${entry.label}）です。` : ''),
+        + (entry ? `このメソッドは${withParticle(entry.kindLabel, 'の')}入口（${entry.label}）です。` : ''),
     }));
   } else {
     box.append(el('ul', { class: 'var-sites' }, ...r.sites.map((x) => renderVarSite(x, chain))));
@@ -2078,7 +2078,7 @@ async function renderFileCode(scrollToFirst) {
     const label = el('button', {
       type: 'button', class: 'lens-btn',
       'data-tip': isCurrent ? 'いま選んでいる文です。使うテーブルや列は、この欄の上に表示しています。'
-        : `押すと、この文を選びます。${s.match ? '' : '\nこの文は、今の検索に一致しません。'}`,
+        : `押すと、この文を選びます。${s.match ? '' : '\nこの文は今の検索に一致しません。'}`,
       onclick: () => select(s.idx),
     }, el('span', { class: 'badge t-' + s.type, text: s.type }), el('span', { class: 'mono', text: ' ' + s.id }),
     s.match ? null : el('span', { class: 'lens-note', text: '（検索に一致しない文）' }));
@@ -4413,16 +4413,16 @@ function gapText(view, gaps) {
   }
   if (g.unresolvedCalls) {
     parts.push(`SQL の見つからない mapper の呼び出しが ${g.unresolvedCalls} か所あります（ライブラリが作る文など）。`
-      + (view === 'list' ? '' : `その呼び出し${what}は、ここに入っていません。`));
+      + (view === 'list' ? '' : `その呼び出し${what}はここに入っていません。`));
   }
   // CRUD 表と列の使われ方の表には、一致した文の中のプロシージャで使うテーブルが入っていない。
   // SQL の一覧と影響範囲には、テーブルと列の条件で外れた文そのものが入っていない
   if ((view === 'tables' || view === 'columns') && g.routines) {
     parts.push(`ストアドプロシージャか関数を呼ぶ文が ${g.routines} 件あります。`
-      + `その中で使う${view === 'columns' ? '列' : 'テーブル'}は、ここに入っていません。`);
+      + `その中で使う${view === 'columns' ? '列' : 'テーブル'}はここに入っていません。`);
   } else if ((view === 'list' || view === 'impact') && g.routinesOutside) {
     parts.push(`ストアドプロシージャか関数を呼ぶ文 ${g.routinesOutside} 件は、その中で使うテーブルが分からないので、`
-      + `テーブルと列の条件に一致しません。${view === 'impact' ? 'その文の経路は、ここに入っていません。' : ''}`);
+      + `テーブルと列の条件に一致しません。${view === 'impact' ? 'その文の経路はここに入っていません。' : ''}`);
   }
   if (view === 'columns' && s.exampleClasses) {
     parts.push('MyBatis Generator の Example で組み立てる条件の列は、数えていません。');
@@ -4675,8 +4675,8 @@ function setResultsWide(wide) {
   const b = $('results-widen');
   b.textContent = wide ? '元の幅に戻す' : '広げる';
   b.setAttribute('aria-pressed', String(wide));
-  b.dataset.tip = wide ? '一覧の欄を、広げる前の幅に戻します。'
-    : '一覧の欄を広げます。影響範囲の経路や表が折り返さずに読めます。詳細の欄は狭くなります。';
+  b.dataset.tip = wide ? '一覧の欄を広げる前の幅に戻します。'
+    : '一覧の欄を広げて、影響範囲の経路や表を折り返さずに読めるようにします。詳細の欄は狭くなります。';
 }
 
 /** ソースのタブの下の欄（語の欄）の高さを、上の縁のドラッグで変える。高さはソースのタブに対する割合で覚える */

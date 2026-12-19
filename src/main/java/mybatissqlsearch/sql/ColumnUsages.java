@@ -628,7 +628,7 @@ final class ColumnUsages {
 
     /**
      * 副問い合わせ（WITH の名前）の列 name を、中の SELECT の列の並びでたどる。UNION なら、それぞれの SELECT でたどる。
-     * 計算した値の項目は、テーブルの列ではないので返さない。
+     * 計算した値の項目はテーブルの列ではないので返さない。
      */
     private List<Column> lookup(Derived d, String name, int depth) {
         List<Column> out = new ArrayList<>();

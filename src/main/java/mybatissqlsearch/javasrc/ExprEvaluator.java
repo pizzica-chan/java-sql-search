@@ -88,7 +88,7 @@ final class ExprEvaluator {
     }
 
     /**
-     * owner に書いたメソッド md を、呼び出し m から評価する場所。型の名前で呼ぶ static メソッドは、その型を this にする。
+     * owner に書いたメソッド md を、呼び出し m から評価する場所。型の名前で呼ぶ static メソッドはその型を this にする。
      * this のメソッドとして呼んだものは、呼んだ側の this のクラスを引き継ぐ
      */
     Ctx calleeCtx(MethodCallExpr m, Ctx ctx, JavaSources.TypeLocation owner, MethodDeclaration md) {
@@ -137,7 +137,7 @@ final class ExprEvaluator {
      * else の無い if の中で足す値は、どの値にも含める。すべての側をつなげると文にならない
      * （WHERE a IS NULL JOIN ... や ORDER BY a ASC ORDER BY a DESC）ので、側ごとに SQL の候補にするのに使う
      *
-     * @return 1 つ以上の値。最初の値は、それぞれの if の最初の側の値
+     * @return 1 つ以上の値。最初の値はそれぞれの if の最初の側の値
      */
     List<String> eachIfBranch(java.util.function.Supplier<String> eval) {
         List<String> values = new ArrayList<>();
@@ -829,7 +829,7 @@ final class ExprEvaluator {
     }
 
     /**
-     * 変数を変える式 n が、{@link #ifBranch} で選んだ側にあるか。n を囲む if の連なり（if、else if、else）ごとに、
+     * 変数を変える式 n が {@link #ifBranch} で選んだ側にあるか。n を囲む if の連なり（if、else if、else）ごとに、
      * その変数を変える側の中から ifBranch 番目（足りなければ最後）の側を選ぶ
      */
     private boolean onChosenBranch(Node n, String name, Node method) {
@@ -1107,7 +1107,7 @@ final class ExprEvaluator {
                 .anyMatch(n -> own.contains(n.getNameAsString()) && !inCondition(n, value));
     }
 
-    /** n が、root の中の条件演算子の条件に入っているか */
+    /** n が root の中の条件演算子の条件に入っているか */
     private static boolean inCondition(Node n, Node root) {
         Node child = n;
         while (child != root && child.getParentNode().isPresent()) {

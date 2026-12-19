@@ -189,7 +189,7 @@ final class ImpactJson {
         }
 
         /** path は、このメソッドが呼んでいる側の、文に近いメソッドまで（文に近い順） */
-        /** note は、文を呼ぶメソッド（1 段目）がこの文を呼ぶとは限らない理由。2 段目からは、1 段目の note */
+        /** note は文を呼ぶメソッド（1 段目）がこの文を呼ぶとは限らない理由。2 段目からは、1 段目の note */
         private boolean node(SqlStatement s, int id, int line, int alternatives, String via, String note,
                              List<Integer> path, Set<Integer> done) {
             CallGraph.Method m = g.method(id);

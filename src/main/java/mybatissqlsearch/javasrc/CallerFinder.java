@@ -45,7 +45,7 @@ import mybatissqlsearch.model.Caller;
  *       （userMapper.findById(id)、session.getMapper(UserMapper.class).findById(id)、userMapper::findById）。
  *       同じクラスのメソッドが返す mapper（getUserMapper().findById(id)）も含める</li>
  *   <li>SqlSession のメソッドに文の id を文字列で渡す呼び出し（session.selectList("com.example.UserMapper.findAll")）。
- *       文の id は、定数や 1 回だけ値を入れるローカル変数を + でつないだ式（NS + "findAll"）も評価する。
+ *       文の id は定数や 1 回だけ値を入れるローカル変数を + でつないだ式（NS + "findAll"）も評価する。
  *       namespace を省いた id（session.selectList("findAll")）は、MyBatis と同じく、その id の文が 1 つだけのときに結び付ける。
  *       id を受け取って SqlSession に渡す共通の DAO（orderDao.list("findByUser", p)）を通した呼び出しも含める。DAO が
  *       id の前に付ける namespace が決まらなければ、その id で終わる文をすべて「namespace 不明」の印を付けた呼び出し先にする</li>
@@ -77,7 +77,7 @@ public final class CallerFinder {
      * 継承元の型の変数から呼ぶと、実行するのは継承した mapper の文なので、その文の呼び出し元にもする
      */
     private final Map<String, Set<String>> subsOf = new HashMap<>();
-    /** 型変数を持つ mapper インターフェース（BaseMapper&lt;T&gt; など）。この型の変数は、継承した mapper のどれかを指す */
+    /** 型変数を持つ mapper インターフェース（BaseMapper&lt;T&gt; など）。この型の変数は継承した mapper のどれかを指す */
     private final Set<String> genericMappers = new HashSet<>();
     private Pattern mapperNames;
     /** すべての文の id。呼び出したメソッドの名前がこれに無ければ、mapper の呼び出しではない */
@@ -886,7 +886,7 @@ public final class CallerFinder {
     private final Map<String, Boolean> classNamespaces = new HashMap<>();
 
     /**
-     * namespace の型が、ソースにあるクラス（インターフェースでない型）か。MyBatis はインターフェースにしか mapper を
+     * namespace の型がソースにあるクラス（インターフェースでない型）か。MyBatis はインターフェースにしか mapper を
      * 作らないので、namespace にエンティティのクラスの名前を書いたとき（Activiti の ExecutionEntityImpl など）の、
      * そのクラスの getter や setter の呼び出しは、文の呼び出しではない
      */
@@ -1103,7 +1103,7 @@ public final class CallerFinder {
 
     /**
      * 同じクラスの、受け取った文字列の前に何かを付けて返すだけのメソッドの呼び出し（statement(id)）なら、返す式の部品。
-     * 最後の部品は、呼び出しに渡した式（id）にする。そうでなければ null
+     * 最後の部品は呼び出しに渡した式（id）にする。そうでなければ null
      */
     private static List<Expression> inlineIdHelper(MethodDeclaration md, MethodCallExpr helper) {
         if (helper.getScope().isPresent() && !(helper.getScope().get() instanceof ThisExpr)) {
@@ -1201,7 +1201,7 @@ public final class CallerFinder {
     /** SqlSessionDaoSupport などが SqlSession を返すメソッド */
     private static final Set<String> SESSION_GETTERS = Set.of("getSqlSession", "getSqlSessionTemplate");
 
-    /** 呼び出しの相手が、SqlSession（SqlSessionTemplate を含む）の型で宣言した変数か */
+    /** 呼び出しの相手が SqlSession（SqlSessionTemplate を含む）の型で宣言した変数か */
     private boolean sessionReceiver(MethodCallExpr call) {
         Expression scope = call.getScope().orElse(null);
         String name = scope instanceof NameExpr n ? n.getNameAsString()
@@ -2176,7 +2176,7 @@ public final class CallerFinder {
         return found;
     }
 
-    /** 組み立てるクラスが、読み込んだフォルダに書いたクラスか */
+    /** 組み立てるクラスが読み込んだフォルダに書いたクラスか */
     private boolean ownChainWrapper(String simpleName) {
         return ownChainWrappers.contains(simpleName) && sources.findType(simpleName, null).isPresent();
     }
@@ -2716,7 +2716,7 @@ public final class CallerFinder {
         return result;
     }
 
-    /** 型の名前を、import とパッケージから namespace に結び付ける（ファイルの構文木の無いとき） */
+    /** 型の名前を import とパッケージから namespace に結び付ける（ファイルの構文木の無いとき） */
     private Set<String> namespacesFor(String type, Imports imports) {
         if (type.contains(".")) {
             return idsByNamespace.containsKey(type) || superOf.containsKey(type) || subsOf.containsKey(type)
@@ -2811,7 +2811,7 @@ public final class CallerFinder {
         return namespacesBySimple.containsKey(upper) ? upper : null;
     }
 
-    /** 型の名前を、import とパッケージから namespace に結び付ける。 */
+    /** 型の名前を import とパッケージから namespace に結び付ける。 */
     private Set<String> namespaces(CompilationUnit unit, String type) {
         if (type.contains(".")) {
             if (idsByNamespace.containsKey(type) || superOf.containsKey(type) || subsOf.containsKey(type)) {

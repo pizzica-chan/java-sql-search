@@ -707,8 +707,8 @@ public final class JpaEntities {
 
         /** 名前を推定したところを「注意」に書く文。すべて書いてあれば空 */
         public String guessNote() {
-            return named && columnsNamed ? "" : named ? "結合の列の名前は、JPA の既定の名前から推定しています。"
-                    : columnsNamed ? "テーブルの名前は、JPA の既定の名前から推定しています。"
+            return named && columnsNamed ? "" : named ? "結合の列の名前は JPA の既定の名前から推定しています。"
+                    : columnsNamed ? "テーブルの名前は JPA の既定の名前から推定しています。"
                     : "テーブルの名前と結合の列の名前は、JPA の既定の名前から推定しています。";
         }
     }

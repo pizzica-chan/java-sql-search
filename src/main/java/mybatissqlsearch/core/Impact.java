@@ -39,8 +39,8 @@ public final class Impact {
 
     /**
      * 文を呼び出している場所。method はその場所を含むメソッドの番号（メソッドの外なら -1）。
-     * via は、resultMap のネストした select でこの文を実行する文（コードが呼ぶのはその文）。直接の呼び出しなら空文字。
-     * note は、この文を呼ぶとは限らない呼び出しの理由（{@link Caller#NAMESPACE_UNKNOWN}）。確かな呼び出しなら空文字
+     * via は resultMap のネストした select でこの文を実行する文（コードが呼ぶのはその文）。直接の呼び出しなら空文字。
+     * note はこの文を呼ぶとは限らない呼び出しの理由（{@link Caller#NAMESPACE_UNKNOWN}）。確かな呼び出しなら空文字
      */
     public record Start(int method, int line, Path file, String relativePath, String code, String via, String note) {
 
@@ -54,8 +54,8 @@ public final class Impact {
 
     /**
      * 文から経路の上の端までの経路。path は上の端のメソッドから、文を呼び出しているメソッドまでの順。
-     * via は、path の最後のメソッドが呼ぶ文で、resultMap のネストした select でこの文を実行するもの。直接呼ぶなら空文字。
-     * note は、path の最後のメソッドがこの文を呼ぶとは限らないときの理由（{@link Caller#NAMESPACE_UNKNOWN}）。確かなら空文字
+     * via は path の最後のメソッドが呼ぶ文で、resultMap のネストした select でこの文を実行するもの。直接呼ぶなら空文字。
+     * note は path の最後のメソッドがこの文を呼ぶとは限らないときの理由（{@link Caller#NAMESPACE_UNKNOWN}）。確かなら空文字
      */
     public record Route(int top, Top kind, int idx, List<Integer> path, String via, String note) {
     }

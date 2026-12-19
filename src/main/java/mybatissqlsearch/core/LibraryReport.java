@@ -94,7 +94,7 @@ final class LibraryReport {
         groupByLibrary(rest).forEach((lib, list) -> warnings.add(lib.label() + " の型を継承した mapper が "
                 + list.size() + " 個あります（" + typeNames(list, library) + "）。継承するだけでライブラリが作る文（"
                 + lib.exampleMethod() + " など）は、"
-                + "SQL がソースに無いので、一覧と CRUD 表に出ません。この文を呼んでいる所は、「SQL の見つからない mapper の呼び出し」"
+                + "SQL がソースに無いので、一覧と CRUD 表に出ません。この文を呼んでいる所は「SQL の見つからない mapper の呼び出し」"
                 + "の警告に出します" + tableNote(lib, library)));
         List<String> rewriters = library.sqlRewriters();
         if (!rewriters.isEmpty()) {
@@ -179,7 +179,7 @@ final class LibraryReport {
             return "";
         }
         return "。Wrapper の inSql や apply などに書いた SQL の from と join のテーブル（" + names(library.wrapperTables())
-                + "）は、推定した SQL に入っていません。このテーブルを指定した検索では、Wrapper を受け取るメソッド"
+                + "）は、推定した SQL に入っていません。このテーブルを指定した検索では Wrapper を受け取るメソッド"
                 + "（selectList など）の文があるので、画面に「ここに入っていません」の注記を出します";
     }
 
@@ -189,7 +189,7 @@ final class LibraryReport {
             return "";
         }
         return "。実行するときにテーブル名を変えることがあるので、推定したテーブルは変える前の名前です。画面の"
-                + "「ここに入っていません」の注記は、検索のテーブルの条件にかかわらずいつも出します（"
+                + "「ここに入っていません」の注記は検索のテーブルの条件にかかわらずいつも出します（"
                 + library.dynamicTables() + "）";
     }
 
@@ -199,7 +199,7 @@ final class LibraryReport {
             return "";
         }
         if (library.unknownReason() != null) {
-            return "。テーブルを推定できないので、画面の「ここに入っていません」の注記は、検索のテーブルの条件にかかわらず"
+            return "。テーブルを推定できないので、画面の「ここに入っていません」の注記は検索のテーブルの条件にかかわらず"
                     + "いつも出します（" + library.unknownReason() + "）";
         }
         String inferred = "。テーブルはエンティティの @TableName か、クラス名を小文字とアンダースコアにした名前に、"
@@ -267,7 +267,7 @@ final class LibraryReport {
                     : "SQL の見つからない mapper の呼び出し: " + simpleName(first.namespace()) + " の " + methods
                             + " を呼んでいます")
                     + "（" + sites.size() + " か所: " + where + "）。" + reason
-                    + "。この呼び出しで使うテーブルは、検索と CRUD 表に出ません");
+                    + "。この呼び出しで使うテーブルは検索と CRUD 表に出ません");
         }
         return List.copyOf(out);
     }

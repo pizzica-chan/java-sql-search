@@ -181,7 +181,7 @@ public final class Launcher {
         return 0;
     }
 
-    /** アプリのプロセスが終わるまで、最長 10 秒待つ。pid が分からない古い版では、応答が無くなるまで待つ。 */
+    /** アプリのプロセスが終わるまで、長くても 10 秒待つ。pid が分からない古いバージョンでは、応答が無くなるまで待つ。 */
     private static boolean waitForExit(int port, long pid) {
         if (pid > 0) {
             Optional<ProcessHandle> p = ProcessHandle.of(pid);

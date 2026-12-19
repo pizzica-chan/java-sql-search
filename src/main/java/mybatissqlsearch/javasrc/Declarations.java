@@ -94,7 +94,7 @@ final class Declarations {
 
     /**
      * 渡した値と同じ型を返すメソッドの呼び出し（SpringUtils.getAopProxy(this)）なら、その値の式。
-     * 呼び出しの型は、この式の型にする。当たらなければ null
+     * 呼び出しの型はこの式の型にする。当たらなければ null
      */
     Expression typedArgument(MethodCallExpr m) {
         Set<Integer> at = valueTyped.get(m.getNameAsString() + "/" + m.getArguments().size());
@@ -239,7 +239,7 @@ final class Declarations {
     }
 
     /**
-     * 名前の宣言を、内側から外側へ探して、その型の名前を返す。宣言が無ければ null、型が分からなければ空文字。
+     * 名前の宣言を内側から外側へ探して、その型の名前を返す。宣言が無ければ null、型が分からなければ空文字。
      *
      * @param fieldsOnly this.名前 のときは、フィールドだけを探す
      */
@@ -248,7 +248,7 @@ final class Declarations {
         return f == null ? null : f.type();
     }
 
-    /** 名前の宣言を、内側から外側へ探す。無ければ null */
+    /** 名前の宣言を内側から外側へ探す。無ければ null */
     Found find(Node at, String name, boolean fieldsOnly) {
         Node n = at;
         while (n.getParentNode().isPresent()) {
@@ -433,7 +433,7 @@ final class Declarations {
      * 要素の型が分かるのは、型引数を 1 つ書いた変数（List や Set、Optional など）と、それに stream() や filter(...) を
      * つないだ式、Map の型の変数の forEach((k, v) -> ...) と values()、keySet()。
      * Consumer&lt;UserMapper&gt; c = m -> ... のように関数型の変数に入れるラムダと、同じクラスのメソッドの関数型の引数に渡す
-     * ラムダは、その型引数から決める。分からなければ null
+     * ラムダはその型引数から決める。分からなければ null
      */
     private Type lambdaParameterType(LambdaExpr lambda, int index) {
         Node parent = lambda.getParentNode().orElse(null);

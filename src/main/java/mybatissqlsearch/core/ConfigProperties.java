@@ -21,7 +21,7 @@ import mybatissqlsearch.xml.XNode;
  * mapper の ${...} を置き換える値を集める。
  *
  * <p>MyBatis は mybatis-config.xml の properties 要素の値で、mapper の ${...} を置き換える。
- * properties 要素は、子の property 要素を読んだあとに、resource か url で指定したファイルを読む（同じ名前ならファイルの値が勝つ）。
+ * properties 要素は子の property 要素を読んだあとに、resource か url で指定したファイルを読む（同じ名前ならファイルの値が勝つ）。
  * Spring で渡した値（Spring Boot の application.properties と application.yml の mybatis.configuration-properties.*、
  * Spring の XML の設定ファイルの SqlSessionFactoryBean の configurationProperties）も読み、mybatis-config.xml の値より優先する。
  */

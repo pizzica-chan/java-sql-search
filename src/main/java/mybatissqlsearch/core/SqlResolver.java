@@ -213,7 +213,7 @@ public final class SqlResolver {
 
         /**
          * 部品をつなげる。where などの中で、語と語のあいだに空白が無ければ、MyBatis と同じく空白を入れずにつなげる
-         * （「1」と「AND」で「1AND」になる）。そのほかは、読みやすいように空白を入れる（「#{id}」と「AND」の間など。
+         * （「1」と「AND」で「1AND」になる）。そのほかは読みやすいように空白を入れる（「#{id}」と「AND」の間など。
          * MyBatis は空白を入れないが、SQL の意味は変わらない）。条件をコメントで残す表示用の SQL では、いつも空白を入れる。
          */
         private void join(StringBuilder sb, String piece) {

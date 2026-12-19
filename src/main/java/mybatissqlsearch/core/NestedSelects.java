@@ -37,7 +37,7 @@ final class NestedSelects {
     private record MapInfo(List<Link> selects, List<String> refs) {
     }
 
-    /** アノテーションは、import せずに完全な名前（@org.apache.ibatis.annotations.ResultMap）でも書ける */
+    /** アノテーションは import せずに完全な名前（@org.apache.ibatis.annotations.ResultMap）でも書ける */
     private static final String PKG = "(?:org\\.apache\\.ibatis\\.annotations\\.)?";
     private static final Pattern RESULT_MAP_ANNOTATION = Pattern.compile("@" + PKG + "ResultMap\\s*\\(([^)]*)\\)");
     private static final Pattern ONE_MANY_SELECT = Pattern.compile(

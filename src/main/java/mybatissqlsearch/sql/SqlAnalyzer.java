@@ -250,7 +250,7 @@ public final class SqlAnalyzer {
         return new Prepared(FOLLOWING_PLACEHOLDER.matcher(p.sql()).replaceAll("$1"), p.placeholders());
     }
 
-    /** テーブルを、SQL の中に最初に出てくる順に並べる（構文解析の結果の順は、書いた順と違うことがある）。 */
+    /** テーブルを SQL の中に最初に出てくる順に並べる（構文解析の結果の順は、書いた順と違うことがある）。 */
     private static Map<String, Set<Op>> orderByAppearance(Map<String, Set<Op>> tables, String sql) {
         if (tables.size() < 2) {
             return tables;
@@ -547,7 +547,7 @@ public final class SqlAnalyzer {
 
     /**
      * 列が副問い合わせの別名や WITH の名前の列なら、中の SELECT でたどった先の列（さらに先があればその先）。
-     * 計算した値の列なら空。そのほかの列は、その列だけ。
+     * 計算した値の列なら空。そのほかの列はその列だけ。
      */
     private static List<Column> bases(Column col, ColumnUsages usages) {
         List<Column> out = new ArrayList<>();

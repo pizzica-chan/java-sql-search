@@ -142,7 +142,7 @@ public final class CallGraph {
 
     /**
      * 呼び出し先を解決したあとの呼び出し。args は引数の数（メソッド参照は -1）。
-     * exact は、子クラスの上書きしたメソッドを呼ばない呼び出し（super.m() とコンストラクター）。
+     * exact は子クラスの上書きしたメソッドを呼ばない呼び出し（super.m() とコンストラクター）。
      * field は、フィールドの変数からの呼び出しのときのフィールドの名前、qualifier はそのフィールドの
      * {@code @Qualifier} や {@code @Resource} の Bean の名前。Spring が注入する Bean を選ぶのに使う。
      * method は、呼ぶメソッドが 1 つに決まっているとき（イベントの受け手）のその id。決まっていなければ -1
@@ -160,7 +160,7 @@ public final class CallGraph {
     }
 
     /**
-     * 呼び出しの左側の式から分かったこと。field は、フィールドの変数のときのフィールドの名前。
+     * 呼び出しの左側の式から分かったこと。field はフィールドの変数のときのフィールドの名前。
      * kind が RETURN のときは、name が戻り値を使うメソッドの名前、inner がそのメソッドの呼び出しの左側、args がその引数の数
      */
     private record Recv(Receiver kind, String name, String field, Recv inner, int args) {
@@ -179,7 +179,7 @@ public final class CallGraph {
     private record FileContext(Imports imports, Map<String, String> local) {
     }
 
-    /** @GetMapping などのアノテーションの中身。パスの先頭は、クラスの @RequestMapping で決まる */
+    /** @GetMapping などのアノテーションの中身。パスの先頭はクラスの @RequestMapping で決まる */
     private record HttpMapping(String verb, List<String> paths) {
     }
 
@@ -245,8 +245,8 @@ public final class CallGraph {
     }
 
     /**
-     * 呼び出し先の型の決め方。RETURN は、ほかのメソッドの戻り値（getService().find() の getService()）の型。
-     * MEMBER は、ほかのオブジェクトのフィールド（holder.service）。name がフィールドの名前、inner がそのオブジェクトの式
+     * 呼び出し先の型の決め方。RETURN はほかのメソッドの戻り値（getService().find() の getService()）の型。
+     * MEMBER はほかのオブジェクトのフィールド（holder.service）。name がフィールドの名前、inner がそのオブジェクトの式
      */
     private enum Receiver { SELF, SUPER, TYPE, FIELD, RETURN, MEMBER }
 
@@ -745,7 +745,7 @@ public final class CallGraph {
         return out;
     }
 
-    /** return 文が、ラムダや無名クラスの中ではなく、メソッド m 自身のものか */
+    /** return 文がラムダや無名クラスの中ではなく、メソッド m 自身のものか */
     private static boolean ownReturn(ReturnStmt r, MethodDeclaration m) {
         for (Node n = r.getParentNode().orElse(null); n != null; n = n.getParentNode().orElse(null)) {
             if (n == m) {
@@ -872,7 +872,7 @@ public final class CallGraph {
         }
         String owner = methods.get(from).type();
         int line = call.getBegin().map(p -> p.line).orElse(0);
-        // 戻り値をつないだ呼び出しは、いちばん左の型で決める（sb.append(a).append(b) の StringBuilder など）
+        // 戻り値をつないだ呼び出しはいちばん左の型で決める（sb.append(a).append(b) の StringBuilder など）
         Recv base = receiver;
         while (base.kind() == Receiver.RETURN || base.kind() == Receiver.MEMBER) {
             base = base.inner();
@@ -956,7 +956,7 @@ public final class CallGraph {
         }
         if (t instanceof EnumDeclaration e && !e.getEntries().isEmpty()) {
             // enum の定数を作るところ（DO_NOTHING(I18nUtil.getString("..."))）。定数の引数の呼び出しと、定数を作る
-            // コンストラクターの呼び出しは、クラスの static の初期化で動く。定数をまとめて 1 つのメソッドにする
+            // コンストラクターの呼び出しはクラスの static の初期化で動く。定数をまとめて 1 つのメソッドにする
             int first = e.getEntries().getFirst().get().getBegin().map(p -> p.line).orElse(0);
             int last = e.getEntries().getLast().get().getEnd().map(p -> p.line).orElse(first);
             Method init = new Method(methods.size(), fqn, simple, STATIC_INIT, 1, false, file, relative, first, last, null,
@@ -1188,7 +1188,7 @@ public final class CallGraph {
         return null;
     }
 
-    /** API 以外の入口。API の入口は、クラスの継承をたどってから決める（{@link #resolveEntries()}） */
+    /** API 以外の入口。API の入口はクラスの継承をたどってから決める（{@link #resolveEntries()}） */
     private static Entry entry(CallableDeclaration<?> cd, boolean servlet, Set<String> supers) {
         for (AnnotationExpr a : cd.getAnnotations()) {
             String n = a.getName().getIdentifier();
@@ -1272,7 +1272,7 @@ public final class CallGraph {
         return "";
     }
 
-    /** マッピングのアノテーションのパス（value か path）。定数で書いたパスは、式をそのまま返す */
+    /** マッピングのアノテーションのパス（value か path）。定数で書いたパスは式をそのまま返す */
     private static List<String> annotationPaths(AnnotationExpr a) {
         if (a instanceof SingleMemberAnnotationExpr s) {
             return values(s.getMemberValue());
@@ -1502,7 +1502,7 @@ public final class CallGraph {
         return out;
     }
 
-    /** 呼び出しの左側から決めた、呼び出し先の型。depth は、戻り値をつないだ呼び出しをさかのぼった数 */
+    /** 呼び出しの左側から決めた、呼び出し先の型。depth は戻り値をつないだ呼び出しをさかのぼった数 */
     private List<String> targetsOf(Recv recv, String owner, FileContext ctx, int depth) {
         List<String> targets = new ArrayList<>();
         switch (recv.kind()) {
@@ -1579,7 +1579,7 @@ public final class CallGraph {
                             }
                         }
                     }
-                    // enum の定数（Kind.X）は、その enum の型
+                    // enum の定数（Kind.X）はその enum の型
                     if (targets.isEmpty()) {
                         for (String t : targetsOf(recv.inner(), owner, ctx, depth + 1)) {
                             TypeInfo info = types.get(t);
@@ -1970,7 +1970,7 @@ public final class CallGraph {
         return null;
     }
 
-    /** 型の名前を、読み込んだフォルダのクラスのパッケージ付きの名前にする。フォルダの外のクラスなら null */
+    /** 型の名前を読み込んだフォルダのクラスのパッケージ付きの名前にする。フォルダの外のクラスなら null */
     private String resolveType(String name, FileContext ctx) {
         int dot = name.indexOf('.');
         if (dot > 0) {
@@ -2335,7 +2335,7 @@ public final class CallGraph {
                 }
                 t = info.superClass;
             }
-            // インターフェースの default メソッドは、いちばん具体的なもの（ほかの候補のインターフェースが継承していないもの）
+            // インターフェースの default メソッドはいちばん具体的なもの（ほかの候補のインターフェースが継承していないもの）
             List<Integer> found = new ArrayList<>();
             Deque<String> queue = new ArrayDeque<>(List.of(type));
             Set<String> seen = new HashSet<>();
@@ -2406,7 +2406,7 @@ public final class CallGraph {
         return m.varargs() ? args >= m.params() - 1 : args == m.params();
     }
 
-    /** クラス自身と、そのメソッドを上書きしていない子クラス。これらの型の変数からの呼び出しは、必ずこのメソッドを呼ぶ */
+    /** クラス自身と、そのメソッドを上書きしていない子クラス。これらの型の変数からの呼び出しは必ずこのメソッドを呼ぶ */
     private Set<String> selfAndSubtypes(Method m) {
         Set<String> out = new HashSet<>();
         out.add(m.type());

@@ -1058,7 +1058,7 @@ public final class VariableTracer {
         return new Val(Kind.CONSTANT, List.copyOf(values), "", text, originPath, originLine);
     }
 
-    /** x と call が、scope の中の同じループの中にあるか */
+    /** x と call が scope の中の同じループの中にあるか */
     private static boolean inSameLoop(Node x, Node call, Node scope) {
         for (Node p = call.getParentNode().orElse(null); p != null && p != scope; p = p.getParentNode().orElse(null)) {
             if ((p instanceof com.github.javaparser.ast.stmt.ForStmt || p instanceof com.github.javaparser.ast.stmt.ForEachStmt
@@ -1142,7 +1142,7 @@ public final class VariableTracer {
     }
 
     /**
-     * 書き込み x が、call より前に必ず動くか。x を囲むいちばん内側のブロックの中に call があり、x が if や条件演算子、
+     * 書き込み x が call より前に必ず動くか。x を囲むいちばん内側のブロックの中に call があり、x が if や条件演算子、
      * switch、&& や || の中に無ければ、call に届くときには必ず x を通っている
      */
     private static boolean unconditional(Node x, Node call) {
@@ -1806,7 +1806,7 @@ public final class VariableTracer {
                     Optional<List<Expression>> assigned = ExprEvaluator.fieldAssignments(name, type);
                     if (assigned.isEmpty() || assigned.get().isEmpty()) {
                         return Optional.of(Val.unknown("フィールド " + name
-                                + " の値は、コンストラクターの引数などから入れているので、決まりません。"));
+                                + " の値はコンストラクターの引数などから入れているので、決まりません。"));
                     }
                     return Optional.of(guarded(v, () -> union(assigned.get(), "フィールド " + name + " に入れる値"))
                             .withOrigin(pathOf(v), lineOf(v)));

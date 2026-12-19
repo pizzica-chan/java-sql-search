@@ -58,12 +58,12 @@ import org.xml.sax.SAXParseException;
 public final class MapperScanner {
 
     private static final Set<String> STATEMENT_TAGS = Set.of("select", "insert", "update", "delete");
-    /** 読まないフォルダ。target などのビルドの出力には、ソースと同じ mapper XML のコピーがあるため読まない。 */
+    /** 読まないフォルダ。target などのビルドの出力にはソースと同じ mapper XML のコピーがあるため読まない。 */
     private static final Set<String> SKIP_DIRS = Set.of(
             ".git", ".svn", ".hg", "node_modules", ".idea", ".gradle", ".vscode", ".settings");
 
     /**
-     * ビルドの出力のフォルダの名前。ソースのフォルダ（src）の中では、パッケージの名前（com.example.batch.out など）
+     * ビルドの出力のフォルダの名前。ソースのフォルダ（src）の中ではパッケージの名前（com.example.batch.out など）
      * やリソースのフォルダの名前のことがあるので読む
      */
     private static final Set<String> OUTPUT_DIRS = Set.of("target", "build", "bin", "out");

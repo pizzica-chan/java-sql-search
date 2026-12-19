@@ -20,7 +20,7 @@ import mybatissqlsearch.model.SqlStatement;
  * 検索の条件。
  *
  * <p>キーワードの検索では、空白で区切った語をそれぞれ探す。"..." で囲むと空白を含む語句になり、
- * 先頭に - を付けた語は、含まない文を探す。記号の前後の空白の有無は区別しない（a.id=b.id で a.id = b.id も見つかる）。
+ * 先頭に - を付けた語は含まない文を探す。記号の前後の空白の有無は区別しない（a.id=b.id で a.id = b.id も見つかる）。
  *
  * <p>「名前:値」の形の語は、構文解析の結果などで絞り込む条件になる（正規表現の検索では使えない）。
  * 条件は検索語の AND / OR の指定にかかわらず、すべて満たす文だけを残す。値には * と ? のワイルドカードが使え、
@@ -600,7 +600,7 @@ public final class SearchQuery {
             }
         }
         if (quoted) {
-            // 閉じていない "（入力の途中）は、無いものとして探す。"order なら order を探す
+            // 閉じていない "（入力の途中）は無いものとして探す。"order なら order を探す
             int open = current.lastIndexOf("\"");
             current.deleteCharAt(open);
         }

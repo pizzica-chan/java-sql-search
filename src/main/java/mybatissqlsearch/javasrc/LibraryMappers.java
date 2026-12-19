@@ -326,7 +326,7 @@ public final class LibraryMappers {
         return Imports.of(unit).resolve(written, fqn::equals) != null;
     }
 
-    /** 型の名前を、import からパッケージ付きの名前にする。* の import は、ライブラリのパッケージのものだけを使う */
+    /** 型の名前を import からパッケージ付きの名前にする。* の import はライブラリのパッケージのものだけを使う */
     static String resolve(CompilationUnit unit, String name) {
         if (name.contains(".")) {
             return name;

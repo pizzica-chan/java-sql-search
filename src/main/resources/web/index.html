@@ -52,7 +52,7 @@
     <label class="check" data-tip="SQL に加えて、namespace.id とファイルのパスも検索します。"><input type="checkbox" id="opt-ids">ID・ファイル名も検索</label>
     <span class="opt-sep" aria-hidden="true"></span>
     <span class="opt-label">文の種類</span>
-    <div class="chips" id="types" aria-label="文の種類" data-tip="押すたびに、その種類の文を一覧に出すかどうかを切り替えます。数は、検索に一致したその種類の文の数です。">
+    <div class="chips" id="types" aria-label="文の種類" data-tip="押すたびに、その種類の文を一覧に出すかどうかを切り替えます。数は検索に一致したその種類の文の数です。">
       <button type="button" class="chip t-SELECT" data-type="SELECT">SELECT <span class="count"></span></button>
       <button type="button" class="chip t-INSERT" data-type="INSERT">INSERT <span class="count"></span></button>
       <button type="button" class="chip t-UPDATE" data-type="UPDATE">UPDATE <span class="count"></span></button>
@@ -88,8 +88,8 @@
   <section class="results" id="results-pane">
     <div class="view-tabs" id="list-view" role="tablist" aria-label="一覧の表示">
       <button type="button" role="tab" data-list="statements" title="検索に一致した文の一覧">SQL の一覧</button>
-      <button type="button" role="tab" data-list="tables" title="検索に一致した文が、テーブルごとにどの操作をしているかの表">テーブル（CRUD）</button>
-      <button type="button" role="tab" data-list="columns" title="検索に一致した文が、列ごとにどの句（WHERE や JOIN など）でその列を使っているかの表">列の使われ方</button>
+      <button type="button" role="tab" data-list="tables" title="検索に一致した文がテーブルごとにどの操作をしているかの表">テーブル（CRUD）</button>
+      <button type="button" role="tab" data-list="columns" title="検索に一致した文が列ごとにどの句（WHERE や JOIN など）でその列を使っているかの表">列の使われ方</button>
       <button type="button" role="tab" data-list="impact" data-tip-title="影響範囲" data-tip="検索に一致した文を呼び出している Java のメソッドを、API やスケジュールなどの入口までさかのぼります。テーブルや列を変えるときに、影響する画面や処理を調べるのに使います。" data-tip-ex="update:users">影響範囲</button>
       <button type="button" id="results-widen" class="small viewer-toggle" aria-pressed="false">広げる</button>
     </div>
@@ -158,7 +158,7 @@
           <tbody id="colview-body"></tbody>
         </table>
       </div>
-      <p class="note crud-note">副問い合わせの中の列は、外側の句にも数えます。</p>
+      <p class="note crud-note">副問い合わせの中の列は外側の句にも数えます。</p>
     </div>
     <div id="impact" class="crud impact" hidden>
       <div class="crud-head">
@@ -217,7 +217,7 @@
       <div class="code-toolbar">
         <div class="tabs" role="tablist">
           <button type="button" role="tab" data-view="sql" data-tip="include や if などを展開した SQL です。実行時の値は分からないので、if や choose の分岐をすべてつなげています。">展開した SQL</button>
-          <button type="button" role="tab" data-view="raw" id="raw-tab" data-tip="文を書いた XML の要素です。Java の文では、メソッドのソースを表示します。">元の XML</button>
+          <button type="button" role="tab" data-view="raw" id="raw-tab" data-tip="文を書いた XML の要素です。Java の文ではメソッドのソースを表示します。">元の XML</button>
           <button type="button" role="tab" data-view="file" data-tip="文を書いたファイルの全体です。ファイルの中のほかの文の位置も表示し、押すとその文を選びます。">ファイル全体</button>
         </div>
         <label class="check" id="annotate-label" title="if や choose などの条件を /*IF ...*/ のコメントで表示します"><input type="checkbox" id="opt-annotate" checked>条件をコメントで表示</label>
@@ -247,7 +247,7 @@
       <div id="source-code" class="code" tabindex="0"></div>
       <div id="word-panel" class="word-panel">
         <div id="word-resize" class="word-resize" role="separator" aria-orientation="horizontal" title="ドラッグで高さを変える"></div>
-        <p id="word-hint" class="word-hint">語を押すと、ファイルの中の同じ語に色を付け、出てくる行と定義の候補をここに並べます。メソッドの宣言の名前を押すと、呼び出し元を並べます。Ctrl を押しながら語を押すか、語を押してから F12 を押すと、定義に移ります。</p>
+        <p id="word-hint" class="word-hint">語を押すと、ファイルの中の同じ語に色を付け、出てくる行と定義の候補をここに並べます。メソッドの宣言の名前を押したときは、呼び出し元を並べます。Ctrl を押しながら語を押すか、語を押してから F12 を押すと、定義に移ります。</p>
         <div id="word-body" class="word-body" hidden>
           <div class="word-head">
             <b id="word-name" class="mono"></b>
@@ -406,7 +406,7 @@
     <tr><td><code>called:no</code><br><code>called:yes</code></td><td>Java のコードに呼び出し元が見つからない文、見つかった文</td></tr>
     <tr><td><code>file:com/example/UserMapper.xml</code><br><code>file:com/example</code></td><td>そのファイルの文、そのフォルダの下のファイルの文。読み込んだフォルダからのパスで書く。<code>file:*User*</code> のように <code>*</code> も使える</td></tr>
   </table>
-  <p class="note">SQL の中の改行や連続する空白は 1 つの空白として扱うので、改行をまたぐ語句も見つかります。検索は、条件のコメントを除いた SQL に対して行います。</p>
+  <p class="note">SQL の中の改行や連続する空白は 1 つの空白として扱うので、改行をまたぐ語句も見つかります。検索は条件のコメントを除いた SQL に対して行います。</p>
   <p class="note"><button type="button" id="guides-show" class="small">画面の案内を表示する</button> 「隠す」で隠した、一覧と詳細の上の操作の案内を、また表示します。</p>
   <p class="note">キー操作: <kbd>Ctrl+K</kbd> 検索欄へ移動、<kbd>↑</kbd> <kbd>↓</kbd> 一覧の選択を移動、<kbd>Enter</kbd> ファイルを開く（一覧で）、<kbd>F3</kbd> / <kbd>Shift+F3</kbd> 次 / 前の一致、<kbd>Esc</kbd> 検索欄を空にする、<kbd>Shift+F10</kbd> フォーカスのある所の右クリックのメニューを出す</p>
   <div class="dialog-actions">

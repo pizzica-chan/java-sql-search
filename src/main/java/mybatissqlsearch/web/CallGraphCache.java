@@ -39,7 +39,7 @@ final class CallGraphCache {
             if (c != null && c.generation() == snap.generation()) {
                 return c;
             }
-            // 前の世代の木は、作り直す前に手放す（大きなプロジェクトでは木が大きい）
+            // 前の世代の木は作り直す前に手放す（大きなプロジェクトでは木が大きい）
             current = null;
             LoadResult r = snap.result();
             long started = System.nanoTime();
@@ -59,12 +59,12 @@ final class CallGraphCache {
         return c != null && c.generation() == generation ? c : null;
     }
 
-    /** その世代の木を、裏で作れなかったか */
+    /** その世代の木を裏で作れなかったか */
     boolean failed(long generation) {
         return failed == generation;
     }
 
-    /** 木を、裏で作り始める（作っている途中なら何もしない） */
+    /** 木を裏で作り始める（作っている途中なら何もしない） */
     void startBuild(AppState.Snapshot snap) {
         synchronized (this) {
             if (building == snap.generation()) {

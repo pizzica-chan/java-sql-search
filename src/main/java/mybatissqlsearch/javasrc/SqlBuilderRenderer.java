@@ -35,7 +35,7 @@ final class SqlBuilderRenderer {
     }
 
     /**
-     * SQL ビルダーの呼び出しと、その引数を評価する場所。bound は、補助のメソッドの引数に渡した値
+     * SQL ビルダーの呼び出しと、その引数を評価する場所。bound は補助のメソッドの引数に渡した値
      * （null なら、評価している今の値をそのまま使う）。
      */
     private record Step(MethodCallExpr call, ExprEvaluator.Ctx ctx, Map<String, String> bound) {
