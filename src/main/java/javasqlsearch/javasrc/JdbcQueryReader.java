@@ -1,0 +1,499 @@
+package javasqlsearch.javasrc;
+
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.CallableDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.LambdaExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.ThisExpr;
+import com.github.javaparser.ast.type.UnknownType;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
+import javasqlsearch.core.ResolvedStatement;
+import javasqlsearch.core.SqlResolver;
+import javasqlsearch.core.SqlText;
+import javasqlsearch.model.Caller;
+import javasqlsearch.model.SqlStatement;
+
+/**
+ * JDBC と Spring の JdbcTemplate に渡した SQL を読む。
+ *
+ * <ul>
+ *   <li>java.sql の Connection の prepareStatement と prepareCall、Statement の executeQuery、executeUpdate、execute、
+ *       addBatch に渡した文字列</li>
+ *   <li>Spring の JdbcTemplate と NamedParameterJdbcTemplate の query、queryForObject、update、batchUpdate、execute などと、
+ *       JdbcClient の sql に渡した文字列</li>
+ *   <li>Spring の R2DBC の DatabaseClient の sql に渡した文字列</li>
+ *   <li>Spring の SimpleJdbcInsert の execute などと、SimpleJdbcCall の execute など。SQL は書かないので、変数に入れた
+ *       ところで呼んだ withTableName や withProcedureName から、Spring が作る SQL を推定する</li>
+ * </ul>
+ *
+ * <p>文字列は {@link ExprEvaluator} で、定数、+ でつないだ文字列、StringBuilder の append から読む。文の namespace は
+ * 呼んだクラス、id は「メソッドの名前@行」にし、呼んだ場所を呼び出し元にする（EntityManager の createNativeQuery と同じ）。
+ * 呼んだ変数の型は宣言から決める。宣言が見つからないとき（親クラスのフィールドなど）は、jdbcTemplate のような名前から決める。
+ */
+public final class JdbcQueryReader {
+
+    /** java.sql の型と、SQL を受け取るメソッド */
+    private static final Set<String> JDBC_TYPES = Set.of("Connection", "Statement", "PreparedStatement",
+            "CallableStatement");
+    private static final Set<String> JDBC_METHODS = Set.of("prepareStatement", "prepareCall", "executeQuery",
+            "executeUpdate", "executeLargeUpdate", "execute", "addBatch");
+    /** Spring の型と、SQL を最初の引数に受け取るメソッド */
+    private static final Set<String> SPRING_TYPES = Set.of("JdbcTemplate", "JdbcOperations",
+            "NamedParameterJdbcTemplate", "NamedParameterJdbcOperations", "SimpleJdbcTemplate");
+    private static final Set<String> SPRING_METHODS = Set.of("query", "queryForObject", "queryForList", "queryForMap",
+            "queryForRowSet", "queryForStream", "queryForInt", "queryForLong", "update", "batchUpdate", "execute");
+    /** JdbcTemplate を返すメソッド（Spring の JdbcDaoSupport と NamedParameterJdbcDaoSupport） */
+    private static final Map<String, String> TEMPLATE_GETTERS = Map.of("getJdbcTemplate", "JdbcTemplate",
+            "getNamedParameterJdbcTemplate", "NamedParameterJdbcTemplate");
+    /** SimpleJdbcInsert と SimpleJdbcCall の型と、文を実行するメソッド */
+    private static final Set<String> INSERT_TYPES = Set.of("SimpleJdbcInsert", "SimpleJdbcInsertOperations");
+    private static final Set<String> INSERT_METHODS = Set.of("execute", "executeAndReturnKey",
+            "executeAndReturnKeyHolder", "executeBatch");
+    private static final Set<String> CALL_TYPES = Set.of("SimpleJdbcCall", "SimpleJdbcCallOperations");
+    private static final Set<String> CALL_METHODS = Set.of("execute", "executeFunction", "executeObject");
+    /** 宣言の見つからない変数の名前から、Spring の型を推定する */
+    private static final Pattern TEMPLATE_NAME = Pattern.compile(
+            "(?i).*(jdbcTemplate|jdbcOperations|jdbcClient|databaseClient)");
+
+    /** SQL の文らしいか（JdbcTemplate の execute に渡したコールバックなどを除く） */
+    private static final Pattern SQL_WORD = Pattern.compile(
+            "(?i)^\\s*\\(?\\s*(select|insert|update|delete|merge|replace|with|call|\\{\\s*(\\?\\s*=\\s*)?call|"
+                    + "truncate|create|alter|drop)\\b");
+
+    /** テーブルを使わない、接続の設定やトランザクションの文 */
+    private static final Pattern SESSION_WORD = Pattern.compile(
+            "(?i)^\\s*(set|reset|show|begin|start\\s+transaction|commit|rollback|savepoint|release|use|pragma|discard|"
+                    + "listen|unlisten|notify|vacuum|analyze|checkpoint|shutdown)\\b");
+    /** テストで JdbcTemplate のメソッドを置き換えるときに、引数に書く Mockito の引数の条件 */
+    private static final Set<String> MOCK_MATCHERS = Set.of("any", "anyString", "eq", "argThat", "contains",
+            "startsWith", "endsWith", "matches", "isNull", "notNull", "isNotNull", "nullable", "same", "refEq", "isA",
+            "anyObject", "capture");
+
+    private final JavaSources sources;
+    private final Consumer<String> warn;
+    private final ExprEvaluator evaluator;
+    private final Declarations declarations = new Declarations();
+    private final Map<String, List<Caller>> callers = new LinkedHashMap<>();
+    private final Set<ResolvedStatement> made = Collections.newSetFromMap(new IdentityHashMap<>());
+    private int files;
+
+    public JdbcQueryReader(JavaSources sources, Consumer<String> warn) {
+        this.sources = sources;
+        this.warn = warn;
+        this.evaluator = new ExprEvaluator(sources);
+    }
+
+    /** 文を読めた Java のソースの数 */
+    public int fileCount() {
+        return files;
+    }
+
+    /**
+     * JDBC の呼び出しを書いた場所。キーは文の「namespace.id」。Java のコードから文を探す呼び出し元の検索では
+     * 見つからないので、読み込みでほかの呼び出し元に足す
+     */
+    public Map<String, List<Caller>> callers() {
+        return callers;
+    }
+
+    /** このクラスで作った文か。namespace は呼んだクラスで mapper ではないので、呼び出し元の検索で mapper として扱わない */
+    public boolean made(ResolvedStatement statement) {
+        return made.contains(statement);
+    }
+
+    /** 呼び出しの種類（Spring の型か java.sql の型か） */
+    private enum Kind { JDBC, SPRING, CLIENT, R2DBC_CLIENT, SIMPLE_INSERT, SIMPLE_CALL }
+
+    public List<ResolvedStatement> read(List<Path> javaFiles) {
+        List<ResolvedStatement> out = new ArrayList<>();
+        List<String> unreadable = new ArrayList<>();
+        for (Path file : javaFiles) {
+            String text = sources.textOnce(file);
+            // 親クラスのフィールドの jdbcTemplate を使うだけのファイルは、import が無い
+            if (!(text.contains("java.sql") || text.contains("jdbc") || text.contains("Jdbc")
+                    || text.contains("DatabaseClient"))) {
+                continue;
+            }
+            Optional<CompilationUnit> unit;
+            try {
+                unit = sources.parse(file);
+            } catch (RuntimeException | StackOverflowError e) {
+                continue;
+            }
+            if (unit.isEmpty()) {
+                continue;
+            }
+            declarations.clear();
+            String[] lines = text.split("\\r\\n|\\n|\\r", -1);
+            int before = out.size();
+            for (MethodCallExpr call : unit.get().findAll(MethodCallExpr.class)) {
+                if (call.getScope().isEmpty()) {
+                    continue;
+                }
+                Kind kind = kind(call);
+                if (kind == null || call.getArguments().isEmpty() && kind != Kind.SIMPLE_INSERT
+                        && kind != Kind.SIMPLE_CALL) {
+                    continue;
+                }
+                try {
+                    if (kind == Kind.SIMPLE_INSERT || kind == Kind.SIMPLE_CALL) {
+                        readSimple(file, lines, unit.get(), call, kind, out, unreadable);
+                    } else {
+                        readCall(file, lines, unit.get(), call, kind, out, unreadable);
+                    }
+                } catch (RuntimeException | StackOverflowError e) {
+                    unreadable.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
+                }
+            }
+            if (out.size() > before) {
+                files++;
+            }
+        }
+        if (!unreadable.isEmpty()) {
+            warn.accept("JDBC、JdbcTemplate、R2DBC の DatabaseClient などに値の分からない文字列を SQL として渡している所と、"
+                    + "テーブルかプロシージャの名前の"
+                    + "分からない SimpleJdbcInsert か SimpleJdbcCall を実行している所が、合わせて " + unreadable.size()
+                    + " か所あります（" + JpaQueryReader.places(unreadable) + "）。引数で受け取った SQL や、ファイルから読んだ SQL "
+                    + "などです。その SQL のテーブルと列は、検索と CRUD 表に出ません");
+        }
+        return out;
+    }
+
+    /** SQL を受け取る JDBC か Spring のメソッドの呼び出しなら、その種類。違えば null */
+    private Kind kind(MethodCallExpr call) {
+        String name = call.getNameAsString();
+        boolean jdbc = JDBC_METHODS.contains(name);
+        boolean spring = SPRING_METHODS.contains(name);
+        boolean client = name.equals("sql");
+        boolean insert = INSERT_METHODS.contains(name);
+        boolean simpleCall = CALL_METHODS.contains(name);
+        if (!jdbc && !spring && !client && !insert && !simpleCall) {
+            return null;
+        }
+        String type = scopeType(call.getScope().get());
+        if (type == null) {
+            return null;
+        }
+        if (jdbc && JDBC_TYPES.contains(type)) {
+            return Kind.JDBC;
+        }
+        if (spring && SPRING_TYPES.contains(type)) {
+            return Kind.SPRING;
+        }
+        if (insert && INSERT_TYPES.contains(type)) {
+            return Kind.SIMPLE_INSERT;
+        }
+        if (simpleCall && CALL_TYPES.contains(type)) {
+            return Kind.SIMPLE_CALL;
+        }
+        if (client && type.equals("DatabaseClient")) {
+            return Kind.R2DBC_CLIENT;
+        }
+        return client && type.equals("JdbcClient") ? Kind.CLIENT : null;
+    }
+
+    /** 呼んだ式の型の単純名。分からなければ null */
+    private String scopeType(Expression scope) {
+        String name;
+        boolean fieldsOnly = false;
+        if (scope instanceof NameExpr n) {
+            name = n.getNameAsString();
+        } else if (scope instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr) {
+            name = f.getNameAsString();
+            fieldsOnly = true;
+        } else if (scope instanceof MethodCallExpr m && m.getArguments().isEmpty()
+                && (m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr)) {
+            String known = TEMPLATE_GETTERS.get(m.getNameAsString());
+            return known != null ? known : getterType(m);
+        } else {
+            return null;
+        }
+        Declarations.Found found = declarations.find(scope, name, fieldsOnly);
+        if (found == null) {
+            // 親クラスで宣言したフィールドなど。jdbcTemplate のような名前から決める
+            java.util.regex.Matcher m = TEMPLATE_NAME.matcher(name);
+            if (!m.matches()) {
+                return null;
+            }
+            String word = m.group(1).toLowerCase(Locale.ROOT);
+            boolean named = name.toLowerCase(Locale.ROOT).contains("named");
+            if (word.equals("databaseclient")) {
+                return "DatabaseClient";
+            }
+            return word.equals("jdbcclient") ? "JdbcClient" : named ? "NamedParameterJdbcTemplate" : "JdbcTemplate";
+        }
+        String type = found.type();
+        if (type.isEmpty()) {
+            type = connectionOfCallback(scope, name);
+        }
+        return type == null || type.isEmpty() ? null : type.substring(type.lastIndexOf('.') + 1);
+    }
+
+    /**
+     * 同じクラスか親クラスの、引数の無いメソッド（Spring Batch の getJdbcClient()）の戻り値の型の単純名。
+     * 見つからなければ null
+     */
+    private String getterType(MethodCallExpr m) {
+        CompilationUnit unit = m.findCompilationUnit().orElse(null);
+        TypeDeclaration<?> type = m.findAncestor(TypeDeclaration.class).orElse(null);
+        if (unit == null || type == null) {
+            return null;
+        }
+        for (JavaSources.TypeLocation owner : evaluator.methodOwners(m, new ExprEvaluator.Ctx(unit, type, null))) {
+            for (MethodDeclaration md : owner.type().getMethodsByName(m.getNameAsString())) {
+                if (md.getParameters().isEmpty()) {
+                    String t = Declarations.typeName(md.getType());
+                    return t.substring(t.lastIndexOf('.') + 1);
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 型を書かないラムダの引数を、JdbcTemplate のメソッドに渡したコールバックの Connection とする
+     * （jdbcTemplate.update(con -&gt; con.prepareStatement(sql, ...), keyHolder) の con）。違えば null
+     */
+    private String connectionOfCallback(Node at, String name) {
+        Optional<LambdaExpr> lambda = at.findAncestor(LambdaExpr.class);
+        while (lambda.isPresent()) {
+            LambdaExpr l = lambda.get();
+            for (Parameter p : l.getParameters()) {
+                if (p.getNameAsString().equals(name)) {
+                    if (!(p.getType() instanceof UnknownType) && !p.getType().isVarType()) {
+                        return null;
+                    }
+                    if (l.getParentNode().orElse(null) instanceof MethodCallExpr owner && owner.getScope().isPresent()
+                            && SPRING_METHODS.contains(owner.getNameAsString())
+                            && SPRING_TYPES.contains(scopeType(owner.getScope().get()))) {
+                        return "Connection";
+                    }
+                    return null;
+                }
+            }
+            lambda = l.findAncestor(LambdaExpr.class);
+        }
+        return null;
+    }
+
+    private void readCall(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, Kind kind,
+                          List<ResolvedStatement> out, List<String> unreadable) {
+        Expression arg = call.getArgument(0);
+        if (arg instanceof LambdaExpr || arg instanceof com.github.javaparser.ast.expr.MethodReferenceExpr
+                || arg instanceof com.github.javaparser.ast.expr.ObjectCreationExpr) {
+            // JdbcTemplate の update(PreparedStatementCreator) や execute(ConnectionCallback) に渡したコールバック。
+            // コールバックの中の prepareStatement は、別に読む
+            return;
+        }
+        if (isCallback(arg) || isMockMatcher(arg)) {
+            return;
+        }
+        int line = call.getBegin().map(p -> p.line).orElse(1);
+        TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
+        MethodDeclaration method = call.findAncestor(MethodDeclaration.class).orElse(null);
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
+        evaluator.takeGuessed();
+        evaluator.takeBranched();
+        // if と else で足す文字列が分かれるときは、分かれ道の側ごとに読む（そのままつなげると文にならない）
+        List<String> values = new ArrayList<>(evaluator.eachIfBranch(() -> evaluator.eval(arg, ctx).trim()));
+        boolean guessed = evaluator.takeGuessed();
+        boolean branched = evaluator.takeBranched();
+        if (!guessed && values.stream().allMatch(v -> SESSION_WORD.matcher(v).find())) {
+            // SET search_path TO public や COMMIT のような、テーブルを使わない文
+            return;
+        }
+        values.removeIf(v -> !SQL_WORD.matcher(v).find());
+        if (values.isEmpty()) {
+            unreadable.add(sources.relative(file) + ":" + line);
+            return;
+        }
+        List<String> notes = new ArrayList<>();
+        String owner = kind == Kind.JDBC ? "JDBC の " + call.getNameAsString()
+                : kind == Kind.CLIENT ? "JdbcClient の sql"
+                : kind == Kind.R2DBC_CLIENT ? "R2DBC の DatabaseClient の sql" : "JdbcTemplate の " + call.getNameAsString();
+        notes.add(owner + " に渡した SQL です。");
+        if (guessed) {
+            notes.add("SQL の文字列に、ソースから値が決まらない部分があります。その部分は ${式} の形で残しました。");
+        }
+        if (branched) {
+            notes.add(JavaMapperReader.BRANCHED_NOTE);
+        }
+        List<String> variants = new ArrayList<>();
+        for (String v : values) {
+            variants.add(SqlText.format(v));
+        }
+        if (variants.size() > 1) {
+            notes.add(ExprEvaluator.ifBranchesNote(variants.size()));
+        }
+        add(file, lines, unit, call, variants, notes, out);
+    }
+
+    /**
+     * 文字列ではない型にキャストした式か、文字列ではない型で宣言した変数か
+     * （execute((StatementCallback&lt;Object&gt;) stmt -&gt; ...) や、StatementCallback の変数）
+     */
+    private boolean isCallback(Expression arg) {
+        Expression e = arg;
+        while (e instanceof com.github.javaparser.ast.expr.EnclosedExpr en) {
+            e = en.getInner();
+        }
+        String type = null;
+        if (e instanceof com.github.javaparser.ast.expr.CastExpr c) {
+            type = c.getType().asString();
+        } else if (e instanceof NameExpr n) {
+            Declarations.Found found = declarations.find(n, n.getNameAsString(), false);
+            type = found == null ? null : found.type();
+        }
+        if (type == null || type.isEmpty()) {
+            return false;
+        }
+        String simple = type.replaceAll("<.*", "");
+        simple = simple.substring(simple.lastIndexOf('.') + 1);
+        return !Set.of("String", "CharSequence", "Object", "var").contains(simple);
+    }
+
+    /**
+     * Mockito の引数の条件か（when(jdbcTemplate.query(anyString(), ...)) の anyString()、captor.capture()）。
+     * テストで JdbcTemplate や EntityManager のメソッドを置き換える式で、SQL を実行しない
+     */
+    static boolean isMockMatcher(Expression arg) {
+        if (!(arg instanceof MethodCallExpr m) || !MOCK_MATCHERS.contains(m.getNameAsString())) {
+            return false;
+        }
+        if (m.getNameAsString().equals("capture")) {
+            return m.getArguments().isEmpty() && m.getScope().isPresent();
+        }
+        return m.getScope().isEmpty() || m.getScope().get() instanceof NameExpr n
+                && Set.of("Mockito", "ArgumentMatchers", "Matchers", "BDDMockito").contains(n.getNameAsString());
+    }
+
+    /** 呼んだ場所を namespace と id と呼び出し元にした文を作る */
+    private void add(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, List<String> variants,
+                     List<String> notes, List<ResolvedStatement> out) {
+        int line = call.getBegin().map(p -> p.line).orElse(1);
+        int endLine = call.getEnd().map(p -> p.line).orElse(line);
+        TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
+        String methodName = call.findAncestor(CallableDeclaration.class).map(c -> c.getNameAsString()).orElse("<init>");
+        String sql = variants.get(0);
+        String namespace = type == null ? "" : JavaMapperReader.namespace(unit, type);
+        String id = methodName + "@" + line;
+        ResolvedStatement s = new ResolvedStatement(file, sources.relative(file), namespace, id,
+                JpaQueryReader.statementType(sql), "", SqlStatement.Source.JDBC, line, endLine,
+                new SqlResolver.Resolved(sql, sql, variants), JavaMapperReader.extract(lines, line, endLine), notes);
+        made.add(s);
+        out.add(s);
+        String code = line <= lines.length ? lines[line - 1].strip() : "";
+        callers.computeIfAbsent(namespace + "." + id, k -> new ArrayList<>()).add(new Caller(file,
+                sources.relative(file), line, (type == null ? "" : type.getNameAsString() + ".") + methodName, code));
+    }
+
+    /**
+     * SimpleJdbcInsert と SimpleJdbcCall の実行。変数に入れた式（フィールドの初期値か、コンストラクターなどでの代入）で
+     * 呼んだ withTableName、usingColumns、withProcedureName などから、Spring が作る SQL を推定する
+     */
+    private void readSimple(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, Kind kind,
+                            List<ResolvedStatement> out, List<String> unreadable) {
+        int line = call.getBegin().map(p -> p.line).orElse(1);
+        Map<String, List<Expression>> settings = settings(call);
+        TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, null);
+        String schema = first(settings, "withSchemaName", ctx);
+        String name = kind == Kind.SIMPLE_INSERT ? first(settings, "withTableName", ctx)
+                : Optional.ofNullable(first(settings, "withProcedureName", ctx))
+                        .orElse(first(settings, "withFunctionName", ctx));
+        if (name == null || !PLAIN_NAME.matcher(name).matches()
+                || schema != null && !PLAIN_NAME.matcher(schema).matches()) {
+            unreadable.add(sources.relative(file) + ":" + line);
+            return;
+        }
+        String qualified = schema == null ? name : schema + "." + name;
+        List<String> notes = new ArrayList<>();
+        String sql;
+        if (kind == Kind.SIMPLE_INSERT) {
+            List<String> columns = new ArrayList<>();
+            for (Expression e : settings.getOrDefault("usingColumns", List.of())) {
+                columns.add(evaluator.eval(e, ctx).trim());
+            }
+            if (!columns.isEmpty() && columns.stream().allMatch(c -> PLAIN_NAME.matcher(c).matches())) {
+                sql = "INSERT INTO " + qualified + " (" + String.join(", ", columns) + ") VALUES ("
+                        + String.join(", ", Collections.nCopies(columns.size(), "?")) + ")";
+            } else {
+                sql = "INSERT INTO " + qualified + " VALUES (?)";
+                notes.add("SimpleJdbcInsert は、渡した値の名前とテーブルの列から、実行するときに INSERT の列を決めます。"
+                        + "列は分からないので入っていません。");
+            }
+            notes.add(0, "Spring の SimpleJdbcInsert の " + call.getNameAsString() + " で、テーブル " + qualified
+                    + " に行を足します。SQL はソースに無いので、withTableName から推定しました。");
+        } else {
+            sql = "{call " + qualified + "}";
+            notes.add("Spring の SimpleJdbcCall の " + call.getNameAsString() + " で、ストアドプロシージャ " + qualified
+                    + " を呼びます。プロシージャの中で使うテーブルは分かりません。");
+        }
+        add(file, lines, unit, call, List.of(SqlText.format(sql)), notes, out);
+    }
+
+    /** テーブル、列、プロシージャの名前に使える文字だけか（値の分からない ${式} を除く） */
+    private static final Pattern PLAIN_NAME = Pattern.compile("[A-Za-z_$][\\w$]*");
+
+    private String first(Map<String, List<Expression>> settings, String method, ExprEvaluator.Ctx ctx) {
+        List<Expression> args = settings.get(method);
+        return args == null || args.isEmpty() ? null : evaluator.eval(args.get(0), ctx).trim();
+    }
+
+    /**
+     * 実行した変数に入れた式の、メソッドの呼び出しの連なり（new SimpleJdbcInsert(ds).withTableName("pets")...）の、
+     * メソッドの名前ごとの引数。変数の初期値と、同じクラスの中で変数に代入した式から探す
+     */
+    private static Map<String, List<Expression>> settings(MethodCallExpr call) {
+        Map<String, List<Expression>> out = new java.util.HashMap<>();
+        Expression scope = call.getScope().get();
+        String name = scope instanceof NameExpr n ? n.getNameAsString()
+                : scope instanceof FieldAccessExpr f ? f.getNameAsString() : null;
+        Optional<TypeDeclaration> type = call.findAncestor(TypeDeclaration.class);
+        if (name == null || type.isEmpty()) {
+            return out;
+        }
+        List<Expression> values = new ArrayList<>();
+        for (com.github.javaparser.ast.body.VariableDeclarator v
+                : type.get().findAll(com.github.javaparser.ast.body.VariableDeclarator.class)) {
+            if (v.getNameAsString().equals(name)) {
+                v.getInitializer().ifPresent(values::add);
+            }
+        }
+        for (com.github.javaparser.ast.expr.AssignExpr a
+                : type.get().findAll(com.github.javaparser.ast.expr.AssignExpr.class)) {
+            Expression target = a.getTarget();
+            String targetName = target instanceof NameExpr n ? n.getNameAsString()
+                    : target instanceof FieldAccessExpr f ? f.getNameAsString() : null;
+            if (name.equals(targetName)) {
+                values.add(a.getValue());
+            }
+        }
+        for (Expression value : values) {
+            Expression e = value;
+            while (e instanceof MethodCallExpr m) {
+                out.putIfAbsent(m.getNameAsString(), m.getArguments());
+                e = m.getScope().orElse(null);
+            }
+        }
+        return out;
+    }
+}

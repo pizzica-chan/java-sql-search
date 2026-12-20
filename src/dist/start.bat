@@ -1,10 +1,10 @@
 @echo off
-rem Start MyBatis SQL Search. It opens the search page in your browser.
+rem Start Java SQL Search. It opens the search page in your browser.
 rem Requires Java 17 or later. It looks in JAVA_HOME first, then in the folders on PATH,
 rem and uses the first Java whose version is 17 or later.
 rem Usage: start.bat [folder]   (the folder is loaded right after start)
 setlocal
-set "JAR=%~dp0mybatis-sql-search.jar"
+set "JAR=%~dp0java-sql-search.jar"
 set "JAVA_DIR="
 if defined JAVA_HOME call :pick "%JAVA_HOME%\bin"
 if not defined JAVA_DIR for /f "delims=" %%P in ('where java.exe 2^>nul') do call :pick "%%~dpP."
@@ -22,7 +22,7 @@ rem Use the folder %1 if it has java.exe and javaw.exe of version 17 or later.
 if defined JAVA_DIR exit /b 0
 if not exist "%~1\java.exe" exit /b 0
 if not exist "%~1\javaw.exe" exit /b 0
-set "VERFILE=%TEMP%\mybatis-sql-search-java-%RANDOM%.txt"
+set "VERFILE=%TEMP%\java-sql-search-java-%RANDOM%.txt"
 "%~1\java.exe" -XshowSettings:properties -version 2> "%VERFILE%"
 set "VER="
 for /f "tokens=2 delims==" %%V in ('findstr /c:"java.specification.version" "%VERFILE%"') do set "VER=%%V"

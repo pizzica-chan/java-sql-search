@@ -1,5 +1,5 @@
 @echo off
-rem Quit the running MyBatis SQL Search, the same way as the Quit button on the page.
+rem Quit the running Java SQL Search, the same way as the Quit button on the page.
 rem It waits until the app has exited, so you can run build.bat right after it.
 rem Requires Java 17 or later. It looks in JAVA_HOME first, then in the folders on PATH,
 rem and uses the first Java whose version is 17 or later.
@@ -13,7 +13,7 @@ if not defined JAVA_DIR (
   pause
   exit /b 1
 )
-"%JAVA_DIR%\java.exe" -jar "%~dp0mybatis-sql-search.jar" --stop
+"%JAVA_DIR%\java.exe" -jar "%~dp0java-sql-search.jar" --stop
 if errorlevel 1 (
   pause
   exit /b 1
@@ -24,7 +24,7 @@ rem Use the folder %1 if it has java.exe of version 17 or later.
 :pick
 if defined JAVA_DIR exit /b 0
 if not exist "%~1\java.exe" exit /b 0
-set "VERFILE=%TEMP%\mybatis-sql-search-java-%RANDOM%.txt"
+set "VERFILE=%TEMP%\java-sql-search-java-%RANDOM%.txt"
 "%~1\java.exe" -XshowSettings:properties -version 2> "%VERFILE%"
 set "VER="
 for /f "tokens=2 delims==" %%V in ('findstr /c:"java.specification.version" "%VERFILE%"') do set "VER=%%V"

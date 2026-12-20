@@ -12,14 +12,14 @@ if not defined JAVA_DIR (
   echo Install Java 17 or later, or set JAVA_HOME to the folder where it is installed.
   exit /b 1
 )
-"%JAVA_DIR%\java.exe" -jar "%~dp0mybatis-sql-search.jar" --cli %*
+"%JAVA_DIR%\java.exe" -jar "%~dp0java-sql-search.jar" --cli %*
 exit /b %ERRORLEVEL%
 
 rem Use the folder %1 if it has java.exe of version 17 or later.
 :pick
 if defined JAVA_DIR exit /b 0
 if not exist "%~1\java.exe" exit /b 0
-set "VERFILE=%TEMP%\mybatis-sql-search-java-%RANDOM%.txt"
+set "VERFILE=%TEMP%\java-sql-search-java-%RANDOM%.txt"
 "%~1\java.exe" -XshowSettings:properties -version 2> "%VERFILE%"
 set "VER="
 for /f "tokens=2 delims==" %%V in ('findstr /c:"java.specification.version" "%VERFILE%"') do set "VER=%%V"

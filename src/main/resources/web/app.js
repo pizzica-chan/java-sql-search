@@ -4802,7 +4802,7 @@ async function exportCsv() {
     const text = await api('export', exportParams());
     const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
     const suffix = { statements: '', tables: '-crud', columns: '-columns', impact: '-impact' }[ui.listView] || '';
-    const a = el('a', { href: URL.createObjectURL(blob), download: `mybatis-sql-search${suffix}-${timestamp()}.csv` });
+    const a = el('a', { href: URL.createObjectURL(blob), download: `java-sql-search${suffix}-${timestamp()}.csv` });
     document.body.append(a);
     a.click();
     a.remove();

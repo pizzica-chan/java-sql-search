@@ -17,18 +17,24 @@ rem Maven runs the compiler and the tests with the JDK in JAVA_HOME.
 for %%D in ("%JDK_BIN%\..") do set "JAVA_HOME=%%~fD"
 echo Building with %JAVA_HOME%
 
-rem The running app locks target\dist\mybatis-sql-search.jar, and "mvn clean" fails on it.
-rem Build the jar first without cleaning, and quit the app with it (--stop), whatever version target\dist has.
+rem target\dist may still have the jar from before the rename (MyBatis SQL Search).
+rem Quit the app with that jar itself, because the new jar does not find the old app.
 if exist target\dist\mybatis-sql-search.jar (
+  "%JAVA_HOME%\bin\java.exe" -jar target\dist\mybatis-sql-search.jar --stop || exit /b 1
+)
+
+rem The running app locks target\dist\java-sql-search.jar, and "mvn clean" fails on it.
+rem Build the jar first without cleaning, and quit the app with it (--stop), whatever version target\dist has.
+if exist target\dist\java-sql-search.jar (
   call mvn -q package -DskipTests || exit /b 1
-  "%JAVA_HOME%\bin\java.exe" -jar target\mybatis-sql-search.jar --stop || exit /b 1
+  "%JAVA_HOME%\bin\java.exe" -jar target\java-sql-search.jar --stop || exit /b 1
 )
 
 call mvn -q clean package || exit /b 1
 
 if exist target\dist rmdir /s /q target\dist
 mkdir target\dist
-copy /y target\mybatis-sql-search.jar target\dist\ >nul || exit /b 1
+copy /y target\java-sql-search.jar target\dist\ >nul || exit /b 1
 copy /y src\dist\start.bat target\dist\ >nul || exit /b 1
 copy /y src\dist\cli.bat target\dist\ >nul || exit /b 1
 copy /y src\dist\stop.bat target\dist\ >nul || exit /b 1
@@ -45,7 +51,7 @@ rem Use the folder %1 if it has java.exe and javac.exe of version 17 or later.
 if defined JDK_BIN exit /b 0
 if not exist "%~1\java.exe" exit /b 0
 if not exist "%~1\javac.exe" exit /b 0
-set "VERFILE=%TEMP%\mybatis-sql-search-java-%RANDOM%.txt"
+set "VERFILE=%TEMP%\java-sql-search-java-%RANDOM%.txt"
 "%~1\java.exe" -XshowSettings:properties -version 2> "%VERFILE%"
 set "VER="
 for /f "tokens=2 delims==" %%V in ('findstr /c:"java.specification.version" "%VERFILE%"') do set "VER=%%V"

@@ -1,6 +1,6 @@
-# MyBatis SQL Search
+# Java SQL Search
 
-フォルダの下にある MyBatis の mapper XML と、mapper インターフェースの Java のソースを読み込み、各文（select / insert / update / delete）を SQL に展開して、SQL の内容で検索する Windows 向けのアプリです。展開した SQL を構文解析して、文が使うテーブルと、テーブルに対する操作（作る・読む・更新する・削除する）も表示します。画面はブラウザに表示します。
+フォルダの下にある Java のプロジェクトから、MyBatis の mapper（XML とアノテーション）、JPA と Spring Data のリポジトリ、JDBC と JdbcTemplate に渡した SQL を読み込み、各文（select / insert / update / delete）を SQL に展開して、SQL の内容で検索する Windows 向けのアプリです。展開した SQL を構文解析して、文が使うテーブルと、テーブルに対する操作（作る・読む・更新する・削除する）も表示します。画面はブラウザに表示します。
 
 ## できること
 
@@ -183,7 +183,7 @@ Java 17 以降が必要です。
 jar を直接起動することもできます。`start.bat` と jar のどちらも引数にフォルダを渡すと、そのフォルダを読み込んで画面を開きます。
 
 ```powershell
-javaw -jar mybatis-sql-search.jar C:\work\app
+javaw -jar java-sql-search.jar C:\work\app
 ```
 
 Java 17 より古い Java で jar を起動すると、必要な Java のバージョンを知らせるダイアログを出して終了します。
@@ -196,7 +196,7 @@ Java 17 より古い Java で jar を起動すると、必要な Java のバー�
 
 ## 使い方
 
-1. 上の欄に、mapper XML や mapper の Java のソースがあるフォルダのパスを入れて「読み込み」を押す。「参照…」を押すと、フォルダを選ぶダイアログが開く。エクスプローラーの「パスのコピー」で付く前後の `"` は、付けたままでよい
+1. 上の欄に、プロジェクトのフォルダ（mapper XML や Java のソースがあるフォルダ）のパスを入れて「読み込み」を押す。「参照…」を押すと、フォルダを選ぶダイアログが開く。エクスプローラーの「パスのコピー」で付く前後の `"` は、付けたままでよい
 2. 検索欄に語を入力すると、入力に合わせて一覧が絞り込まれる。一覧には文の id と mapper のクラス名、SQL の中で一致した箇所の前後、文が使うテーブルと操作を表示する。一致する文が無いときは、文の種類の絞り込みや「単語単位」のように、変えると見つかるかもしれない指定と、それを変えて探すボタンを表示する
 3. 一覧で文を選ぶと、右に展開した SQL を表示し、一致した箇所に色を付ける。右上の ▲ ▼ で一致した箇所を順に移動できる
 
@@ -609,7 +609,9 @@ MyBatis-Plus の型を継承した mapper とサービスのクラスでは、�
 - 待ち受けるポートは 18765。ほかのアプリが使っていれば、空いているポートを使う
 - 画面に中身を表示するのは、読み込みで読んだファイル（XML、Java のソース、properties）だけ。パスを指定して、ほかのファイルを読み出すことはできない
 
-設定（最近読み込んだフォルダ、エディタのコマンド）はレジストリの `HKEY_CURRENT_USER\Software\JavaSoft\Prefs\mybatissqlsearch` に、ログは `%LOCALAPPDATA%\MyBatisSqlSearch\app.log` に保存します。
+設定（最近読み込んだフォルダ、エディタのコマンド）はレジストリの `HKEY_CURRENT_USER\Software\JavaSoft\Prefs\javasqlsearch` に、ログは `%LOCALAPPDATA%\JavaSqlSearch\app.log` に保存します。
+
+名前を MyBatis SQL Search から変える前の設定（`Prefs\mybatissqlsearch`）は、変えたあとのバージョンを初めて起動したときに写して引き継ぎます。名前を変える前のアプリが起動していると、変えたあとのアプリはそれを見つけられず、別のポートで起動します。先に前のアプリを終了してください。`build.bat` は、`target\dist` に前の jar（`mybatis-sql-search.jar`）があれば、その jar で前のアプリを終了させてからビルドします。
 
 ## ビルド
 
@@ -619,7 +621,7 @@ Maven と JDK 17 以降が必要です。`build.bat` は `start.bat` と同じ�
 .\build.bat
 ```
 
-`target\dist` に、実行可能 jar（`mybatis-sql-search.jar`）と `start.bat`、`cli.bat`、`stop.bat` ができます。アプリを起動したままだと jar を上書きできないので、`build.bat` は起動しているアプリを終了させてからビルドします。配布するときは `target\dist` フォルダをまとめてコピーします。
+`target\dist` に、実行可能 jar（`java-sql-search.jar`）と `start.bat`、`cli.bat`、`stop.bat` ができます。アプリを起動したままだと jar を上書きできないので、`build.bat` は起動しているアプリを終了させてからビルドします。配布するときは `target\dist` フォルダをまとめてコピーします。
 
 テストだけを実行するときは `mvn test` を実行します。テストでは、同じ mapper を実際の MyBatis（テストのときだけ使う依存）でも組み立てて、展開した SQL を比べます。
 
@@ -627,12 +629,12 @@ Maven と JDK 17 以降が必要です。`build.bat` は `start.bat` と同じ�
 
 | パッケージ・フォルダ | 役割 |
 |---|---|
-| `mybatissqlsearch.xml` | XML を行番号付きで読む |
-| `mybatissqlsearch.core` | ファイルを探し、mapper XML の文を SQL に展開する |
-| `mybatissqlsearch.javasrc` | Java のソースから、アノテーションと Provider の文と、JPA のクエリと、JDBC に渡した SQL を読む。文の呼び出し元を探し、`${...}` に入る値を呼び出し元から読む |
-| `mybatissqlsearch.sql` | 展開した SQL を構文解析して、テーブルと列、列を書いた句を取り出す |
-| `mybatissqlsearch.search` | 検索と絞り込みの条件、一致した範囲の計算 |
-| `mybatissqlsearch.web` | HTTP サーバー、起動と終了、タスクトレイ |
+| `javasqlsearch.xml` | XML を行番号付きで読む |
+| `javasqlsearch.core` | ファイルを探し、mapper XML の文を SQL に展開する |
+| `javasqlsearch.javasrc` | Java のソースから、アノテーションと Provider の文と、JPA のクエリと、JDBC に渡した SQL を読む。文の呼び出し元を探し、`${...}` に入る値を呼び出し元から読む |
+| `javasqlsearch.sql` | 展開した SQL を構文解析して、テーブルと列、列を書いた句を取り出す |
+| `javasqlsearch.search` | 検索と絞り込みの条件、一致した範囲の計算 |
+| `javasqlsearch.web` | HTTP サーバー、起動と終了、タスクトレイ |
 | `src/main/resources/web` | 画面の HTML、CSS、JavaScript |
 | `src/dist` | 配布する `start.bat`、`cli.bat`、`stop.bat` |
 
