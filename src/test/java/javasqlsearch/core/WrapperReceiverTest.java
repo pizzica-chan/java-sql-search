@@ -1,0 +1,93 @@
+package javasqlsearch.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.TreeMap;
+import javasqlsearch.model.LibraryType;
+import javasqlsearch.model.LoadResult;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * 変数で SQL を渡す apply(sql) の受け手が MyBatis-Plus の Wrapper かを、受け手の宣言の型で決めることを確かめる。
+ * Wrapper を継承した自前のクラスと this のフィールドは Wrapper にし（テーブルを推定しない）、ソースに無い
+ * ResponseWrapper のような型は、名前で決める
+ */
+class WrapperReceiverTest {
+
+    @TempDir
+    Path dir;
+
+    private void write(String relative, String text) throws Exception {
+        Path p = dir.resolve(relative);
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, text, StandardCharsets.UTF_8);
+    }
+
+    private Map<String, String> tables(String svc) throws Exception {
+        write("p/Item.java", "package p;\npublic class Item { private Long id; }\n");
+        write("p/ItemMapper.java", "package p;\nimport com.baomidou.mybatisplus.core.mapper.BaseMapper;\n"
+                + "public interface ItemMapper extends BaseMapper<Item> { }\n");
+        write("p/MyQuery.java", "package p;\nimport com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;\n"
+                + "public class MyQuery extends QueryWrapper<Item> { }\n");
+        write("p/Svc.java", svc);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        Map<String, String> m = new TreeMap<>();
+        for (LibraryType t : r.libraryTypes()) {
+            m.put(t.type(), String.valueOf(t.tables()));
+        }
+        return m;
+    }
+
+    @Test
+    void subclassOfWrapperIsWrapper() throws Exception {
+        // MyQuery extends QueryWrapper の変数 q に、変数の SQL を渡す。テーブルが分からないので推定しない
+        assertEquals(Map.of("p.ItemMapper", "null"), tables("""
+                package p;
+                public class Svc {
+                    private ItemMapper itemMapper;
+                    public void a(String sql) {
+                        MyQuery q = new MyQuery();
+                        q.apply(sql);
+                        itemMapper.selectList(q);
+                    }
+                }
+                """));
+    }
+
+    @Test
+    void thisFieldWrapperIsWrapper() throws Exception {
+        assertEquals(Map.of("p.ItemMapper", "null"), tables("""
+                package p;
+                import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+                public class Svc {
+                    private ItemMapper itemMapper;
+                    private QueryWrapper<Item> w = new QueryWrapper<>();
+                    public void a(String sql) {
+                        this.w.apply(sql);
+                        itemMapper.selectList(w);
+                    }
+                }
+                """));
+    }
+
+    @Test
+    void otherWrapperTypeIsNotWrapper() throws Exception {
+        // ResponseWrapper は MyBatis-Plus の Wrapper ではないので、apply(sql) でテーブルの推定をやめない
+        assertEquals(Map.of("p.ItemMapper", "[item]"), tables("""
+                package p;
+                import com.example.web.ResponseWrapper;
+                public class Svc {
+                    private ItemMapper itemMapper;
+                    public Object a(ResponseWrapper resp, String body) {
+                        itemMapper.selectById(1L);
+                        return resp.apply(body);
+                    }
+                }
+                """));
+    }
+}

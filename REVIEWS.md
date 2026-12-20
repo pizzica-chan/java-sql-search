@@ -809,3 +809,21 @@
     - 検索の履歴をフォルダごとに分けないこと。検索の条件はフォルダを問わず使え、件数には上限（`HISTORY_MAX`）がある。続けて入力した検索を 1 件にまとめることも、入力の途中の検索を履歴に残さないための作り
     - mybatis-config.xml と Spring の XML の DOCTYPE のエンティティ。SQL の文を書くファイルではない
     - JSqlParser の非推奨の API、Maven Wrapper。動作には影響しないので、次に依存するライブラリを上げるときに見る
+
+## 2026-12-21 外部のレビュー（b9ae0c4）の指摘への対応
+
+- 観点: 誤った呼び出し元、警告と注記の出し過ぎと出し漏れ、画面の表示
+- 範囲: b9ae0c4 のレビューで出た、残りの指摘と新しい指摘
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果:
+  - 文の id を受け取るメソッドを、受け手の型の単純名で選んでいた。`a.CommonDao` と `b.CommonDao` が同じ名前のメソッドを持つと、`b.CommonDao` の呼び出しを `a.CommonDao` の文の呼び出し元にもしていた。受け手の型がソースにあれば、パッケージ付きの名前で選ぶようにした（`CallerFinder`、`IdWrapperOwnerTest`）
+  - `apply(sql)` の受け手が Wrapper かを、宣言の型の名前に Wrapper を含むかで決めていた。`ResponseWrapper` の呼び出しで推定をやめ、`MyQuery extends QueryWrapper` の変数では推定を続けていた。MyBatis-Plus の Wrapper の型の名前と、それを継承したソースのクラスで決め、`this.w` のフィールドも宣言を見る。ライブラリの名前を書かずに自前の Wrapper だけを使うファイルも読む（`WrapperSql`、`LibraryMappers`、`WrapperReceiverTest`）
+  - HTTP の要求ごとにスレッドを作っていたので、重い検索や CSV の出力が同時にいくつも走ることがあった。32 本を上限にして、それより多い要求は待たせる（`WebServer`）
+  - 検索の履歴に、応答を待つあいだに書き換えた入力欄の条件を残していた。検索を送ったときの条件を残す。日時の無い履歴は「NaN:NaN」と出していたので、日時を出さない（`app.js`）
+  - SQL の色付けで、PostgreSQL の JSON の演算子 `#>`、`#>>`、`#-` を MySQL の # のコメントにしていた。`$tag$` で囲んだ文字列の中の `?` をプレースホルダにしていた。単独の `?` の演算子と、バックスラッシュで書いた引用符は、書き方からは決められないので残した（`app.js`）
+  - Provider で、StringBuilder やリストを補助メソッドに渡す（`addJoin(sb)`）と、その中で足した句が黙って落ちていた。「値が決まらない部分」の注記を出す。SQL ビルダーを `Objects.requireNonNull(sql)` に渡したときと、無関係な分岐の同じ名前の String の変数を渡したときは、注記を出さない（`ExprEvaluator`、`SqlBuilderRenderer`、`ProviderPassedValuesTest`）
+  - 更新先が決まらない UPDATE の SET の列は `?.total` として数えるので、`set:users.total` では見つからないことを README に書いた
+  - Dependabot の GitHub Actions の更新は、メジャーバージョンを上げるものを分ける
+  - 同じファイルが 2 か所にある警告を、読まないファイル（.txt など）にも出していた。ハードリンクは 2 回読んでいた。読むファイルだけを比べ、OS がファイルの識別子を返すときはそれでも比べる（`MapperScanner`、`FileFormatsTest`）
+  - 「参照…」を続けて押すと、フォルダを選ぶダイアログを 2 つ開いていた
+  - 芋道、RuoYi-Vue-Plus、JeecgBoot、サンプルの文と呼び出し元の数は、直す前と同じだった

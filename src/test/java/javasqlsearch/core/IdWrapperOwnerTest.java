@@ -108,8 +108,20 @@ class IdWrapperOwnerTest {
                     }
                 }
                 """);
+        write("c/Other.java", """
+                package c;
+                import a.CommonDao;
+                class Other {
+                    CommonDao dao;
+                    Object run() {
+                        return dao.list("find", null);
+                    }
+                }
+                """);
         LoadResult r = MapperScanner.load(dir, null, false);
+        // 受け手の型のパッケージで選ぶ。b.CommonDao の呼び出しは a.CommonDao が付ける m.A の文の呼び出し元にしない
         assertEquals(List.of("Svc.run"), callersOf(r, "m.B.find"));
+        assertEquals(List.of("Other.run"), callersOf(r, "m.A.find"));
     }
 
     @Test

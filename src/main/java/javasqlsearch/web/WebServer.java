@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import javasqlsearch.core.Impact;
@@ -77,6 +76,9 @@ final class WebServer {
         this.onShutdown = onShutdown;
     }
 
+    /** HTTP の要求を処理するスレッドの上限。これより多い要求は、前の要求が終わるまで待つ */
+    static final int HTTP_THREADS = 32;
+
     /** preferredPort で待ち受ける。使われていれば、空いているポートを OS に選ばせる。 */
     static WebServer start(int preferredPort, AppState state, Settings settings, Runnable onShutdown)
             throws IOException {
@@ -89,13 +91,18 @@ final class WebServer {
         }
         WebServer ws = new WebServer(http, state, settings, onShutdown);
         http.createContext("/", ws::handle);
-        // 呼び出しの木を作り終えるのを待つ要求で、スレッドがすべて埋まらないように、要求ごとにスレッドを使う。
-        // 同時に届く要求の数は、ブラウザが 1 つの宛先に同時につなぐ数で決まる
-        http.setExecutor(Executors.newCachedThreadPool(r -> {
-            Thread t = new Thread(r, "http");
-            t.setDaemon(true);
-            return t;
-        }));
+        // 呼び出しの木を作り終えるのを待つ要求でスレッドが埋まらないように、スレッドは多めに用意する。
+        // ブラウザが 1 つの宛先に同時につなぐ数（6 本ほど）を大きく超える要求は、スレッドを増やさずに待たせる。
+        // 上限が無いと、重い検索や CSV の出力が同時にいくつも走り、メモリを使い切ることがある
+        java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(HTTP_THREADS,
+                HTTP_THREADS, 60, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>(), r -> {
+                    Thread t = new Thread(r, "http");
+                    t.setDaemon(true);
+                    return t;
+                });
+        pool.allowCoreThreadTimeOut(true);
+        http.setExecutor(pool);
         http.start();
         return ws;
     }

@@ -8,6 +8,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -26,7 +27,17 @@ final class WrapperSql {
     private static final Set<String> SQL_METHODS = Set.of("exists", "notExists", "apply", "last", "first", "having",
             "setSql");
 
+    /** SQL を足すメソッドの呼び出しを書いていそうな文字列 */
+    private static final Pattern SQL_CALL = Pattern.compile(
+            "\\.\\s*(inSql|notInSql|eqSql|gtSql|geSql|ltSql|leSql|exists|notExists|apply|last|first|having"
+                    + "|setSql)\\s*\\(");
+
     private WrapperSql() {
+    }
+
+    /** ファイルの中身 text に、Wrapper に SQL を足すメソッドと同じ名前の呼び出しがあるか */
+    static boolean mayAddSql(String text) {
+        return SQL_CALL.matcher(text).find();
     }
 
     /**
@@ -36,6 +47,14 @@ final class WrapperSql {
      * テーブルが分からない
      */
     static Integer collect(CompilationUnit unit, Set<String> tables) {
+        return collect(unit, tables, null);
+    }
+
+    /**
+     * {@link #collect(CompilationUnit, Set)} の、sources からソースにあるクラスの親をたどって、Wrapper を継承した
+     * クラス（MyQuery extends QueryWrapper）の変数も Wrapper とみなすもの。sources が null ならたどらない
+     */
+    static Integer collect(CompilationUnit unit, Set<String> tables, JavaSources sources) {
         Integer unknown = null;
         for (MethodCallExpr call : unit.findAll(MethodCallExpr.class)) {
             String name = call.getNameAsString();
@@ -48,7 +67,7 @@ final class WrapperSql {
             StringBuilder sql = new StringBuilder();
             boolean literal = appendSql(sqlArg, sql);
             boolean known = sqlTables(sql.toString(), tables);
-            if (!literal && (subquery || wrapperLike(call))) {
+            if (!literal && (subquery || wrapperLike(call, sources))) {
                 // 変数や定数、メソッドの戻り値で SQL を渡した（wrapper.apply(sql)、inSql("id", sql)、wrapper.exists(sql)）。
                 // function.apply(x) や Files.exists(path) のような、Wrapper でないものの同じ名前のメソッドは除く
                 known = false;
@@ -102,25 +121,40 @@ final class WrapperSql {
             "likeLeft", "likeRight", "in", "notIn", "between", "notBetween", "isNull", "isNotNull", "orderByAsc",
             "orderByDesc", "orderBy", "groupBy", "select", "set", "and", "or", "nested", "allEq");
 
-    /** Wrapper の型か、Wrapper を作る式によくある語（QueryWrapper、Wrappers.lambdaQuery()、lambdaUpdate() など） */
-    private static final Pattern WRAPPER_TYPE = Pattern.compile(
-            ".*(Wrapper|lambdaQuery\\s*\\(|lambdaUpdate\\s*\\(|\\bquery\\s*\\(\\s*\\)|\\bupdate\\s*\\(\\s*\\)).*",
-            Pattern.DOTALL);
+    /** MyBatis-Plus と MyBatis-Plus-Join の Wrapper の型の単純名 */
+    private static final Set<String> WRAPPER_TYPES = Set.of("Wrapper", "AbstractWrapper", "AbstractLambdaWrapper",
+            "QueryWrapper", "UpdateWrapper", "LambdaQueryWrapper", "LambdaUpdateWrapper", "AbstractChainWrapper",
+            "QueryChainWrapper", "UpdateChainWrapper", "LambdaQueryChainWrapper", "LambdaUpdateChainWrapper",
+            "KtQueryWrapper", "KtUpdateWrapper", "MPJLambdaWrapper", "MPJQueryWrapper", "MPJAbstractWrapper");
+    /** 宣言の型（Wrapper&lt;User&gt; の Wrapper）。初期値の前の語 */
+    private static final Pattern DECLARED_TYPE = Pattern.compile("^\\s*([\\w.]+)");
+    /** var で宣言した変数の、new で作った型（var w = new MyQuery() の MyQuery） */
+    private static final Pattern NEW_TYPE = Pattern.compile("^\\s+new\\s+([\\w.]+)");
+    /** Wrapper を作る初期値（Wrappers.lambdaQuery()、new QueryWrapper&lt;&gt;()、service.lambdaQuery()、query()） */
+    private static final Pattern WRAPPER_INIT = Pattern.compile(
+            "(?s).*(\\bWrappers\\s*\\.|\\bChainWrappers\\s*\\.|\\bJoinWrappers\\s*\\.|lambdaQuery\\s*\\("
+                    + "|lambdaUpdate\\s*\\(|\\bquery\\s*\\(\\s*\\)|\\bupdate\\s*\\(\\s*\\)).*");
 
     /**
-     * 呼び出しの受け手が MyBatis-Plus の Wrapper らしいか。受け手が変数で、その宣言（ローカル変数、引数、フィールド）が
-     * 見つかれば、宣言の型と初期値から判断する（var w = new QueryWrapper&lt;&gt;() の w）。見つからなければ、名前か、
-     * 条件を足すメソッドをつないだ式から判断する
+     * 呼び出しの受け手が MyBatis-Plus の Wrapper らしいか。受け手が変数か this.フィールドで、その宣言（ローカル変数、
+     * 引数、フィールド）の型か初期値で決まれば、それで判断する（var w = new QueryWrapper&lt;&gt;() の w）。宣言の型が
+     * Wrapper かどうか決まらないとき（ソースに無いクラスの型）と、宣言が見つからないときは、名前か、条件を足すメソッドを
+     * つないだ式から判断する
      */
-    private static boolean wrapperLike(MethodCallExpr call) {
+    private static boolean wrapperLike(MethodCallExpr call, JavaSources sources) {
         Expression scope = call.getScope().orElse(null);
         if (scope == null) {
             return false;
         }
-        if (scope instanceof com.github.javaparser.ast.expr.NameExpr n) {
-            String declared = declaration(call, n.getNameAsString());
-            if (declared != null) {
-                return WRAPPER_TYPE.matcher(declared).matches();
+        String variable = scope instanceof com.github.javaparser.ast.expr.NameExpr n ? n.getNameAsString()
+                : scope instanceof com.github.javaparser.ast.expr.FieldAccessExpr f
+                        && f.getScope() instanceof com.github.javaparser.ast.expr.ThisExpr ? f.getNameAsString() : null;
+        if (variable != null) {
+            String declared = scope instanceof com.github.javaparser.ast.expr.NameExpr
+                    ? declaration(call, variable) : fieldDeclaration(call, variable);
+            Boolean decided = declared == null ? null : declaredWrapper(declared, call, sources);
+            if (decided != null) {
+                return decided;
             }
         }
         if (WRAPPER_NAME.matcher(scope.toString()).matches()) {
@@ -132,6 +166,75 @@ final class WrapperSql {
             }
         }
         return false;
+    }
+
+    /**
+     * 宣言の型と初期値の文字列 declared から、その変数が Wrapper か。Wrapper の型か、Wrapper を継承したソースのクラス
+     * （MyQuery extends QueryWrapper）か、Wrapper を作る初期値なら true。ほかの型（ResponseWrapper、UpdateService
+     * など）なら false。var で宣言して、初期値から型が分からなければ null
+     */
+    private static Boolean declaredWrapper(String declared, Node at, JavaSources sources) {
+        if (WRAPPER_INIT.matcher(declared).matches()) {
+            return true;
+        }
+        Matcher m = NEW_TYPE.matcher(declared);
+        boolean var = declared.startsWith(" ");
+        if (!m.find()) {
+            m = DECLARED_TYPE.matcher(declared);
+            if (var || !m.find()) {
+                return null;
+            }
+        }
+        String type = m.group(1);
+        String simple = type.substring(type.lastIndexOf('.') + 1);
+        if (WRAPPER_TYPES.contains(simple)) {
+            return true;
+        }
+        CompilationUnit unit = at.findCompilationUnit().orElse(null);
+        return sources != null && unit != null && Boolean.TRUE.equals(extendsWrapper(sources, unit, simple, 0));
+    }
+
+    /** ソースにあるクラス simple が Wrapper を継承するか。ソースに無ければ null */
+    private static Boolean extendsWrapper(JavaSources sources, CompilationUnit unit, String simple, int depth) {
+        String pkg = unit.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
+        String full = Imports.of(unit).resolve(simple, n -> sources.hasTypeFile(
+                n.contains(".") ? n.substring(0, n.lastIndexOf('.')) : "", simple));
+        if (full == null || depth > 10) {
+            return null;
+        }
+        String typePkg = full.contains(".") ? full.substring(0, full.lastIndexOf('.')) : pkg;
+        var loc = sources.findType(simple, typePkg).filter(l -> l.unit().getPackageDeclaration()
+                .map(p -> p.getNameAsString()).orElse("").equals(typePkg)).orElse(null);
+        if (loc == null || !(loc.type() instanceof com.github.javaparser.ast.body.ClassOrInterfaceDeclaration c)) {
+            return null;
+        }
+        List<String> parents = new java.util.ArrayList<>();
+        c.getExtendedTypes().forEach(t -> parents.add(t.getNameAsString()));
+        c.getImplementedTypes().forEach(t -> parents.add(t.getNameAsString()));
+        for (String parent : parents) {
+            if (WRAPPER_TYPES.contains(parent)
+                    || Boolean.TRUE.equals(extendsWrapper(sources, loc.unit(), parent, depth + 1))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** at を囲むクラスの、名前 name のフィールドの宣言の型と初期値を書いた文字列。見つからなければ null */
+    private static String fieldDeclaration(Node at, String name) {
+        for (Node n = at.getParentNode().orElse(null); n != null; n = n.getParentNode().orElse(null)) {
+            if (n instanceof com.github.javaparser.ast.body.TypeDeclaration<?> t) {
+                for (var f : t.getFields()) {
+                    for (var v : f.getVariables()) {
+                        if (v.getNameAsString().equals(name)) {
+                            return v.getTypeAsString() + " " + v.getInitializer().map(Node::toString).orElse("");
+                        }
+                    }
+                }
+                return null;
+            }
+        }
+        return null;
     }
 
     /**

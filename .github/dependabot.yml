@@ -21,5 +21,7 @@ updates:
     schedule:
       interval: monthly
     groups:
+      # メジャーバージョンを上げる更新は、入力の名前などが変わることがあるので、ほかと分けて 1 つずつ pull request にする
       actions:
         patterns: ['*']
+        update-types: ['minor', 'patch']

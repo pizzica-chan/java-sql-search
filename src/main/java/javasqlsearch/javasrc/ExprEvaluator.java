@@ -804,6 +804,10 @@ final class ExprEvaluator {
                 }
             }
             mutations.sort(Comparator.comparingLong(ExprEvaluator::position));
+            if (passedToOtherMethod(v, ctx, scope, use)) {
+                // addJoin(sb) のように、StringBuilder やリストをほかのメソッドに渡した。その中で足した文字列は入らない
+                guessed = true;
+            }
             if (ifBranch >= 0) {
                 mutations.removeIf(n -> !onChosenBranch(n, name, ctx.method()));
             }
@@ -835,6 +839,42 @@ final class ExprEvaluator {
             }
             visiting.remove(v);
         }
+    }
+
+    /** 中身を書き換えられる型（StringBuilder やリスト）の変数として扱う型の名前 */
+    private static final java.util.regex.Pattern MUTABLE_TYPE = java.util.regex.Pattern.compile(
+            "(StringBuilder|StringBuffer|StringJoiner|List|ArrayList|LinkedList|Collection|Set|LinkedHashSet)(<.*)?");
+    /** 変数を渡しても中身を書き換えないメソッド */
+    private static final Set<String> READ_ONLY_METHODS = Set.of("append", "insert", "add", "toString", "length",
+            "isEmpty", "size", "valueOf", "requireNonNull", "equals", "hashCode", "join", "format", "println", "print",
+            "debug", "info", "warn", "error", "trace", "contains", "indexOf", "lastIndexOf", "charAt", "substring");
+
+    /**
+     * 中身を書き換えられる型のローカル変数 v を、use より前に、ほかのメソッドの引数に渡したか
+     * （{@code addJoin(sb)}）。そのメソッドの中で足した文字列は、この値に入らない
+     */
+    private static boolean passedToOtherMethod(VariableDeclarator v, Ctx ctx, Node scope, Node use) {
+        String type = v.getType().isVarType()
+                ? v.getInitializer().map(i -> i instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o
+                        ? o.getType().getNameAsString() : "").orElse("")
+                : v.getTypeAsString();
+        if (!MUTABLE_TYPE.matcher(type).matches()) {
+            return false;
+        }
+        String name = v.getNameAsString();
+        long declared = position(v);
+        for (MethodCallExpr m : ctx.method().findAll(MethodCallExpr.class)) {
+            if (READ_ONLY_METHODS.contains(m.getNameAsString()) || position(m) <= declared
+                    || position(m) > position(use) || scope != null && !scope.isAncestorOf(m)) {
+                continue;
+            }
+            for (Expression a : m.getArguments()) {
+                if (a instanceof NameExpr n && n.getNameAsString().equals(name)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

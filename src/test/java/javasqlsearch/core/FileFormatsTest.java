@@ -62,6 +62,28 @@ class FileFormatsTest {
     }
 
     @Test
+    void hardLinkIsReadOnceAndUnreadFilesAreNotWarned() throws Exception {
+        Path root = Files.createDirectories(dir.resolve("root"));
+        Path a = Files.createDirectories(root.resolve("a"));
+        Path b = Files.createDirectories(root.resolve("b"));
+        Files.writeString(a.resolve("M.xml"), MAPPER.replace("UTF-16", "UTF-8"), StandardCharsets.UTF_8);
+        Files.writeString(a.resolve("note.txt"), "メモ", StandardCharsets.UTF_8);
+        try {
+            Files.createLink(b.resolve("M.xml"), a.resolve("M.xml"));
+            Files.createLink(b.resolve("note.txt"), a.resolve("note.txt"));
+        } catch (Exception e) {
+            assumeTrue(false, "ハードリンクを作れません: " + e);
+        }
+        // ファイルの識別子を返さない OS（Windows）では、ハードリンクを見分けられない
+        assumeTrue(Files.readAttributes(a.resolve("M.xml"),
+                java.nio.file.attribute.BasicFileAttributes.class).fileKey() != null, "ファイルの識別子がありません");
+        LoadResult r = MapperScanner.load(root, null, false);
+        assertEquals(1, r.statements().size(), r.warnings().toString());
+        // 読まない .txt のファイルは、2 か所にあっても警告に出さない
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("note.txt")), r.warnings().toString());
+    }
+
+    @Test
     void linkIntoTheSameTreeIsReadOnce() throws Exception {
         // リンクの先が、読み込むフォルダの中のほかの場所と同じなら、同じ文を 2 回数えない
         Path root = Files.createDirectories(dir.resolve("root"));

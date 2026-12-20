@@ -94,7 +94,8 @@ public final class LibraryMappers {
             if (text.contains("class GeneratedCriteria")) {
                 examples.add(sources.relative(file));
             }
-            if (!Library.mentionedIn(text)) {
+            // Wrapper を継承した自前のクラス（MyQuery extends QueryWrapper）だけを使うファイルは、ライブラリの名前を書かない
+            if (!Library.mentionedIn(text) && !WrapperSql.mayAddSql(text)) {
                 continue;
             }
             if (namingInCode == null && MybatisPlusTables.setsNamingInCode(text)) {
@@ -117,7 +118,7 @@ public final class LibraryMappers {
             if (unit.isEmpty()) {
                 continue;
             }
-            Integer line = WrapperSql.collect(unit.get(), wrapperTables);
+            Integer line = WrapperSql.collect(unit.get(), wrapperTables, sources);
             if (line != null && wrapperUnknown == null) {
                 wrapperUnknown = "Wrapper に渡した SQL のテーブルが分かりません: " + sources.relative(file) + ":" + line;
             }

@@ -349,13 +349,19 @@ function showLoading(show, text) {
 }
 
 async function browseFolder() {
+  // フォルダを選ぶダイアログを開いているあいだは、ボタンを押せなくする（2 つ目のダイアログを開かない）
+  const button = $('browse');
+  if (button.disabled) return;
+  button.disabled = true;
   try {
     const r = await api('choose-folder', { current: $('folder').value }, 'POST');
+    button.disabled = false;
     if (r.folder) {
       $('folder').value = r.folder;
       await startLoad(r.folder);
     }
   } catch (e) {
+    button.disabled = false;
     toast(e.message, true);
   }
 }
@@ -383,6 +389,8 @@ async function runSearch(record = false) {
   }
   const seq = ++ui.searchSeq;
   const q = $('q').value;
+  // 履歴には、この検索で送った条件を残す。応答を待つあいだに入力欄を書き換えても、確かめていない条件は残さない
+  const sent = { q: q.trim(), hash: searchHash() };
   let r;
   try {
     r = await api('search', searchParams());
@@ -425,8 +433,8 @@ async function runSearch(record = false) {
     return;
   }
   err.hidden = true;
-  if (record) recordHistory();
-  else scheduleHistory();
+  if (record) recordHistory(sent);
+  else scheduleHistory(sent);
   ui.hits = r.hits;
   ui.total = r.total;
   renderDetailScope();
@@ -4508,8 +4516,9 @@ const SQL_KEYWORDS = new Set((
 
 // 4 番目の組はプレースホルダ。MyBatis の #{...}、JDBC と MyBatis-Plus の ?、JPA の ?1 と :name。
 // PostgreSQL の型の変換（::int）の「:」と、JSON の演算子（?|、?&）の「?」は、プレースホルダにしない。
-// MySQL の # のコメント、PostgreSQL の $$ で囲んだ文字列、"名前" と `名前` は、中の ? や :name をプレースホルダにしない
-const SQL_RE = /(\/\*[\s\S]*?(?:\*\/|$))|(--[^\n]*|(?<![\p{L}\p{N}_$&])#(?!\{)[^\n]*)|('(?:[^']|'')*'?|\$\$[\s\S]*?(?:\$\$|$))|(#\{[^}]*\}?|\?(?![|&])\d*|(?<!:):[\p{L}_][\p{L}\p{N}_]*)|(\$\{[^}]*\}?)|(&[#\w]+;)|(\d+(?:\.\d+)?)(?![\p{L}\p{N}_])|([\p{L}_][\p{L}\p{N}_$]*|"(?:[^"]|"")*"?|`[^`]*`?)|(\s+)|([\s\S])/uy;
+// MySQL の # のコメント、PostgreSQL の $$ や $tag$ で囲んだ文字列、"名前" と `名前` は、中の ? や :name を
+// プレースホルダにしない。PostgreSQL の JSON の演算子（#>、#>>、#-）の # は、コメントの始まりにしない
+const SQL_RE = /(\/\*[\s\S]*?(?:\*\/|$))|(--[^\n]*|(?<![\p{L}\p{N}_$&])#(?![{>-])[^\n]*)|('(?:[^']|'')*'?|\$(?<tag>[\p{L}_][\p{L}\p{N}_]*)?\$[\s\S]*?(?:\$\k<tag>\$|$))|(#\{[^}]*\}?|\?(?![|&])\d*|(?<!:):[\p{L}_][\p{L}\p{N}_]*)|(\$\{[^}]*\}?)|(&[#\w]+;)|(\d+(?:\.\d+)?)(?![\p{L}\p{N}_])|([\p{L}_][\p{L}\p{N}_$]*|"(?:[^"]|"")*"?|`[^`]*`?)|(\s+)|([\s\S])/uy;
 const ANNOTATION_RE = /^\/\*(?:IF |END (?:IF|INCLUDE|CHOOSE|FOREACH)\*\/|INCLUDE |CHOOSE\*\/|WHEN |OTHERWISE\*\/|FOREACH|BIND |SELECTKEY)/;
 
 /** SQL を字句に分ける。text の start から end までを対象にする */
@@ -4534,11 +4543,12 @@ function tokenizeSql(text, start, end) {
     if (m[1]) c = ANNOTATION_RE.test(m[1]) ? 'a' : (m[1].startsWith('/*include ') ? 'aw' : 'c');
     else if (m[2]) c = 'c';
     else if (m[3]) c = 's';
-    else if (m[4]) c = 'p';
-    else if (m[5]) c = 'v';
-    else if (m[6]) c = 'xd';
-    else if (m[7]) c = 'n';
-    else if (m[8]) c = SQL_KEYWORDS.has(m[8].toUpperCase()) ? 'k' : '';
+    // m[4] は $tag$ の名前
+    else if (m[5]) c = 'p';
+    else if (m[6]) c = 'v';
+    else if (m[7]) c = 'xd';
+    else if (m[8]) c = 'n';
+    else if (m[9]) c = SQL_KEYWORDS.has(m[9].toUpperCase()) ? 'k' : '';
     push(s, e, c);
   }
   return tokens;
@@ -5082,12 +5092,11 @@ function saveSearchHistory(list) {
   }
 }
 
-/** いまの検索の条件を履歴の先頭に足す。検索欄が空のときは足さない。条件に誤りが無いと分かってから呼ぶ（{@link runSearch}） */
-function recordHistory() {
+/** 検索で送った条件 sent（{ q, hash }）を履歴の先頭に足す。検索語が空なら足さない。条件に誤りが無いと分かってから呼ぶ（{@link runSearch}） */
+function recordHistory(sent) {
   clearTimeout(historyTimer);
-  const q = $('q').value.trim();
-  if (!q || !ui.generation || !$('search-error').hidden) return;
-  const hash = searchHash();
+  const { q, hash } = sent;
+  if (!q || !ui.generation) return;
   let list = searchHistory().filter((x) => x.hash !== hash);
   const last = list[0];
   if (last && Date.now() - last.at < HISTORY_MERGE_MS) {
@@ -5098,9 +5107,9 @@ function recordHistory() {
   saveSearchHistory(list);
 }
 
-function scheduleHistory() {
+function scheduleHistory(sent) {
   clearTimeout(historyTimer);
-  historyTimer = setTimeout(recordHistory, HISTORY_DELAY);
+  historyTimer = setTimeout(() => recordHistory(sent), HISTORY_DELAY);
 }
 
 /** 履歴の 1 件の、検索語のほかの指定と日時 */
@@ -5112,10 +5121,13 @@ function historyDetail(h, at) {
   if (h.get('word') === '1') parts.push('単語単位');
   if (h.get('ids') === '1') parts.push('ID・ファイル名も検索');
   if (h.has('types')) parts.push((h.get('types') || 'なし').split(',').join('・') + ' だけ');
-  const d = new Date(at);
-  const pad = (n) => String(n).padStart(2, '0');
-  const today = new Date().toDateString() === d.toDateString();
-  parts.push(today ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : `${d.getMonth() + 1}/${d.getDate()}`);
+  // 日時の無い履歴（壊れたデータや、手で書き換えたもの）は、日時を出さない
+  if (Number.isFinite(at)) {
+    const d = new Date(at);
+    const pad = (n) => String(n).padStart(2, '0');
+    const today = new Date().toDateString() === d.toDateString();
+    parts.push(today ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : `${d.getMonth() + 1}/${d.getDate()}`);
+  }
   return parts.join('・');
 }
 

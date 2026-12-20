@@ -749,7 +749,7 @@ public final class MapperScanner {
         // リンクの先がフォルダの中のほかの場所と同じなら、同じファイルを 2 回読まないように、あとから見つけたほうを読まない
         Map<Path, Path> realDirs = new HashMap<>();
         Set<Path> seenDirs = new HashSet<>();
-        Set<Path> seenFiles = new HashSet<>();
+        Set<Object> seenFiles = new HashSet<>();
         Files.walkFileTree(root, EnumSet.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE,
                 new SimpleFileVisitor<>() {
             @Override
@@ -774,15 +774,25 @@ public final class MapperScanner {
                 if (!attrs.isRegularFile()) {
                     return FileVisitResult.CONTINUE;
                 }
+                String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+                boolean read = name.endsWith(".xml") || name.endsWith(".java") || name.endsWith(".kt")
+                        || name.endsWith(".properties")
+                        || (name.startsWith("application") || name.startsWith("bootstrap"))
+                                && (name.endsWith(".yml") || name.endsWith(".yaml"));
+                if (!read) {
+                    // 読まないファイルは、同じファイルが 2 か所にあっても警告に出さない
+                    return FileVisitResult.CONTINUE;
+                }
                 Path parent = realDirs.get(file.getParent());
                 Path real = Files.isSymbolicLink(file) || parent == null ? realPath(file)
                         : parent.resolve(file.getFileName());
-                if (!seenFiles.add(real)) {
-                    failed.add(root.relativize(file) + ": ほかの場所と同じファイル（シンボリックリンクの先）なので、2 回目は"
-                            + "読んでいません");
+                // ハードリンクは実際のパスが違うので、OS が返すファイルの識別子（Unix の i ノード）でも比べる
+                Object key = attrs.fileKey() != null ? attrs.fileKey() : real;
+                if (!seenFiles.add(key)) {
+                    failed.add(root.relativize(file) + ": ほかの場所と同じファイル（シンボリックリンクかハードリンクの先）なので、"
+                            + "2 回目は読んでいません");
                     return FileVisitResult.CONTINUE;
                 }
-                String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
                 if (name.endsWith(".xml")) {
                     xml.add(file);
                 } else if (name.endsWith(".java")) {

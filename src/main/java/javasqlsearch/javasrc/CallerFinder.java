@@ -195,7 +195,11 @@ public final class CallerFinder {
      *
      * @param names 宣言したクラスと、その親クラスとインターフェースの単純名
      */
-    private record WrapperDef(String owner, Set<String> names, IdWrapper wrapper) {
+    /**
+     * 文の id を受け取るメソッドを宣言したクラス。owner は単純名、names はクラスと親クラスとインターフェースの単純名、
+     * fullNames はそのうちソースにあるもののパッケージ付きの名前
+     */
+    private record WrapperDef(String owner, Set<String> names, Set<String> fullNames, IdWrapper wrapper) {
     }
 
     /**
@@ -1032,8 +1036,16 @@ public final class CallerFinder {
                     if (wrapper != null) {
                         Set<String> names = new HashSet<>(supertypeNames(owner));
                         names.add(owner.getNameAsString());
-                        idWrappers.computeIfAbsent(key, k -> new java.util.LinkedHashMap<>())
-                                .put(ownerKey(owner), new WrapperDef(owner.getNameAsString(), names, wrapper));
+                        Set<String> fullNames = new HashSet<>();
+                        fullNames.add(ownerKey(owner));
+                        for (String parent : supertypeNames(owner)) {
+                            Cls p = sourceClass(unit.get(), parent);
+                            if (p != null) {
+                                fullNames.add(ownerKey(p.type()));
+                            }
+                        }
+                        idWrappers.computeIfAbsent(key, k -> new java.util.LinkedHashMap<>()).put(ownerKey(owner),
+                                new WrapperDef(owner.getNameAsString(), names, fullNames, wrapper));
                         wrapperNames.add(md.getNameAsString());
                         callees.add(md.getNameAsString());
                         found = true;
@@ -1092,6 +1104,23 @@ public final class CallerFinder {
         }
         String simple = type.replaceAll("<.*", "");
         simple = simple.substring(simple.lastIndexOf('.') + 1);
+        Cls source = sourceClass(unit, type.replaceAll("<.*", ""));
+        if (source != null) {
+            // 受け手の型がソースにあれば、パッケージ付きの名前で選ぶ。別のパッケージの同じ名前のクラス（a.CommonDao と
+            // b.CommonDao）のメソッドは選ばない
+            String full = ownerKey(source.type());
+            Set<String> receiverFull = new HashSet<>();
+            collectSupertypeClasses(source, receiverFull, 0);
+            List<IdWrapper> out = new ArrayList<>();
+            for (WrapperDef d : defs.values()) {
+                // 宣言したクラスが受け手の型かその親か、受け手の型が宣言したクラスの親
+                if ((d.fullNames().contains(full) || receiverFull.contains(ownerOf(defs, d)))
+                        && !out.contains(d.wrapper())) {
+                    out.add(d.wrapper());
+                }
+            }
+            return out;
+        }
         Cls cls = findClass(unit, simple);
         Set<String> receiverNames = new HashSet<>();
         receiverNames.add(simple);
@@ -1107,6 +1136,51 @@ public final class CallerFinder {
             }
         }
         return out.isEmpty() && cls == null ? all : out;
+    }
+
+    /** defs の中で d を登録したキー（宣言したクラスのパッケージ付きの名前） */
+    private static String ownerOf(Map<String, WrapperDef> defs, WrapperDef d) {
+        for (Map.Entry<String, WrapperDef> e : defs.entrySet()) {
+            if (e.getValue() == d) {
+                return e.getKey();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * unit に書いた型の名前 written（単純名か、パッケージ付きの名前）を、import とパッケージから決めた、ソースにあるクラス。
+     * ソースに無ければ null
+     */
+    private Cls sourceClass(CompilationUnit unit, String written) {
+        String simple = written.substring(written.lastIndexOf('.') + 1);
+        String full = written.contains(".") && Character.isLowerCase(written.charAt(0)) ? written
+                : Imports.of(unit).resolve(simple, n -> sources.hasTypeFile(packageOfName(n), simple));
+        if (full == null) {
+            return null;
+        }
+        String pkg = packageOfName(full);
+        return sources.findType(simple, pkg)
+                .filter(l -> l.unit().getPackageDeclaration().map(d -> d.getNameAsString()).orElse("").equals(pkg))
+                .map(l -> new Cls(l.unit(), l.type())).orElse(null);
+    }
+
+    private static String packageOfName(String full) {
+        int dot = full.lastIndexOf('.');
+        return dot < 0 ? "" : full.substring(0, dot);
+    }
+
+    /** cls と、その親クラスとインターフェースのうちソースにあるもののパッケージ付きの名前を names に足す */
+    private void collectSupertypeClasses(Cls cls, Set<String> names, int depth) {
+        if (depth > 10 || !names.add(ownerKey(cls.type()))) {
+            return;
+        }
+        for (String parent : supertypeNames(cls.type())) {
+            Cls p = sourceClass(cls.unit(), parent);
+            if (p != null) {
+                collectSupertypeClasses(p, names, depth + 1);
+            }
+        }
     }
 
     /** 型の宣言に書いた親クラスとインターフェースの単純名 */

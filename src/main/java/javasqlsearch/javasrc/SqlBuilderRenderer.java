@@ -120,8 +120,11 @@ final class SqlBuilderRenderer {
             }
             // ログに書くだけの呼び出し（log.debug(sql)）は除く
             boolean logging = call.getScope().map(x -> LOGGER.matcher(x.toString()).matches()).orElse(false);
-            boolean passesBuilderVar = !logging && call.getArguments().stream().anyMatch(a ->
-                    builderVars.contains(builderName(a)));
+            // Objects.requireNonNull(sql) のように、渡してもビルダーに句を足さない呼び出しは除く。呼んだ所から見える
+            // 同じ名前の変数がビルダーでない型なら、別の変数（無関係な分岐の String sql など）なので除く
+            boolean passesBuilderVar = !logging && !NOT_CHANGING.contains(call.getNameAsString())
+                    && call.getArguments().stream().anyMatch(a -> builderVars.contains(builderName(a))
+                            && !declaredAsOtherType(scope, call, builderName(a)));
             if (depth >= 3) {
                 // 補助メソッドをたどる深さの上限。ビルダーを渡した呼び出しの中で足した句は入らない
                 if (passesBuilderVar) {
@@ -192,6 +195,23 @@ final class SqlBuilderRenderer {
             }
         }
         return false;
+    }
+
+    /** ビルダーを渡しても、句を足さないメソッド */
+    private static final java.util.Set<String> NOT_CHANGING = java.util.Set.of("requireNonNull", "equals", "hashCode",
+            "valueOf", "isNull", "nonNull", "println", "print", "format", "toString", "assertNotNull");
+
+    /** ビルダーを入れられない型 */
+    private static final java.util.Set<String> NOT_BUILDER_TYPES = java.util.Set.of("String", "CharSequence",
+            "StringBuilder", "StringBuffer", "int", "long", "Integer", "Long", "boolean", "Boolean");
+
+    /**
+     * at から見える名前 name のローカル変数を、ビルダーを入れられない型（String など）で宣言したか。無関係な分岐で
+     * 同じ名前の String sql を宣言したときに、その変数を渡す呼び出しをビルダーを渡したものとしない
+     */
+    private static boolean declaredAsOtherType(Node scope, Node at, String name) {
+        return Declarations.visibleLocal(scope, at, name)
+                .map(v -> NOT_BUILDER_TYPES.contains(v.getTypeAsString())).orElse(false);
     }
 
     private static boolean isBuilderType(String type) {
