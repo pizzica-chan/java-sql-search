@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -97,16 +98,47 @@ final class ConfigProperties {
             if (target == null || target.isBlank()) {
                 continue;
             }
-            Path file = findPropertyFile(target);
-            if (file == null) {
+            List<Path> files = findPropertyFiles(target);
+            if (files.isEmpty()) {
                 warn.accept(location + ": properties のファイルがフォルダの中に見つかりません: " + target);
                 continue;
             }
-            Properties loaded = load(file);
-            if (loaded != null) {
-                for (String name : loaded.stringPropertyNames()) {
-                    values.put(name, loaded.getProperty(name));
+            Properties loaded = load(files.get(0));
+            if (loaded == null) {
+                continue;
+            }
+            for (String name : loaded.stringPropertyNames()) {
+                values.put(name, loaded.getProperty(name));
+            }
+            if (files.size() > 1) {
+                // 別のモジュールに同じ名前のファイルがある。どれを使うかは実行するときのクラスパスで決まるので、
+                // ほかのファイルの違う値も ${...} の候補にする
+                List<String> differs = new ArrayList<>();
+                for (Path other : files.subList(1, files.size())) {
+                    Properties p = load(other);
+                    if (p == null) {
+                        continue;
+                    }
+                    for (String name : loaded.stringPropertyNames()) {
+                        String v = p.getProperty(name);
+                        if (v != null && !v.equals(loaded.getProperty(name))) {
+                            List<String> list = alternatives.computeIfAbsent(name, k -> new ArrayList<>());
+                            if (!list.contains(v)) {
+                                list.add(v);
+                            }
+                            if (!differs.contains(name)) {
+                                differs.add(name);
+                            }
+                        }
+                    }
                 }
+                warn.accept(location + ": properties のファイル " + target + " に当てはまるファイルが " + files.size()
+                        + " 個あります（" + files.stream().map(f -> root.relativize(f).toString().replace('\\', '/'))
+                                .collect(java.util.stream.Collectors.joining("、"))
+                        + "）。どれを使うかは実行するときのクラスパスで決まるので、先頭のファイルの値を使いました"
+                        + (differs.isEmpty() ? "（ほかのファイルとの値の違いはありません）。"
+                                : "。値が違う " + String.join("、", differs)
+                                        + " は、ほかのファイルの値を入れた SQL のテーブルと列も、検索と表に含めます。"));
             }
         }
     }
@@ -114,7 +146,7 @@ final class ConfigProperties {
     /** Spring の XML の設定ファイルで、SqlSessionFactoryBean の configurationProperties に書いた値を読む。 */
     void readSpringXml(byte[] bytes, String location) {
         SpringXmlBeans.sessionFactoryProperties(bytes).forEach(spring::putIfAbsent);
-        mybatisPlus.checkSpringXml(new String(bytes, StandardCharsets.UTF_8), location);
+        mybatisPlus.checkSpringXml(MapperScanner.decode(bytes), location);
     }
 
     /**
@@ -179,6 +211,8 @@ final class ConfigProperties {
             });
         }
         values.putAll(spring);
+        // Spring で渡した値は mybatis-config.xml の properties のファイルの値より優先するので、そのファイルのほかの値は使わない
+        alternatives.keySet().removeAll(spring.keySet());
         // 設定ファイルやプロファイルによって値が違うときは、どの値を使うかが起動のしかたで決まる。
         // 最初の値を ${...} に入れ、ほかの値を入れた SQL も構文解析するので、そのことを警告に出す
         springValues.forEach((key, set) -> {
@@ -195,8 +229,12 @@ final class ConfigProperties {
         });
     }
 
+    /**
+     * mybatis.configuration-properties の値を書いたキーか。その祖先の mybatis も含める（mybatis: { ... } のように、
+     * 祖先のキーを読まない書き方で書くと、その中の値も読まないため）
+     */
     private static boolean isSpringKey(String key) {
-        return SPRING_KEY.matcher(key).matches()
+        return SPRING_KEY.matcher(key).matches() || key.equalsIgnoreCase("mybatis")
                 || key.toLowerCase(Locale.ROOT).replace("_", "-").replace("configurationproperties",
                         "configuration-properties").equals("mybatis.configuration-properties");
     }
@@ -251,7 +289,8 @@ final class ConfigProperties {
             String key = unquote(m.group(1).strip());
             String value = m.group(2) == null ? "" : m.group(2).strip();
             String full = keys.isEmpty() ? key : keys.peek() + "." + key;
-            if (value.isEmpty()) {
+            if (value.isEmpty() || value.matches("&\\S+")) {
+                // 「mybatis: &base」のように、アンカーだけを付けたキーも、次の行からの入れ子のマップとして読む
                 indents.push(new int[] {indent});
                 keys.push(full);
             } else if (value.startsWith("|") || value.startsWith(">")) {
@@ -302,9 +341,10 @@ final class ConfigProperties {
 
     /**
      * resource（クラスパスの中の位置）や url で指定したファイルを、読み込むフォルダの中から探す。
-     * 実行時のクラスパスは分からないので、パスの末尾が一致するファイルを使う。
+     * 実行時のクラスパスは分からないので、パスの末尾が一致するファイルをすべて返す。
+     * 末尾が一致するファイルが無ければ、ファイル名が同じファイルをすべて返す
      */
-    private Path findPropertyFile(String target) {
+    private List<Path> findPropertyFiles(String target) {
         String normalized = target.replace('\\', '/');
         for (String prefix : List.of("classpath:", "file:")) {
             if (normalized.startsWith(prefix)) {
@@ -316,17 +356,17 @@ final class ConfigProperties {
         }
         int slash = normalized.lastIndexOf('/');
         String fileName = slash >= 0 ? normalized.substring(slash + 1) : normalized;
-        Path best = null;
+        List<Path> exact = new ArrayList<>();
+        List<Path> sameName = new ArrayList<>();
         for (Path f : propertyFiles) {
             String rel = root.relativize(f).toString().replace('\\', '/');
             if (rel.equals(normalized) || rel.endsWith("/" + normalized)) {
-                return f;
-            }
-            if (best == null && f.getFileName().toString().equals(fileName)) {
-                best = f;
+                exact.add(f);
+            } else if (f.getFileName().toString().equals(fileName)) {
+                sameName.add(f);
             }
         }
-        return best;
+        return exact.isEmpty() ? sameName : exact;
     }
 
     private Properties load(Path file) {

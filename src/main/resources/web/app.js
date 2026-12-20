@@ -34,6 +34,17 @@ const ui = {
   src: null,           // ソースのタブに表示しているファイル
   srcHist: [],          // ソースのタブで表示した場所（{ path, line, word, scrollTop, defs }）。戻る・進むに使う
   srcPos: -1,
+  loading: false,       // 読み込みの進み具合を読んでいる途中か
+  searchQ: null,        // 最後に送った検索の語
+  searchGaps: null,     // 検索の結果に入っていない文の数（「ここに入っていません」の注記）
+  impact: null,         // 影響範囲の結果
+  impactQuery: null,    // 影響範囲を調べた語
+  builder: null,        // 「条件を組み立てる」のダイアログの条件
+  pendingVar: null,     // 詳細を読み終えてから開く ${...} の変数の名前
+  fileData: null,       // 文のファイルの中身（同じファイルと検索なら使い回す）
+  fileKey: null,
+  files: [],            // ファイルの一覧
+  closedFolders: new Set(), // ファイルの一覧で閉じたフォルダ
 };
 const OPS = [['c', 'C', 'insert'], ['r', 'R', 'select'], ['u', 'U', 'update'], ['d', 'D', 'delete']];
 const LIST_VIEWS = ['statements', 'tables', 'columns', 'impact'];
@@ -264,6 +275,8 @@ function setLoaded(loaded) {
 }
 
 async function startLoad(folder) {
+  // 読み込みの途中に最近のフォルダや Enter で読み込みを重ねて始めると、進み具合を 2 つの処理で読み合う
+  if (ui.loading) return;
   folder = (folder || '').trim();
   if (!folder) {
     toast('フォルダを指定してください。', true);
@@ -281,6 +294,16 @@ async function startLoad(folder) {
 }
 
 async function waitForLoad() {
+  ui.loading = true;
+  try {
+    await pollLoad();
+  } finally {
+    ui.loading = false;
+  }
+}
+
+/** 読み込みが終わるまで、進み具合を 0.25 秒ごとに読んで表示する */
+async function pollLoad() {
   for (;;) {
     let s;
     try {
@@ -1118,13 +1141,17 @@ function impactTreeMarkdown(r) {
 
 /** テーブルと列の候補を取り、入力欄の候補の一覧に入れる */
 async function ensureSchema() {
-  if (!ui.generation || (ui.schema && ui.schema.generation === ui.generation)) return;
+  const generation = ui.generation;
+  if (!generation || (ui.schema && ui.schema.generation === generation)) return;
   let r;
   try {
     r = await api('schema');
   } catch (e) {
     return;
   }
+  // 候補を読んでいるあいだに読み込み直したら、古いフォルダの候補は使わない
+  if (generation !== ui.generation) return;
+  r.generation = generation;
   ui.schema = r;
   $('schema-tables').replaceChildren(...r.tables.map((t) => el('option', { value: t.name })));
 }
@@ -1589,7 +1616,7 @@ function openBuilder() {
   renderBuilderRows();
   updateBuilder();
   ensureSchema().then(updateBuilder);
-  $('builder-dialog').showModal();
+  if (!$('builder-dialog').open) $('builder-dialog').showModal();
   const rows = $('b-rows').children;
   focusBuilderRow(rows[rows.length - 1], ui.builder.conditions[rows.length - 1]);
 }
@@ -3060,9 +3087,12 @@ const MAX_WORD_USES = 500;
  * target は /api/source と /api/open に渡す値（{ idx, caller }、{ method, line }、{ path, line } のどれか）。
  * 表示した場所は、戻る・進むのために履歴に積む
  */
+let sourceSeq = 0;
 async function showSource(target, word = null) {
+  const seq = ++sourceSeq;
   const r = await fetchSource(target);
-  if (!r) return;
+  // 読んでいるあいだに別の場所を開いたら、あとから開いたほうを表示する
+  if (!r || seq !== sourceSeq) return;
   saveSourceScroll();
   ui.srcHist.splice(ui.srcPos + 1);
   ui.srcHist.push({ path: r.path, line: r.line, word, scrollTop: null });
@@ -3099,8 +3129,9 @@ async function moveSourceHistory(delta) {
   const pos = ui.srcPos + delta;
   const h = ui.srcHist[pos];
   if (!h) return;
+  const seq = ++sourceSeq;
   const r = await fetchSource({ path: h.path, line: h.line });
-  if (!r) return;
+  if (!r || seq !== sourceSeq) return;
   saveSourceScroll();
   ui.srcPos = pos;
   renderSource(r, h);
@@ -4887,7 +4918,8 @@ async function showWarnings(focus) {
     ...(notes.length ? ['お知らせ', ...notes] : []),
   ].join('\n'), '警告とお知らせ');
   render();
-  dlg.showModal();
+  // 「警告」を続けて押すと、開いたダイアログをもう一度開こうとして例外になる
+  if (!dlg.open) dlg.showModal();
   const target = focus === 'notes' ? dlg.querySelector('.warnings-title.notes') : null;
   $('warnings-list').scrollTop = target ? target.offsetTop - $('warnings-list').offsetTop : 0;
 }

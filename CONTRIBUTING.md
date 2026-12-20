@@ -48,12 +48,13 @@ JPA の `EntityManager` の `createQuery` などを呼んだ場所は `JpaQueryR
 - `WebServer` には HTTP の受け付けと API の振り分けだけを書く。JSON の組み立ては `GraphJson`（呼び出しの木と `${...}` の値）と `ImpactJson`（影響範囲）に、呼び出しの木の作り置きは `CallGraphCache` に書く
 - API は `/api/` の下に足す。`WebServer` は `/api/` の下の要求を振り分ける前に、合言葉（X-Token ヘッダー）と Host を確かめる。API ごとに確かめる処理は書かない
 - ファイルの中身を返す API は読み込みで読んだファイルだけを返す（README の「安全のための作り」）
-- `app.js` はビルドの手順を通さずにそのまま配る。いまは ES2020 までの書き方だけを使っているので、それより新しい書き方（`Object.hasOwn`、`??=`、`Array.prototype.at` など）は使わない
+- `app.js` はビルドの手順を通さずにそのまま配る。いまは ES2020 までの書き方だけを使っているので、それより新しい書き方（`Object.hasOwn`、`??=`、`Array.prototype.at` など）は使わない。CI は acorn で ES2020 の構文として読めるかを確かめる（`Object.hasOwn` のようなメソッドは確かめられない）
 
 ## Java
 
-- JDK 17 でビルドする（`pom.xml` の `maven.compiler.release` と CI）。Java 18 以降の書き方（switch のパターンマッチングなど）は使えない
-- `Boot.java` は、古い Java で起動したときに案内を出すため、Java 8 でコンパイルする。Java 9 以降の API を使わない
+- JDK 17 でビルドする（`pom.xml` の `maven.compiler.release`。CI は Java 17 と 21 でビルドしてテストする）。Java 18 以降の書き方（switch のパターンマッチングなど）は使えない
+- `Boot.java` は、古い Java で起動したときに案内を出すため、Java 8 でコンパイルする。Java 9 以降の API を使わない（`BootClassVersionTest` がクラスファイルのバージョンを確かめる）
+- `build.bat`、`start.bat`、`cli.bat`、`stop.bat` は、どれも `:pick` の同じ手順で Java のバージョンを調べる。1 つを直したら 4 つとも直す
 
 ## テスト
 

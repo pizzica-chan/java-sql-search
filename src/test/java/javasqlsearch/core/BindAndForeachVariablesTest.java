@@ -50,6 +50,17 @@ class BindAndForeachVariablesTest {
                     <bind name="tbl" value="'t_' + year"/>
                     SELECT id FROM ${tbl}
                   </select>
+                  <select id="bindChoose">
+                    <choose>
+                      <when test="old"><bind name="t" value="'archive_t'"/></when>
+                      <otherwise><bind name="t" value="'users_t'"/></otherwise>
+                    </choose>
+                    SELECT id FROM ${t}
+                  </select>
+                  <select id="bindInIf">
+                    <if test="old"><bind name="t" value="'archive_t'"/></if>
+                    SELECT id FROM ${t}
+                  </select>
                   <select id="loop">
                     SELECT
                     <foreach collection="cols" item="c" index="i" separator=",">${c} AS c${i}</foreach>
@@ -65,6 +76,8 @@ class BindAndForeachVariablesTest {
                     List<Object> bindLiteral();
                     List<Object> bindParam(@Param("table") String table);
                     List<Object> bindExpr(@Param("year") int year);
+                    List<Object> bindChoose(@Param("old") boolean old);
+                    List<Object> bindInIf(@Param("old") boolean old, @Param("t") String t);
                     List<Object> loop(@Param("cols") List<String> cols, @Param("c") String c);
                 }
                 """);
@@ -77,6 +90,8 @@ class BindAndForeachVariablesTest {
                         m.bindLiteral();
                         m.bindParam("param_t");
                         m.bindExpr(2024);
+                        m.bindChoose(true);
+                        m.bindInIf(false, "param_t");
                         m.loop(List.of("x"), "sort_col");
                     }
                 }
@@ -115,6 +130,23 @@ class BindAndForeachVariablesTest {
         SqlVariable v = variable("bindExpr", "tbl");
         assertTrue(v.note().startsWith("<bind name=\"tbl\"> の value（'t_' + year）"), v.note());
         assertTrue(v.sites().isEmpty());
+    }
+
+    @Test
+    void bindsInChooseBranchesAreAllCandidates() {
+        // when と otherwise で同じ名前の bind を切り替える。どちらの値も候補にし、どちらのテーブルも文に入れる
+        SqlVariable v = variable("bindChoose", "t");
+        assertEquals(List.of("archive_t", "users_t"), values(v));
+        assertTrue(v.note().contains("2 か所"), v.note());
+        assertEquals("${t}(R), archive_t(R), users_t(R)", byId.get("bindChoose").tables());
+    }
+
+    @Test
+    void bindOnlyInsideIfAlsoUsesTheParameter() {
+        // if が偽なら bind されず、${t} は引数 t の値になる
+        SqlVariable v = variable("bindInIf", "t");
+        assertEquals(List.of("archive_t", "param_t"), values(v));
+        assertEquals("${t}(R), archive_t(R), param_t(R)", byId.get("bindInIf").tables());
     }
 
     @Test

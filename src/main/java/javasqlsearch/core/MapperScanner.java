@@ -3,6 +3,7 @@ package javasqlsearch.core;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,6 +12,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -281,7 +283,8 @@ public final class MapperScanner {
         String searchText = SqlText.collapse(sql.plain());
         List<String> notes = new ArrayList<>(r.notes());
         // <select>${sql}</select> のように SQL の全体を受け取る文は、呼び出し元が渡す SQL からテーブルと列を取り出す
-        List<String> passed = wholeSqlValues(sql.plain(), variables);
+        WholeSql whole = wholeSqlValues(sql.plain(), variables);
+        List<String> passed = whole.values();
         if (!passed.isEmpty()) {
             boolean replaced = false;
             try {
@@ -297,6 +300,10 @@ public final class MapperScanner {
             notes.add("SQL の全体を ${...} で受け取る文です。呼び出し元が渡す SQL（" + passed.size() + " 通り）を検索の対象にし"
                     + (replaced ? "、テーブルと列もその SQL から取り出しました" : "ました（その SQL からはテーブルを取り出せませんでした）")
                     + "。値の決まらない呼び出し元の SQL は含みません。");
+            if (whole.total() > passed.size()) {
+                notes.add("呼び出し元が渡す SQL が多いので、先頭の " + passed.size() + " 通りだけを検索の対象にし、テーブルと列を取り出しました（全 "
+                        + whole.total() + " 通り）。残りの SQL の語とテーブルと列は、検索、CRUD 表、列の使われ方の表に入っていません。");
+            }
         }
         // FROM ${table} や ORDER BY ${orderBy} に呼び出し元が渡す値を入れた SQL も解析し、そのテーブルと列を足す。
         // MyBatis が実行するときと同じく値を入れてから解析するので、ORDER BY c.name の別名 c もテーブルに決まる。
@@ -421,11 +428,23 @@ public final class MapperScanner {
         return new ValueSqls(List.copyOf(out), truncated);
     }
 
-    /** SQL の全体が 1 つの ${...} のとき、呼び出し元がそこに渡す SQL（ソースから値が決まるものだけ。最大 50 通り） */
-    static List<String> wholeSqlValues(String plain, List<SqlVariable> variables) {
+    /** SQL の全体を受け取る ${...} に、呼び出し元が渡す SQL の上限 */
+    static final int MAX_WHOLE_SQLS = 50;
+
+    /**
+     * SQL の全体を受け取る ${...} に、呼び出し元が渡す SQL。
+     *
+     * @param values 先頭の {@link #MAX_WHOLE_SQLS} 通り
+     * @param total  打ち切る前の数
+     */
+    record WholeSql(List<String> values, int total) {
+    }
+
+    /** SQL の全体が 1 つの ${...} のとき、呼び出し元がそこに渡す SQL（ソースから値が決まるものだけ） */
+    static WholeSql wholeSqlValues(String plain, List<SqlVariable> variables) {
         Matcher m = WHOLE_VARIABLE.matcher(plain.strip());
         if (!m.matches()) {
-            return List.of();
+            return new WholeSql(List.of(), 0);
         }
         Set<String> values = new LinkedHashSet<>();
         for (SqlVariable v : variables) {
@@ -435,14 +454,14 @@ public final class MapperScanner {
             for (SqlVariable.Site site : v.sites()) {
                 if (site.kind() == SqlVariable.Kind.CONSTANT) {
                     for (String value : site.values()) {
-                        if (!value.isBlank() && values.size() < 50) {
+                        if (!value.isBlank()) {
                             values.add(value);
                         }
                     }
                 }
             }
         }
-        return List.copyOf(values);
+        return new WholeSql(values.stream().limit(MAX_WHOLE_SQLS).toList(), values.size());
     }
 
     private static final Pattern WHOLE_VARIABLE = Pattern.compile("\\$\\{([^}]+)\\}");
@@ -519,6 +538,10 @@ public final class MapperScanner {
                 warnings.add(relative + ": iBATIS 2 の SQL マップ（sqlMap）なので読みません。読むのは MyBatis 3 の mapper XML です");
             }
             if (SpringXmlBeans.BEANS_ROOT.matcher(text).find()) {
+                if (!SpringXmlBeans.parses(bytes)) {
+                    warnings.add(relative + ": Spring の XML（beans）として解析できないので、この中の bean と mapper の"
+                            + "設定を読んでいません");
+                }
                 xmlBeans.addAll(SpringXmlBeans.read(bytes));
                 config.readSpringXml(bytes, relative);
             }
@@ -528,14 +551,13 @@ public final class MapperScanner {
         try {
             node = XmlLoader.parseText(text, file.toUri().toString());
         } catch (SAXParseException e) {
-            if (isMapper) {
-                warnings.add(relative + ":" + e.getLineNumber() + ": XML として解析できません: " + e.getMessage());
-            }
+            // mybatis-config.xml が読めないと、properties の値で置き換える ${...} が残るので、mapper と同じく警告に出す
+            warnings.add(relative + ":" + e.getLineNumber() + ": XML として解析できません: " + e.getMessage()
+                    + (isMapper ? "" : "（mybatis-config.xml の設定を読んでいません）"));
             return null;
         } catch (Exception e) {
-            if (isMapper) {
-                warnings.add(relative + ": XML として解析できません: " + e.getMessage());
-            }
+            warnings.add(relative + ": XML として解析できません: " + e.getMessage()
+                    + (isMapper ? "" : "（mybatis-config.xml の設定を読んでいません）"));
             return null;
         }
         if (node == null) {
@@ -649,7 +671,9 @@ public final class MapperScanner {
         List<Path> properties = new ArrayList<>();
         List<Path> kotlin = new ArrayList<>();
         List<String> failed = new ArrayList<>();
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+        // シンボリックリンクのフォルダとファイルもたどる。リンクが輪になっていれば visitFileFailed で警告に出す
+        Files.walkFileTree(root, EnumSet.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE,
+                new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                 Path name = dir.getFileName();
@@ -697,10 +721,29 @@ public final class MapperScanner {
         return new Files3(xml, java, properties, failed, kotlin);
     }
 
-    /** XML 宣言の encoding に従って文字列にする。指定が無いか不明なら UTF-8 とみなす。 */
     private static final Set<String> SHIFT_JIS_NAMES = Set.of("Shift_JIS", "windows-31j");
 
+    /**
+     * XML 宣言の encoding に従って文字列にする。指定が無いか不明なら UTF-8 とみなす。UTF-16 は、BOM か、先頭の
+     * 「&lt;」の並び（00 3C か 3C 00）で見分ける（XML の仕様の付録 F と同じ）
+     */
     public static String decode(byte[] bytes) {
+        if (bytes.length >= 2) {
+            int b0 = bytes[0] & 0xFF;
+            int b1 = bytes[1] & 0xFF;
+            if (b0 == 0xFE && b1 == 0xFF) {
+                return new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16BE);
+            }
+            if (b0 == 0xFF && b1 == 0xFE) {
+                return new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16LE);
+            }
+            if (b0 == 0x00 && b1 == 0x3C) {
+                return new String(bytes, StandardCharsets.UTF_16BE);
+            }
+            if (b0 == 0x3C && b1 == 0x00) {
+                return new String(bytes, StandardCharsets.UTF_16LE);
+            }
+        }
         int offset = 0;
         if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF) {
             offset = 3;

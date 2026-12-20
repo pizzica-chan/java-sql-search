@@ -278,11 +278,16 @@ final class Declarations {
                 }
                 if (n instanceof CallableDeclaration || n instanceof LambdaExpr || n instanceof InitializerDeclaration) {
                     String t = cache.computeIfAbsent(n, this::locals).get(name);
+                    if (DUPLICATE.equals(t)) {
+                        // 兄弟のブロックで同じ名前を宣言し直していれば、at から見える宣言の型にする
+                        VariableDeclarator v = visibleLocal(n, at, name).orElse(null);
+                        t = v == null ? null : variableType(v, preferCreatedType && !assigned(n, name), classTyped);
+                    }
                     if (t != null) {
                         if (t.equals(VAR_UNKNOWN) && varDepth < 5) {
                             varDepth++;
                             try {
-                                String inferred = inferVar(n, name);
+                                String inferred = inferVar(n, at, name);
                                 if (inferred != null) {
                                     t = inferred;
                                 }
@@ -312,11 +317,10 @@ final class Declarations {
      * for (var m : mappers) の m は mappers の型引数（List&lt;UserMapper&gt; の UserMapper）か配列の要素の型にする。
      * 分からなければ null
      */
-    private String inferVar(Node body, String name) {
-        for (VariableDeclarator v : body.findAll(VariableDeclarator.class)) {
-            if (!v.getNameAsString().equals(name) || !(v.getParentNode().orElse(null) instanceof VariableDeclarationExpr d)) {
-                continue;
-            }
+    private String inferVar(Node body, Node at, String name) {
+        VariableDeclarator found = visibleLocal(body, at, name).orElse(null);
+        if (found != null && found.getParentNode().orElse(null) instanceof VariableDeclarationExpr d) {
+            VariableDeclarator v = found;
             if (d.getParentNode().orElse(null) instanceof ForEachStmt fe && fe.getVariable() == d) {
                 Type iterable = declaredTypeNode(fe.getIterable());
                 if (iterable instanceof ArrayType a) {
@@ -377,9 +381,7 @@ final class Declarations {
                         || v.isAncestorOf(at) || !v.getBegin().map(p -> p.isBefore(here)).orElse(false)) {
                     continue;
                 }
-                // 宣言を書いた文を含むブロック（for 文の初期化と try の資源はその文）の中だけで使える
-                Node statement = d.getParentNode().orElse(null);
-                Node scope = statement instanceof ExpressionStmt ? statement.getParentNode().orElse(null) : statement;
+                Node scope = scopeOf(v);
                 if (scope != null && scope.isAncestorOf(at)) {
                     return v.getInitializer().get();
                 }
@@ -388,12 +390,94 @@ final class Declarations {
         return null;
     }
 
+    /**
+     * 宣言した変数を使える範囲。宣言を書いた文を含むブロック。for 文の初期化と拡張 for 文の変数、try の資源は、その文
+     */
+    static Node scopeOf(VariableDeclarator v) {
+        Node d = v.getParentNode().orElse(null);
+        Node statement = d == null ? null : d.getParentNode().orElse(null);
+        return statement instanceof ExpressionStmt ? statement.getParentNode().orElse(null) : statement;
+    }
+
+    /**
+     * body の中で宣言した、名前 name のローカル変数のうち、at から見える宣言。at を含む範囲（{@link #scopeOf}）で、
+     * at より前に宣言したもののうち、いちばん内側のもの。兄弟のブロックで同じ名前を宣言し直しても、at のある
+     * ブロックの宣言を選ぶ。at から見える宣言が無ければ空（at が body の外にあるか null なら、body の最初の宣言）
+     */
+    static Optional<VariableDeclarator> visibleLocal(Node body, Node at, String name) {
+        boolean inside = at != null && body.isAncestorOf(at);
+        Position here = inside ? at.getBegin().orElse(null) : null;
+        VariableDeclarator best = null;
+        for (VariableDeclarator v : body.findAll(VariableDeclarator.class)) {
+            if (!v.getNameAsString().equals(name) || !(v.getParentNode().orElse(null) instanceof VariableDeclarationExpr)) {
+                continue;
+            }
+            if (here == null) {
+                return Optional.of(v);
+            }
+            Node scope = scopeOf(v);
+            // 初期値の中（String sql = sql + ...）からは、その宣言は見えない
+            if (scope != null && scope.isAncestorOf(at) && !v.isAncestorOf(at)
+                    && v.getBegin().map(p -> p.isBefore(here)).orElse(false)
+                    && (best == null || best.isAncestorOf(v) || scopeOf(best).isAncestorOf(v))) {
+                best = v;
+            }
+        }
+        return Optional.ofNullable(best);
+    }
+
+    /**
+     * 値がどれか 1 つの式から決まる式（(admin ? adminMapper : userMapper)、switch 式）の、値になりうる式。
+     * 条件演算子は両側、switch 式は case ごとの式と yield の値。それ以外の式は、その式だけ
+     */
+    static List<Expression> alternatives(Expression e) {
+        List<Expression> out = new ArrayList<>();
+        addAlternatives(e, out, 0);
+        return out;
+    }
+
+    private static void addAlternatives(Expression e, List<Expression> out, int depth) {
+        while (e instanceof EnclosedExpr en) {
+            e = en.getInner();
+        }
+        if (depth > 20) {
+            out.add(e);
+        } else if (e instanceof com.github.javaparser.ast.expr.ConditionalExpr c) {
+            addAlternatives(c.getThenExpr(), out, depth + 1);
+            addAlternatives(c.getElseExpr(), out, depth + 1);
+        } else if (e instanceof com.github.javaparser.ast.expr.SwitchExpr sw) {
+            int before = out.size();
+            for (com.github.javaparser.ast.stmt.SwitchEntry entry : sw.getEntries()) {
+                // case X -> 式; は、式の文が 1 つだけの entry になる
+                if (entry.getType() == com.github.javaparser.ast.stmt.SwitchEntry.Type.EXPRESSION
+                        && entry.getStatements().size() == 1 && entry.getStatement(0) instanceof ExpressionStmt es) {
+                    addAlternatives(es.getExpression(), out, depth + 1);
+                }
+                for (com.github.javaparser.ast.stmt.YieldStmt y
+                        : entry.findAll(com.github.javaparser.ast.stmt.YieldStmt.class)) {
+                    if (y.findAncestor(com.github.javaparser.ast.expr.SwitchExpr.class).orElse(null) == sw) {
+                        addAlternatives(y.getExpression(), out, depth + 1);
+                    }
+                }
+            }
+            if (out.size() == before) {
+                out.add(e);
+            }
+        } else {
+            out.add(e);
+        }
+    }
+
+    /** 同じ本体の中で、同じ名前の変数を 2 回以上宣言したことを示す {@link #locals} の値。 */
+    private static final String DUPLICATE = "\0duplicate";
+
     private Map<String, String> locals(Node body) {
         Map<String, String> m = new HashMap<>();
         for (VariableDeclarator v : body.findAll(VariableDeclarator.class)) {
             if (v.getParentNode().orElse(null) instanceof VariableDeclarationExpr) {
                 String name = v.getNameAsString();
-                m.putIfAbsent(name, variableType(v, preferCreatedType && !assigned(body, name), classTyped));
+                m.merge(name, variableType(v, preferCreatedType && !assigned(body, name), classTyped),
+                        (a, b) -> DUPLICATE);
             }
         }
         // パターンの変数（o instanceof UserMapper m、case UserMapper m ->）
@@ -631,11 +715,9 @@ final class Declarations {
                     }
                 }
                 if (n instanceof CallableDeclaration || n instanceof LambdaExpr || n instanceof InitializerDeclaration) {
-                    for (VariableDeclarator v : n.findAll(VariableDeclarator.class)) {
-                        if (v.getNameAsString().equals(name)
-                                && v.getParentNode().orElse(null) instanceof VariableDeclarationExpr) {
-                            return v.getType().isVarType() ? null : v.getType();
-                        }
+                    Optional<VariableDeclarator> v = visibleLocal(n, e, name);
+                    if (v.isPresent()) {
+                        return v.get().getType().isVarType() ? null : v.get().getType();
                     }
                 }
             }

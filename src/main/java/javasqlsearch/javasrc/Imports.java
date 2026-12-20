@@ -49,6 +49,18 @@ public record Imports(String pkg, List<String> singles, List<String> stars, List
         return null;
     }
 
+    /**
+     * 型の名前から書き始めた、ほかの型の中の型の名前（Outer.Inner）なら、先頭の型の単純名（Outer）。
+     * パッケージから書いた名前（com.example.Outer）と、. の無い名前は null。パッケージの名前は小文字で始める慣例で見分ける
+     */
+    public static String outerType(String written) {
+        int dot = written.indexOf('.');
+        if (dot <= 0 || !Character.isUpperCase(written.charAt(0))) {
+            return null;
+        }
+        return written.substring(0, dot);
+    }
+
     /** 同じパッケージの型としたときの名前 */
     public String samePackage(String simple) {
         return pkg.isEmpty() ? simple : pkg + "." + simple;

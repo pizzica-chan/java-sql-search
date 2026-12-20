@@ -1,0 +1,17 @@
+# 依存するライブラリ（Maven）と GitHub Actions の新しい版を、月に 1 回まとめて pull request にする
+version: 2
+updates:
+  - package-ecosystem: maven
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      maven:
+        patterns: ['*']
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']

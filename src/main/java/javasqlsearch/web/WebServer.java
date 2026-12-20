@@ -172,6 +172,13 @@ final class WebServer {
                 case "/api/shutdown" -> requirePost(ex, post, () -> shutdown(ex));
                 default -> sendJson(ex, 404, Map.of("error", "Not Found"));
             }
+        } catch (SearchQuery.TooSlowException e) {
+            // 正規表現の検索を打ち切った。検索欄は入力の途中の正規表現も送るので、エラーではなく知らせとして返す
+            try {
+                sendJson(ex, 422, Map.of("error", e.getMessage()));
+            } catch (IOException ignored) {
+                // 応答を返せないときは何もしない
+            }
         } catch (Exception e) {
             Log.error("要求の処理に失敗しました: " + ex.getRequestURI(), e);
             try {
@@ -318,7 +325,8 @@ final class WebServer {
                 continue;
             }
             typeCounts.merge(s.type(), 1, Integer::sum);
-            if (query.matches(s)) {
+            // 種類のほかの条件はすでに確かめたので、種類だけを見る
+            if (query.typeMatches(s)) {
                 matched.add(i);
             }
         }
@@ -417,7 +425,10 @@ final class WebServer {
             i++;
             j++;
         }
-        return Integer.compare(a.length() - i, b.length() - j);
+        int c = Integer.compare(a.length() - i, b.length() - j);
+        // file1 と file01、A と a のように自然な順では同じになる名前も、別の名前として並べる（TreeMap のキーに使うので、
+        // 0 を返すと 1 つにまとまる）
+        return c != 0 ? c : a.compareTo(b);
     }
 
     private void statement(HttpExchange ex, Map<String, String> params) throws IOException {
@@ -1046,11 +1057,12 @@ final class WebServer {
     private String impactCsv(AppState.Snapshot snap, SearchQuery query) {
         List<SqlStatement> list = snap.result().statements();
         List<Integer> idxs = ImpactJson.impactStatements(list, query);
+        int total = idxs.size();
         if (idxs.size() > ImpactJson.MAX_IMPACT_STATEMENTS) {
             idxs = idxs.subList(0, ImpactJson.MAX_IMPACT_STATEMENTS);
         }
         CallGraph g = callGraph(snap);
-        return ImpactJson.impactCsvText(g, list, Impact.analyze(g, list, idxs));
+        return ImpactJson.impactCsvText(g, list, Impact.analyze(g, list, idxs), total);
     }
 
     private static Map<String, Object> textWithRanges(String text, SearchQuery query) {

@@ -47,9 +47,30 @@ public final class SearchQuery {
      * @param values   | で区切った値
      * @param patterns 値ごとの、名前全体に一致させる正規表現
      * @param clauses  列の条件で、列を書いた句。空なら句を問わない
+     * @param columns  列の条件で、値ごとのテーブルと列の名前の正規表現。文と列ごとに作り直さないように、条件を読むときに作る
      */
     private record Filter(String kind, List<String> values, List<Pattern> patterns, Set<Clause> clauses,
-                          boolean negate) {
+                          boolean negate, List<ColumnGlob> columns) {
+    }
+
+    /**
+     * 列の条件の 1 つの値（users.na*）。
+     *
+     * @param table    テーブルの部分の正規表現。値にテーブルを書かなければ null
+     * @param name     列の部分の正規表現
+     * @param anyTable テーブルの部分にワイルドカードを含むか
+     */
+    private record ColumnGlob(Pattern table, Pattern name, boolean anyTable) {
+        static ColumnGlob of(String value) {
+            String v = normalizeName(value);
+            int dot = SqlAnalysis.columnDot(v);
+            if (dot < 0) {
+                return new ColumnGlob(null, globToPattern(v), false);
+            }
+            String table = v.substring(0, dot);
+            return new ColumnGlob(globToPattern(table), globToPattern(v.substring(dot + 1)),
+                    table.indexOf('*') >= 0 || table.indexOf('?') >= 0);
+        }
     }
 
     /** テーブルの条件の名前。table のほかはテーブルを読む・作る・更新する・削除する文 */
@@ -108,7 +129,47 @@ public final class SearchQuery {
     public record Options(Mode mode, boolean caseSensitive, boolean wholeWord, boolean includeIds, Set<String> types) {
     }
 
+    /** 正規表現の検索にかけてよい時間。(.*a){12}$ のような書き方は、一致を調べるのに何分もかかることがある */
+    public static final long REGEX_TIME_LIMIT_SECONDS = 5;
+
+    /** 正規表現の検索が {@link #REGEX_TIME_LIMIT_SECONDS} 秒を超えた */
+    public static final class TooSlowException extends RuntimeException {
+        public TooSlowException() {
+            super("正規表現の一致を調べるのに時間がかかりすぎるので、" + REGEX_TIME_LIMIT_SECONDS
+                    + " 秒で検索を打ち切りました。繰り返し（+ や *）を重ねた書き方を見直してください。");
+        }
+    }
+
+    /** 文字を読むたびに時間を確かめる文字列。正規表現の一致を調べるのを、時間の上限で打ち切る */
+    private record Limited(CharSequence text, long deadline, int[] reads) implements CharSequence {
+        @Override
+        public char charAt(int index) {
+            if ((++reads[0] & 0xFFF) == 0 && System.nanoTime() - deadline > 0) {
+                throw new TooSlowException();
+            }
+            return text.charAt(index);
+        }
+
+        @Override
+        public int length() {
+            return text.length();
+        }
+
+        @Override
+        public CharSequence subSequence(int start, int end) {
+            return new Limited(text.subSequence(start, end), deadline, reads);
+        }
+
+        @Override
+        public String toString() {
+            return text.toString();
+        }
+    }
+
     private final Options options;
+    /** 正規表現の検索を打ち切る時刻（System.nanoTime）。最初に一致を調べるときに決める。正規表現の検索のほかでは使わない */
+    private long deadline;
+    private boolean started;
     private final List<Pattern> includes;
     private final List<Pattern> excludes;
     private final List<Filter> filters;
@@ -213,7 +274,8 @@ public final class SearchQuery {
         if (values.isEmpty()) {
             return null;
         }
-        return new Filter(kind, values, patterns, clauses, negate);
+        List<ColumnGlob> columns = kind.equals("col") ? values.stream().map(ColumnGlob::of).toList() : List.of();
+        return new Filter(kind, values, patterns, clauses, negate, columns);
     }
 
     private static boolean isNameFilter(String kind) {
@@ -327,6 +389,11 @@ public final class SearchQuery {
         return options.types().contains(s.type()) && matchesIgnoringType(s);
     }
 
+    /** 文の種類（SELECT など）が、種類の絞り込みに当てはまるか。{@link #matchesIgnoringType} と合わせて使う */
+    public boolean typeMatches(SqlStatement s) {
+        return options.types().contains(s.type());
+    }
+
     /** 種類の絞り込みを除いた条件で一致するか。種類ごとの件数を数えるのに使う。 */
     public boolean matchesIgnoringType(SqlStatement s) {
         return matchesIgnoringType(s, false);
@@ -358,7 +425,7 @@ public final class SearchQuery {
             target = target + "\n" + s.fullId() + "\n" + s.relativePath();
         }
         for (Pattern p : excludes) {
-            if (p.matcher(target).find()) {
+            if (p.matcher(limited(target)).find()) {
                 return false;
             }
         }
@@ -367,14 +434,14 @@ public final class SearchQuery {
         }
         if (options.mode() == Mode.ANY) {
             for (Pattern p : includes) {
-                if (p.matcher(target).find()) {
+                if (p.matcher(limited(target)).find()) {
                     return true;
                 }
             }
             return false;
         }
         for (Pattern p : includes) {
-            if (!p.matcher(target).find()) {
+            if (!p.matcher(limited(target)).find()) {
                 return false;
             }
         }
@@ -493,21 +560,17 @@ public final class SearchQuery {
         int dot = SqlAnalysis.columnDot(column);
         String table = dot < 0 ? "" : column.substring(0, dot);
         String name = column.substring(dot + 1);
-        for (String value : f.values()) {
-            String v = normalizeName(value);
-            int vdot = SqlAnalysis.columnDot(v);
-            if (vdot < 0) {
-                if (globToPattern(v).matcher(name).matches()) {
+        for (ColumnGlob g : f.columns()) {
+            if (g.table() == null) {
+                if (g.name().matcher(name).matches()) {
                     return true;
                 }
                 continue;
             }
-            String vtable = v.substring(0, vdot);
-            if (!nameMatches(globToPattern(vtable), table)) {
+            if (!nameMatches(g.table(), table)) {
                 continue;
             }
-            if (globToPattern(v.substring(vdot + 1)).matcher(name).matches()
-                    || name.equals("*") && vtable.indexOf('*') < 0 && vtable.indexOf('?') < 0) {
+            if (g.name().matcher(name).matches() || name.equals("*") && !g.anyTable()) {
                 return true;
             }
         }
@@ -521,6 +584,21 @@ public final class SearchQuery {
         }
         int dot = SqlAnalysis.columnDot(normalized);
         return dot >= 0 && p.matcher(normalized.substring(dot + 1)).matches();
+    }
+
+    /**
+     * 正規表現の検索では、一致を調べる文字列を、時間の上限を超えたら {@link TooSlowException} を投げる文字列にする。
+     * 上限は最初に一致を調べてからの時間で、この条件で調べるすべての文に掛かる
+     */
+    private CharSequence limited(CharSequence text) {
+        if (options.mode() != Mode.REGEX) {
+            return text;
+        }
+        if (!started) {
+            started = true;
+            deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(REGEX_TIME_LIMIT_SECONDS);
+        }
+        return new Limited(text, deadline, new int[1]);
     }
 
     /** 詳細の表示で色を付ける語の正規表現。 */
@@ -537,7 +615,7 @@ public final class SearchQuery {
     public List<int[]> findRanges(String text) {
         List<int[]> ranges = new ArrayList<>();
         for (Pattern p : highlightPatterns()) {
-            Matcher m = p.matcher(text);
+            Matcher m = p.matcher(limited(text));
             while (m.find()) {
                 if (m.end() > m.start()) {
                     ranges.add(new int[] {m.start(), m.end()});

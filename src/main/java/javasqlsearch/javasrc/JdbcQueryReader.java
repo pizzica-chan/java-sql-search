@@ -472,14 +472,29 @@ public final class JdbcQueryReader {
             return out;
         }
         List<Expression> values = new ArrayList<>();
-        for (com.github.javaparser.ast.body.VariableDeclarator v
-                : type.get().findAll(com.github.javaparser.ast.body.VariableDeclarator.class)) {
-            if (v.getNameAsString().equals(name)) {
-                v.getInitializer().ifPresent(values::add);
+        // ローカル変数なら、呼んだ所から見える宣言と、その宣言を使える範囲の中の代入だけを読む。
+        // 兄弟のブロックで同じ名前の変数を宣言し直していても、ほかのブロックの値を混ぜない
+        Node area = type.get();
+        Optional<com.github.javaparser.ast.body.CallableDeclaration> method =
+                scope instanceof NameExpr ? call.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class)
+                        : Optional.empty();
+        Optional<com.github.javaparser.ast.body.VariableDeclarator> local =
+                method.flatMap(m -> Declarations.visibleLocal(m, scope, name));
+        if (local.isPresent()) {
+            local.get().getInitializer().ifPresent(values::add);
+            Node declared = Declarations.scopeOf(local.get());
+            area = declared == null ? area : declared;
+        } else {
+            for (com.github.javaparser.ast.body.VariableDeclarator v
+                    : type.get().findAll(com.github.javaparser.ast.body.VariableDeclarator.class)) {
+                if (v.getNameAsString().equals(name) && v.getParentNode().orElse(null)
+                        instanceof com.github.javaparser.ast.body.FieldDeclaration) {
+                    v.getInitializer().ifPresent(values::add);
+                }
             }
         }
         for (com.github.javaparser.ast.expr.AssignExpr a
-                : type.get().findAll(com.github.javaparser.ast.expr.AssignExpr.class)) {
+                : area.findAll(com.github.javaparser.ast.expr.AssignExpr.class)) {
             Expression target = a.getTarget();
             String targetName = target instanceof NameExpr n ? n.getNameAsString()
                     : target instanceof FieldAccessExpr f ? f.getNameAsString() : null;

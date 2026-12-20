@@ -185,9 +185,18 @@ public final class CallerFinder {
 
     /**
      * 文の id を引数で受け取って SqlSession に渡すメソッド（共通の DAO の list(String sqlId, Object p) など）。
-     * 「メソッドの名前/引数の数」から、そのメソッドが id をどう渡すかへ
+     * 「メソッドの名前/引数の数」から、そのメソッドを宣言したクラスの単純名と、id をどう渡すかへ。無関係な 2 つのクラスが
+     * 同じ名前と引数の数のメソッドを持つことがあるので、クラスごとに持ち、呼び出しの受け手の型で選ぶ
      */
-    private final Map<String, IdWrapper> idWrappers = new HashMap<>();
+    private final Map<String, Map<String, WrapperDef>> idWrappers = new HashMap<>();
+
+    /**
+     * 文の id を受け取るメソッドと、それを宣言したクラス。
+     *
+     * @param names 宣言したクラスと、その親クラスとインターフェースの単純名
+     */
+    private record WrapperDef(String owner, Set<String> names, IdWrapper wrapper) {
+    }
 
     /**
      * 文の id を受け取って SqlSession に渡すメソッドが、id の前に付けるもの。渡す id は「head の値 + tail + 受け取った id」
@@ -849,6 +858,13 @@ public final class CallerFinder {
      * 型の分からない変数と、宣言の見えない名前（親クラスのフィールドなど）からの呼び出しは、誤って記録しないように除く
      */
     private void noteUnresolved(CompilationUnit unit, Expression scope, String method, Node at) {
+        List<Expression> alternatives = Declarations.alternatives(scope);
+        if (alternatives.size() > 1) {
+            for (Expression alternative : alternatives) {
+                noteUnresolved(unit, alternative, method, at);
+            }
+            return;
+        }
         if (scope instanceof ThisExpr || scope instanceof com.github.javaparser.ast.expr.SuperExpr
                 || OBJECT_METHODS.contains(method)) {
             return;
@@ -954,8 +970,16 @@ public final class CallerFinder {
                 return true;
             }
         }
-        return false;
+        // 親クラスの共通の DAO のメソッドを、受け手を書かずに呼ぶもの（UserDao extends CommonDao の list("find", p)）
+        if (wrapperCall == null && !wrapperNames.isEmpty()) {
+            wrapperCall = Pattern.compile("(?<![\\w$.])(?:" + wrapperNames.stream().map(Pattern::quote)
+                    .collect(Collectors.joining("|")) + ")\\s*\\(");
+        }
+        return wrapperCall != null && wrapperCall.matcher(text).find();
     }
+
+    /** 文の id を受け取るメソッドを、受け手を書かずに呼ぶ所。wrapperNames が決まってから作る */
+    private Pattern wrapperCall;
 
     private final Set<String> wrapperNames = new HashSet<>();
 
@@ -992,13 +1016,24 @@ public final class CallerFinder {
                 }
                 for (MethodDeclaration md : unit.get().findAll(MethodDeclaration.class)) {
                     String key = md.getNameAsString() + "/" + md.getParameters().size();
-                    if (md.getParameters().isEmpty() || md.getBody().isEmpty() || idWrappers.containsKey(key)
+                    TypeDeclaration<?> owner = md.findAncestor(TypeDeclaration.class).orElse(null);
+                    if (md.getParameters().isEmpty() || md.getBody().isEmpty() || owner == null
+                            || idWrappers.getOrDefault(key, Map.of()).containsKey(owner.getNameAsString())
                             || SESSION_METHODS.contains(md.getNameAsString())) {
                         continue;
                     }
-                    IdWrapper wrapper = wrappedIdParameter(unit.get(), md);
+                    IdWrapper wrapper;
+                    try {
+                        wrapper = wrappedIdParameter(unit.get(), md);
+                    } catch (RuntimeException | StackOverflowError e) {
+                        // 1 つのメソッドを読めなくても、ほかのメソッドは調べる
+                        continue;
+                    }
                     if (wrapper != null) {
-                        idWrappers.put(key, wrapper);
+                        Set<String> names = new HashSet<>(supertypeNames(owner));
+                        names.add(owner.getNameAsString());
+                        idWrappers.computeIfAbsent(key, k -> new java.util.LinkedHashMap<>())
+                                .put(owner.getNameAsString(), new WrapperDef(owner.getNameAsString(), names, wrapper));
                         wrapperNames.add(md.getNameAsString());
                         callees.add(md.getNameAsString());
                         found = true;
@@ -1011,13 +1046,75 @@ public final class CallerFinder {
         }
     }
 
-    /** 呼び出しが、文の id を受け取る SqlSession のメソッドか、すでに見つけた同じ働きのメソッドなら、その渡し方 */
-    private IdWrapper wrapperOf(MethodCallExpr call) {
+    /**
+     * 呼び出しが、文の id を受け取る SqlSession のメソッドか、すでに見つけた同じ働きのメソッドなら、その渡し方。
+     * 同じ名前のメソッドを持つクラスが複数あれば、受け手の型のクラス（とその親クラス、子クラス）のものを選ぶ。
+     * 受け手の型が決まらないか、型のクラスが読み込んだフォルダに無ければ、すべてを返す
+     */
+    private List<IdWrapper> wrappersOf(MethodCallExpr call) {
         String name = call.getNameAsString();
         if (SESSION_METHODS.contains(name)) {
-            return call.getArguments().isEmpty() ? null : IdWrapper.SESSION;
+            return call.getArguments().isEmpty() ? List.of() : List.of(IdWrapper.SESSION);
         }
-        return idWrappers.get(name + "/" + call.getArguments().size());
+        Map<String, WrapperDef> defs = idWrappers.get(name + "/" + call.getArguments().size());
+        if (defs == null) {
+            return List.of();
+        }
+        CompilationUnit unit = call.findCompilationUnit().orElse(null);
+        Expression scope = call.getScope().orElse(null);
+        String type;
+        if (scope == null || scope instanceof ThisExpr || isSuper(scope)) {
+            type = call.findAncestor(TypeDeclaration.class).map(t -> ((TypeDeclaration<?>) t).getNameAsString())
+                    .orElse(null);
+        } else {
+            type = typeOf(scope, call);
+        }
+        List<IdWrapper> all = defs.values().stream().map(WrapperDef::wrapper).distinct().toList();
+        if (type == null || type.isEmpty() || type.equals(VAR_UNKNOWN) || unit == null) {
+            return all;
+        }
+        String simple = type.replaceAll("<.*", "");
+        simple = simple.substring(simple.lastIndexOf('.') + 1);
+        Cls cls = findClass(unit, simple);
+        Set<String> receiverNames = new HashSet<>();
+        receiverNames.add(simple);
+        if (cls != null) {
+            // 受け手の型の親クラスとインターフェース（UserDao extends BaseDao の BaseDao が宣言したメソッド）
+            collectSupertypes(cls, receiverNames, 0);
+        }
+        List<IdWrapper> out = new ArrayList<>();
+        for (WrapperDef d : defs.values()) {
+            // 受け手の型が宣言したクラスかその親（d.names に受け手の型）か、宣言したクラスが受け手の型の親
+            if ((d.names().contains(simple) || receiverNames.contains(d.owner())) && !out.contains(d.wrapper())) {
+                out.add(d.wrapper());
+            }
+        }
+        return out.isEmpty() && cls == null ? all : out;
+    }
+
+    /** 型の宣言に書いた親クラスとインターフェースの単純名 */
+    private static List<String> supertypeNames(TypeDeclaration<?> t) {
+        List<String> out = new ArrayList<>();
+        if (t instanceof ClassOrInterfaceDeclaration c) {
+            c.getExtendedTypes().forEach(x -> out.add(x.getNameAsString()));
+            c.getImplementedTypes().forEach(x -> out.add(x.getNameAsString()));
+        }
+        return out;
+    }
+
+    /** cls から親クラスとインターフェースをたどった単純名を names に足す */
+    private void collectSupertypes(Cls cls, Set<String> names, int depth) {
+        if (depth > 10) {
+            return;
+        }
+        for (String parent : supertypeNames(cls.type())) {
+            if (names.add(parent)) {
+                Cls p = findClass(cls.unit(), parent);
+                if (p != null) {
+                    collectSupertypes(p, names, depth + 1);
+                }
+            }
+        }
     }
 
     /**
@@ -1027,78 +1124,90 @@ public final class CallerFinder {
      */
     private IdWrapper wrappedIdParameter(CompilationUnit unit, MethodDeclaration md) {
         for (MethodCallExpr call : md.findAll(MethodCallExpr.class)) {
-            IdWrapper inner = wrapperOf(call);
-            if (inner == null || inner.index() >= call.getArguments().size()) {
-                continue;
-            }
-            if (inner == IdWrapper.SESSION && foreignReceiver(unit, call)) {
-                continue;
-            }
-            List<Expression> parts = new ArrayList<>();
-            concatParts(call.getArgument(inner.index()), parts);
-            // id を組み立てる自分のメソッド（statement(id) が namespace() + "." + id を返す）は、その式に置き換える
-            if (parts.get(parts.size() - 1) instanceof MethodCallExpr helper) {
-                List<Expression> inlined = inlineIdHelper(md, helper);
-                if (inlined != null) {
-                    parts.remove(parts.size() - 1);
-                    parts.addAll(inlined);
+            for (IdWrapper inner : wrappersOf(call)) {
+                IdWrapper found = wrappedIdParameter(unit, md, call, inner);
+                if (found != null) {
+                    return found;
                 }
             }
-            if (!(parts.get(parts.size() - 1) instanceof NameExpr n)) {
-                continue;
-            }
-            int param = -1;
-            for (int i = 0; i < md.getParameters().size(); i++) {
-                if (md.getParameter(i).getNameAsString().equals(n.getNameAsString())
-                        && Declarations.typeName(md.getParameter(i).getType()).equals("String")) {
-                    param = i;
-                }
-            }
-            if (param < 0) {
-                continue;
-            }
-            // 受け取った id の前に付けるもの。先頭は DAO のフィールドかメソッド（namespace）でもよい
-            String head = null;
-            boolean headIsMethod = false;
-            StringBuilder tail = new StringBuilder();
-            boolean unknown = false;
-            for (int i = 0; i < parts.size() - 1 && !unknown; i++) {
-                Expression part = parts.get(i);
-                String value = constant(unit, part, call);
-                if (value != null) {
-                    tail.append(value);
-                } else if (i == 0 && ownMember(part) != null) {
-                    head = ownMember(part);
-                    headIsMethod = part instanceof MethodCallExpr;
-                } else {
-                    unknown = true;
-                }
-            }
-            if (unknown || inner.unknown()) {
-                return IdWrapper.unknownAt(param);
-            }
-            if (inner.head() == null) {
-                // SqlSession か、前に値の決まった文字列だけを付けるメソッドに渡す
-                if (head != null && !inner.tail().isEmpty()) {
-                    return IdWrapper.unknownAt(param);
-                }
-                return new IdWrapper(param, head, headIsMethod, inner.tail() + tail, false);
-            }
-            if (head != null) {
-                return IdWrapper.unknownAt(param);
-            }
-            boolean sameObject = call.getScope().isEmpty() || call.getScope().get() instanceof ThisExpr;
-            if (sameObject) {
-                // 同じ DAO の namespace + "." + id を使うメソッド（OrderDao の find(id) が list(id, p) を呼ぶなど）
-                return new IdWrapper(param, inner.head(), inner.headIsMethod(), inner.tail() + tail, false);
-            }
-            // ほかの DAO のメソッドに渡す。その DAO の namespace が 1 つに決まれば、それを付けて渡すメソッドにする
-            Set<String> heads = headValues(unit, call, inner);
-            return heads.size() == 1
-                    ? new IdWrapper(param, null, false, heads.iterator().next() + inner.tail() + tail, false)
-                    : IdWrapper.unknownAt(param);
         }
         return null;
+    }
+
+    /**
+     * {@link #wrappedIdParameter(CompilationUnit, MethodDeclaration)} の、md の中の 1 つの呼び出し call と、call の id の
+     * 渡し方 inner から決める、md の id の渡し方。決まらなければ null
+     */
+    private IdWrapper wrappedIdParameter(CompilationUnit unit, MethodDeclaration md, MethodCallExpr call, IdWrapper inner) {
+        if (inner.index() >= call.getArguments().size()) {
+            return null;
+        }
+        if (inner == IdWrapper.SESSION && foreignReceiver(unit, call)) {
+            return null;
+        }
+        List<Expression> parts = new ArrayList<>();
+        concatParts(call.getArgument(inner.index()), parts);
+        // id を組み立てる自分のメソッド（statement(id) が namespace() + "." + id を返す）は、その式に置き換える
+        if (parts.get(parts.size() - 1) instanceof MethodCallExpr helper) {
+            List<Expression> inlined = inlineIdHelper(md, helper);
+            if (inlined != null) {
+                parts.remove(parts.size() - 1);
+                parts.addAll(inlined);
+            }
+        }
+        if (!(parts.get(parts.size() - 1) instanceof NameExpr n)) {
+            return null;
+        }
+        int param = -1;
+        for (int i = 0; i < md.getParameters().size(); i++) {
+            if (md.getParameter(i).getNameAsString().equals(n.getNameAsString())
+                    && Declarations.typeName(md.getParameter(i).getType()).equals("String")) {
+                param = i;
+            }
+        }
+        if (param < 0) {
+            return null;
+        }
+        // 受け取った id の前に付けるもの。先頭は DAO のフィールドかメソッド（namespace）でもよい
+        String head = null;
+        boolean headIsMethod = false;
+        StringBuilder tail = new StringBuilder();
+        boolean unknown = false;
+        for (int i = 0; i < parts.size() - 1 && !unknown; i++) {
+            Expression part = parts.get(i);
+            String value = constant(unit, part, call);
+            if (value != null) {
+                tail.append(value);
+            } else if (i == 0 && ownMember(part) != null) {
+                head = ownMember(part);
+                headIsMethod = part instanceof MethodCallExpr;
+            } else {
+                unknown = true;
+            }
+        }
+        if (unknown || inner.unknown()) {
+            return IdWrapper.unknownAt(param);
+        }
+        if (inner.head() == null) {
+            // SqlSession か、前に値の決まった文字列だけを付けるメソッドに渡す
+            if (head != null && !inner.tail().isEmpty()) {
+                return IdWrapper.unknownAt(param);
+            }
+            return new IdWrapper(param, head, headIsMethod, inner.tail() + tail, false);
+        }
+        if (head != null) {
+            return IdWrapper.unknownAt(param);
+        }
+        boolean sameObject = call.getScope().isEmpty() || call.getScope().get() instanceof ThisExpr;
+        if (sameObject) {
+            // 同じ DAO の namespace + "." + id を使うメソッド（OrderDao の find(id) が list(id, p) を呼ぶなど）
+            return new IdWrapper(param, inner.head(), inner.headIsMethod(), inner.tail() + tail, false);
+        }
+        // ほかの DAO のメソッドに渡す。その DAO の namespace が 1 つに決まれば、それを付けて渡すメソッドにする
+        Set<String> heads = headValues(unit, call, inner);
+        return heads.size() == 1
+                ? new IdWrapper(param, null, false, heads.iterator().next() + inner.tail() + tail, false)
+                : IdWrapper.unknownAt(param);
     }
 
     /**
@@ -1179,7 +1288,9 @@ public final class CallerFinder {
             return false;
         }
         MethodDeclaration md = call.findAncestor(MethodDeclaration.class).orElse(null);
-        if (md != null && idWrappers.containsKey(md.getNameAsString() + "/" + md.getParameters().size())) {
+        if (md != null && md.findAncestor(TypeDeclaration.class).map(t -> idWrappers
+                .getOrDefault(md.getNameAsString() + "/" + md.getParameters().size(), Map.of())
+                .containsKey(((TypeDeclaration<?>) t).getNameAsString())).orElse(false)) {
             return false;
         }
         Expression arg = call.getArgument(0);
@@ -1238,6 +1349,10 @@ public final class CallerFinder {
         if (!(e instanceof MethodCallExpr m) || !m.getNameAsString().equals("format") || m.getScope().isEmpty()
                 || !Set.of("String", "java.lang.String").contains(m.getScope().get().toString())
                 || m.getArguments().isEmpty() || !(m.getArgument(0) instanceof StringLiteralExpr f)) {
+            return false;
+        }
+        if (f.asString().isEmpty()) {
+            // String.format("") は部品が無い。分けずに式のまま扱う
             return false;
         }
         String[] pieces = f.asString().split("%s", -1);
@@ -1529,7 +1644,7 @@ public final class CallerFinder {
                 if (undeterminedSessionId(unit.get(), call)) {
                     undeterminedIds.add(callerAt(call));
                 }
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | StackOverflowError e) {
                 // 1 つの呼び出しで失敗しても、ほかの呼び出しは調べる
             }
         }
@@ -1563,7 +1678,7 @@ public final class CallerFinder {
                 for (String fullId : targets) {
                     addCaller(out, fullId, callerAt(ref));
                 }
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | StackOverflowError e) {
                 // 1 つの参照で失敗しても、ほかの参照は調べる
             }
         }
@@ -1921,8 +2036,10 @@ public final class CallerFinder {
     private Map<String, String> targets(CompilationUnit unit, MethodCallExpr call) {
         Map<String, String> result = new LinkedHashMap<>();
         String method = call.getNameAsString();
-        IdWrapper w = wrapperOf(call);
-        if (w != null && w.index() < call.getArguments().size()) {
+        for (IdWrapper w : wrappersOf(call)) {
+            if (w.index() >= call.getArguments().size()) {
+                continue;
+            }
             // 共通の DAO が id の前に付ける namespace。決まらなければ null
             List<String> prefixes = null;
             if (!w.unknown() && w.head() == null) {
@@ -1988,7 +2105,6 @@ public final class CallerFinder {
      * lambdaQuery() のように続けて呼ぶメソッドで文が決まるものは、SQL の見つからない呼び出しにする
      */
     private void serviceTargets(CompilationUnit unit, MethodCallExpr call, Map<String, String> result) {
-        String method = call.getNameAsString();
         Expression scope = call.getScope().orElse(null);
         String service;
         if (scope == null || scope instanceof ThisExpr || isSuper(scope)) {
@@ -1996,11 +2112,27 @@ public final class CallerFinder {
                     .flatMap(t -> ((TypeDeclaration<?>) t).getFullyQualifiedName())
                     .filter(serviceImpls::containsKey).orElse(null);
         } else {
+            List<Expression> alternatives = Declarations.alternatives(scope);
+            if (alternatives.size() > 1) {
+                // (admin ? adminService : userService).find() は、どちらのサービスの呼び出しでもあるとする
+                for (Expression alternative : alternatives) {
+                    String s = serviceType(unit, alternative, call);
+                    if (s != null) {
+                        serviceTargets(unit, call, s, result);
+                    }
+                }
+                return;
+            }
             service = serviceType(unit, scope, call);
         }
         if (service == null) {
             return;
         }
+        serviceTargets(unit, call, service, result);
+    }
+
+    private void serviceTargets(CompilationUnit unit, MethodCallExpr call, String service, Map<String, String> result) {
+        String method = call.getNameAsString();
         int args = call.getArguments().size();
         if (MybatisPlusMethods.SERVICE_CHAINS.contains(method)
                 && (args == 0 || !MybatisPlusMethods.SERVICE_METHODS.containsKey(method))) {
@@ -2342,6 +2474,15 @@ public final class CallerFinder {
         if (!allIds.contains(method) && !commonDefaultNames.contains(method)) {
             return Set.of();
         }
+        // (admin ? adminMapper : userMapper).find() と switch 式は、値になりうるすべての式の型の文にする
+        List<Expression> alternatives = Declarations.alternatives(scope);
+        if (alternatives.size() > 1) {
+            Set<String> all = new LinkedHashSet<>();
+            for (Expression alternative : alternatives) {
+                all.addAll(mapperTargets(unit, alternative, method, at));
+            }
+            return all;
+        }
         // 宣言の見つからない名前は、親クラスのフィールドかもしれないので、すべてのファイルを調べてから決める
         String undeclared = undeclaredName(scope, at);
         if (undeclared != null) {
@@ -2362,8 +2503,10 @@ public final class CallerFinder {
             return Set.of();
         }
         Set<String> result = new LinkedHashSet<>();
-        for (String ns : namespaces(unit, typeVariableBound(type, at))) {
-            result.addAll(callTargets(ns, method));
+        for (String t : returnTypeCandidates(scope, type, at)) {
+            for (String ns : namespaces(unit, typeVariableBound(t, at))) {
+                result.addAll(callTargets(ns, method));
+            }
         }
         if (result.isEmpty()) {
             TypeVariableCall tv = typeVariableCall(unit, type, method, at);
@@ -2461,7 +2604,8 @@ public final class CallerFinder {
             return declared != null && !declared.equals(VAR_UNKNOWN) ? declared : guessFromName(ownField(scope));
         }
         if (scope instanceof ConditionalExpr c) {
-            // (admin ? adminMapper : userMapper).find() は、型の分かる方の型にする
+            // (admin ? adminMapper : userMapper).find() は、型の分かる方の型にする。文の呼び出し元は mapperTargets で
+            // 両方の型から探す
             String then = typeOf(c.getThenExpr(), at);
             return then != null && !then.isEmpty() ? then : typeOf(c.getElseExpr(), at);
         }
@@ -2504,10 +2648,16 @@ public final class CallerFinder {
      * そのメソッドを書いたファイルの import とパッケージから namespace にする。分からなければ null
      */
     private String otherReturnType(MethodCallExpr call, Node at) {
+        List<String> types = otherReturnTypes(call, at);
+        return types.isEmpty() ? null : types.get(0);
+    }
+
+    /** {@link #otherReturnType} の、引数の数の同じオーバーロードの戻り値の型をすべて返すもの。 */
+    private List<String> otherReturnTypes(MethodCallExpr call, Node at) {
         Expression scope = call.getScope().orElse(null);
         CompilationUnit unit = at.findCompilationUnit().orElse(null);
         if (scope == null || scope instanceof ThisExpr || unit == null) {
-            return null;
+            return List.of();
         }
         String owner;
         if (scope instanceof NameExpr n
@@ -2519,32 +2669,57 @@ public final class CallerFinder {
             owner = typeOf(scope, at);
         }
         if (owner == null || owner.isEmpty() || owner.equals(VAR_UNKNOWN)) {
-            return null;
+            return List.of();
         }
         Cls cls = findClass(unit, owner);
-        if (cls == null) {
-            return null;
-        }
-        Type returned = null;
+        return cls == null ? List.of() : returnTypes(cls, call);
+    }
+
+    /**
+     * クラス cls で宣言した、呼び出しと名前と引数の数の合うメソッドの戻り値の型。引数の数の同じオーバーロードが
+     * 違う型を返せば、そのすべて（引数の型からは 1 つに決めない）
+     */
+    private List<String> returnTypes(Cls cls, MethodCallExpr call) {
+        List<Type> returned = new ArrayList<>();
         for (MethodDeclaration md : cls.type().getMethodsByName(call.getNameAsString())) {
             if (md.getParameters().size() == call.getArguments().size()) {
-                returned = md.getType();
-                break;
+                returned.add(md.getType());
             }
         }
-        if (returned == null) {
-            returned = recordAccessorType(cls.type(), call);
+        if (returned.isEmpty()) {
+            Type accessor = recordAccessorType(cls.type(), call);
+            if (accessor != null) {
+                returned.add(accessor);
+            }
         }
-        if (returned == null) {
-            return null;
+        List<String> out = new ArrayList<>();
+        for (Type r : returned) {
+            String type = Declarations.typeName(r).replaceAll("<.*", "");
+            if (type.isEmpty()) {
+                continue;
+            }
+            if (!type.contains(".")) {
+                String mapper = Imports.of(cls.unit()).resolve(type, t -> idsByNamespace.containsKey(t)
+                        || superOf.containsKey(t) || subsOf.containsKey(t) || nestedByDotted.containsKey(t));
+                type = mapper != null ? mapper : type;
+            }
+            if (!out.contains(type)) {
+                out.add(type);
+            }
         }
-        String type = Declarations.typeName(returned).replaceAll("<.*", "");
-        if (type.isEmpty() || type.contains(".")) {
-            return type.isEmpty() ? null : type;
+        return out;
+    }
+
+    /**
+     * 式の型 type が、ほかのクラスのメソッドの戻り値から決めたものなら、引数の数の同じオーバーロードの戻り値の型を
+     * すべて返す（呼び出しの木と同じく、候補をすべて残す）。そうでなければ type だけ
+     */
+    private List<String> returnTypeCandidates(Expression scope, String type, Node at) {
+        if (!(scope instanceof MethodCallExpr m) || m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr) {
+            return List.of(type);
         }
-        String mapper = Imports.of(cls.unit()).resolve(type, t -> idsByNamespace.containsKey(t)
-                || superOf.containsKey(t) || subsOf.containsKey(t) || nestedByDotted.containsKey(t));
-        return mapper != null ? mapper : type;
+        List<String> types = otherReturnTypes(m, at);
+        return types.size() > 1 && types.contains(type) ? types : List.of(type);
     }
 
     /**

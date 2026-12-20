@@ -75,42 +75,66 @@ final class SqlBuilderRenderer {
         for (MethodCallExpr m : calls) {
             items.add(Map.entry(position(m), List.of(new Step(m, ctx, bound))));
         }
-        if (depth < 3) {
-            for (MethodCallExpr call : scope.findAll(MethodCallExpr.class, m -> !METHODS.contains(m.getNameAsString())
-                    && !m.getNameAsString().equals("toString"))) {
-                if (insideBuilderArgument(call, scope) || assignedToVariableUsedInArgument(call, all)) {
-                    continue;
+        // ビルダーを入れた変数（sql.WHERE(...) の sql）。展開しなかった呼び出しにこれを渡していれば、その中で足した句は入らない
+        java.util.Set<String> builderVars = new java.util.HashSet<>();
+        for (MethodCallExpr m : all) {
+            Expression root = m;
+            while (root instanceof MethodCallExpr mc && mc.getScope().isPresent()) {
+                root = mc.getScope().get();
+            }
+            if (root instanceof com.github.javaparser.ast.expr.NameExpr n) {
+                builderVars.add(n.getNameAsString());
+            }
+        }
+        for (MethodCallExpr call : scope.findAll(MethodCallExpr.class, m -> !METHODS.contains(m.getNameAsString())
+                && !m.getNameAsString().equals("toString"))) {
+            if (insideBuilderArgument(call, scope) || assignedToVariableUsedInArgument(call, all)) {
+                continue;
+            }
+            // ログに書くだけの呼び出し（log.debug(sql)）は除く
+            boolean logging = call.getScope().map(x -> LOGGER.matcher(x.toString()).matches()).orElse(false);
+            boolean passesBuilderVar = !logging && call.getArguments().stream().anyMatch(a ->
+                    a instanceof com.github.javaparser.ast.expr.NameExpr n && builderVars.contains(n.getNameAsString()));
+            if (depth >= 3) {
+                // 補助メソッドをたどる深さの上限。ビルダーを渡した呼び出しの中で足した句は入らない
+                if (passesBuilderVar) {
+                    evaluator.markGuessed();
                 }
-                MethodDeclaration found = null;
-                ExprEvaluator.Ctx calleeCtx = null;
-                for (JavaSources.TypeLocation owner : evaluator.methodOwners(call, ctx)) {
-                    for (MethodDeclaration md : owner.type().getMethodsByName(call.getNameAsString())) {
-                        if (md != ctx.method() && md.getBody().isPresent()
-                                && md.getParameters().size() == call.getArguments().size()
-                                && (passesBuilder(md, call) || isBuilderType(md.getType().asString()))
-                                && (md.isStatic() || evaluator.callsOwnMethod(call))) {
-                            found = md;
-                            calleeCtx = evaluator.calleeCtx(call, ctx, owner, md);
-                            break;
-                        }
-                    }
-                    if (found != null) {
+                continue;
+            }
+            MethodDeclaration found = null;
+            ExprEvaluator.Ctx calleeCtx = null;
+            for (JavaSources.TypeLocation owner : evaluator.methodOwners(call, ctx)) {
+                for (MethodDeclaration md : owner.type().getMethodsByName(call.getNameAsString())) {
+                    if (md != ctx.method() && md.getBody().isPresent()
+                            && md.getParameters().size() == call.getArguments().size()
+                            && (passesBuilder(md, call) || isBuilderType(md.getType().asString()))
+                            && (md.isStatic() || evaluator.callsOwnMethod(call))) {
+                        found = md;
+                        calleeCtx = evaluator.calleeCtx(call, ctx, owner, md);
                         break;
                     }
                 }
-                if (found == null) {
-                    continue;
+                if (found != null) {
+                    break;
                 }
-                // base("users") のように渡した値を、呼ばれたメソッドの引数の値にする
-                Map<String, String> calleeBound = new HashMap<>();
-                for (int i = 0; i < call.getArguments().size(); i++) {
-                    calleeBound.put(found.getParameter(i).getNameAsString(),
-                            evaluator.evalBound(call.getArgument(i), ctx, bound));
+            }
+            if (found == null) {
+                // ほかのオブジェクトのメソッドなど、中を見ないメソッドにビルダーを渡した。その中で足した句は入らない
+                if (passesBuilderVar) {
+                    evaluator.markGuessed();
                 }
-                List<Step> inner = steps(found.getBody().get(), calleeCtx, calleeBound, evaluator, depth + 1);
-                if (!inner.isEmpty()) {
-                    items.add(Map.entry(position(call), inner));
-                }
+                continue;
+            }
+            // base("users") のように渡した値を、呼ばれたメソッドの引数の値にする
+            Map<String, String> calleeBound = new HashMap<>();
+            for (int i = 0; i < call.getArguments().size(); i++) {
+                calleeBound.put(found.getParameter(i).getNameAsString(),
+                        evaluator.evalBound(call.getArgument(i), ctx, bound));
+            }
+            List<Step> inner = steps(found.getBody().get(), calleeCtx, calleeBound, evaluator, depth + 1);
+            if (!inner.isEmpty()) {
+                items.add(Map.entry(position(call), inner));
             }
         }
         // a().b() のようにつなげた呼び出しも、メソッド名の位置で並べれば書いた順になる
@@ -121,6 +145,10 @@ final class SqlBuilderRenderer {
         }
         return steps;
     }
+
+    /** ロガーによくある名前 */
+    private static final java.util.regex.Pattern LOGGER = java.util.regex.Pattern.compile(
+            "(?i)(log|logger|System\\.(out|err))");
 
     private static long position(MethodCallExpr m) {
         return m.getName().getBegin().map(p -> p.line * 100000L + p.column).orElse(0L);

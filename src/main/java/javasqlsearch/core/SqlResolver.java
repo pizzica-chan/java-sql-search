@@ -4,6 +4,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -32,8 +34,13 @@ public final class SqlResolver {
     private static final Pattern VARIABLE = Pattern.compile("\\$\\{([^}]+)\\}");
     private static final List<String> WHERE_PREFIXES = List.of(
             "AND ", "OR ", "AND\n", "OR\n", "AND\r", "OR\r", "AND\t", "OR\t");
-    /** 構文解析に使う SQL の数の上限。choose の分岐の数がこれより多くても、ここまでで打ち切る。 */
-    private static final int MAX_VARIANTS = 6;
+    /**
+     * 分岐（choose の when と otherwise、同時には真にならない if の値）の組み合わせがこの数までなら、すべての組み合わせを
+     * 構文解析する。これより多ければ、どの分岐も 1 回は入るように選んだ組み合わせだけを構文解析する
+     */
+    private static final int MAX_COMBINATIONS = 16;
+    /** 構文解析に使う SQL を作る回数の上限。これでも入らない分岐があれば、警告に出す。 */
+    private static final int MAX_RENDERS = 64;
 
     private final Map<String, List<Fragment>> fragments;
     private final Map<String, String> configVariables;
@@ -85,35 +92,26 @@ public final class SqlResolver {
      *               choose の外の when と otherwise を受け付ける（mapper XML では DTD の検証で読み込みエラーになる）
      */
     public Resolved resolve(String namespace, XNode statement, String location, String databaseId, boolean script) {
-        String annotated = new Renderer(namespace, location, databaseId, true, -1, true, script, Map.of())
+        String annotated = new Renderer(namespace, location, databaseId, true, null, true, script)
                 .renderChildren(statement, configVariables);
-        String plain = new Renderer(namespace, location, databaseId, false, -1, false, script, Map.of())
+        String plain = new Renderer(namespace, location, databaseId, false, null, false, script)
                 .renderChildren(statement, configVariables);
         List<String> variants = new ArrayList<>();
-        Renderer first = new Renderer(namespace, location, databaseId, false, 0, false, script, Map.of());
-        String firstSql = SqlText.format(first.renderChildren(statement, configVariables));
-        Set<String> merged = new LinkedHashSet<>(first.merged);
-        // choose を使わずに、同時には真にならない if を並べていれば、名前に値を 1 つずつ当てて、その値で真になる if だけを残す
-        Map<String, List<IfConditions.Value>> exclusive = IfConditions.exclusiveSubjects(first.tests);
-        int count = first.maxBranches;
-        for (List<IfConditions.Value> values : exclusive.values()) {
-            count = Math.max(count, values.size());
+        Set<String> merged = new LinkedHashSet<>();
+        Choices choices = choices(namespace, statement, location, databaseId, script);
+        if (choices.uncovered() > 0) {
+            warn.accept(location + ": 動的 SQL の分岐が多いので、構文解析に使う SQL を " + choices.picks().size()
+                    + " 通りで打ち切りました。" + choices.uncovered() + " 個の分岐（choose の when と otherwise、"
+                    + "同時には真にならない if）は構文解析していないので、そこにだけ書いたテーブルと列は、テーブルの検索、CRUD 表、"
+                    + "列の使われ方の表に入っていません（SQL の文字の検索では見つかります）");
         }
-        count = Math.min(count, MAX_VARIANTS);
-        if (exclusive.isEmpty()) {
-            variants.add(firstSql);
-        }
-        // 設定ファイルやプロファイルによって値が違う ${...} は、ほかの値を入れた SQL も、分岐ごとに作る
+        // 設定ファイルやプロファイルによって値が違う ${...} は、ほかの値を入れた SQL も、分岐の組み合わせごとに作る
         List<Map<String, String>> varsList = new ArrayList<>();
         varsList.add(configVariables);
         varsList.addAll(alternativeVariables());
         for (Map<String, String> vars : varsList) {
-            for (int b = exclusive.isEmpty() && vars == configVariables ? 1 : 0; b < count; b++) {
-                Map<String, IfConditions.Value> assignment = new HashMap<>();
-                for (Map.Entry<String, List<IfConditions.Value>> e : exclusive.entrySet()) {
-                    assignment.put(e.getKey(), e.getValue().get(Math.min(b, e.getValue().size() - 1)));
-                }
-                Renderer r = new Renderer(namespace, location, databaseId, false, b, false, script, assignment);
+            for (Pick pick : choices.picks()) {
+                Renderer r = new Renderer(namespace, location, databaseId, false, pick, false, script);
                 String sql = SqlText.format(r.renderChildren(statement, vars));
                 if (!variants.contains(sql)) {
                     variants.add(sql);
@@ -127,6 +125,150 @@ public final class SqlResolver {
                     + "」のように語がつながり、意図した SQL になりません。if などの中身の前後に空白か改行を入れてください");
         }
         return new Resolved(SqlText.format(annotated), SqlText.format(plain), variants);
+    }
+
+    /**
+     * 構文解析に使う分岐の選び方。choose ごとに選ぶ分岐の番号と、同時には真にならない if の名前に当てる値。
+     * 書いていない choose は先頭の分岐を使う
+     */
+    private record Pick(Map<XNode, Integer> chooses, Map<String, IfConditions.Value> subjects) {
+        Pick with(XNode choose, int branch) {
+            Map<XNode, Integer> c = new IdentityHashMap<>(chooses);
+            c.put(choose, branch);
+            return new Pick(c, subjects);
+        }
+
+        Pick with(String subject, IfConditions.Value value) {
+            Map<String, IfConditions.Value> v = new HashMap<>(subjects);
+            v.put(subject, value);
+            return new Pick(chooses, v);
+        }
+    }
+
+    /**
+     * @param picks     構文解析に使う分岐の選び方
+     * @param uncovered どの選び方にも入らなかった分岐の数
+     */
+    private record Choices(List<Pick> picks, int uncovered) {
+    }
+
+    /**
+     * 構文解析に使う分岐の選び方を決める。組み合わせが {@link #MAX_COMBINATIONS} までなら、すべての組み合わせを選ぶ。
+     * 多ければ、まだ入っていない分岐を 1 つずつ選ぶ。入れ子の choose の分岐は、外の choose でその choose に届いた
+     * 選び方をもとにして選ぶので、外の分岐の番号と内の分岐の番号が違っても入る
+     */
+    private Choices choices(String namespace, XNode statement, String location, String databaseId, boolean script) {
+        Pick empty = new Pick(new IdentityHashMap<>(), Map.of());
+        Renderer first = new Renderer(namespace, location, databaseId, false, empty, false, script);
+        first.renderChildren(statement, configVariables);
+        // choose を使わずに、同時には真にならない if を並べていれば、名前に値を 1 つずつ当てて、その値で真になる if だけを残す
+        Map<String, List<IfConditions.Value>> exclusive = IfConditions.exclusiveSubjects(first.tests);
+        // 見つけた choose と、その choose に届いた選び方
+        Map<XNode, Integer> sizes = new IdentityHashMap<>();
+        Map<XNode, Pick> reachedBy = new IdentityHashMap<>();
+        Map<XNode, Set<Integer>> covered = new IdentityHashMap<>();
+        Map<String, Set<IfConditions.Value>> coveredValues = new HashMap<>();
+        List<Pick> picks = new ArrayList<>();
+        Set<Pick> done = new HashSet<>();
+        Consumer<Pick> render = pick -> {
+            if (!done.add(pick)) {
+                return;
+            }
+            Renderer r = pick == empty ? first : new Renderer(namespace, location, databaseId, false, pick, false, script);
+            if (r != first) {
+                r.renderChildren(statement, configVariables);
+            }
+            picks.add(pick);
+            r.chosen.forEach((choose, branch) -> {
+                sizes.putIfAbsent(choose, r.sizes.get(choose));
+                reachedBy.putIfAbsent(choose, pick);
+                covered.computeIfAbsent(choose, k -> new HashSet<>()).add(branch);
+            });
+            pick.subjects().forEach((k, v) -> coveredValues.computeIfAbsent(k, x -> new HashSet<>()).add(v));
+        };
+        Pick start = empty;
+        if (!exclusive.isEmpty()) {
+            Map<String, IfConditions.Value> firstValues = new HashMap<>();
+            exclusive.forEach((k, v) -> firstValues.put(k, v.get(0)));
+            start = new Pick(new IdentityHashMap<>(), firstValues);
+        } else {
+            picks.add(empty);
+            done.add(empty);
+            first.chosen.forEach((choose, branch) -> {
+                sizes.putIfAbsent(choose, first.sizes.get(choose));
+                reachedBy.putIfAbsent(choose, empty);
+                covered.computeIfAbsent(choose, k -> new HashSet<>()).add(branch);
+            });
+        }
+        render.accept(start);
+        // 組み合わせが少なければ、すべての組み合わせを作る。作った SQL で入れ子の choose が見つかれば、もう一度数える
+        for (int known = -1; known != sizes.size(); ) {
+            known = sizes.size();
+            long total = 1;
+            for (int n : sizes.values()) {
+                total *= n;
+            }
+            for (List<IfConditions.Value> values : exclusive.values()) {
+                total *= values.size();
+            }
+            if (total > MAX_COMBINATIONS) {
+                break;
+            }
+            List<Pick> all = new ArrayList<>(List.of(new Pick(new IdentityHashMap<>(), Map.of())));
+            for (Map.Entry<XNode, Integer> e : new ArrayList<>(sizes.entrySet())) {
+                List<Pick> next = new ArrayList<>();
+                for (Pick p : all) {
+                    for (int b = 0; b < e.getValue(); b++) {
+                        next.add(p.with(e.getKey(), b));
+                    }
+                }
+                all = next;
+            }
+            for (Map.Entry<String, List<IfConditions.Value>> e : exclusive.entrySet()) {
+                List<Pick> next = new ArrayList<>();
+                for (Pick p : all) {
+                    for (IfConditions.Value v : e.getValue()) {
+                        next.add(p.with(e.getKey(), v));
+                    }
+                }
+                all = next;
+            }
+            for (Pick p : all) {
+                render.accept(p);
+            }
+        }
+        // まだ入っていない分岐を 1 つずつ選ぶ
+        boolean progress = true;
+        while (progress && picks.size() < MAX_RENDERS) {
+            progress = false;
+            for (Map.Entry<String, List<IfConditions.Value>> e : exclusive.entrySet()) {
+                for (IfConditions.Value v : e.getValue()) {
+                    if (picks.size() < MAX_RENDERS
+                            && !coveredValues.getOrDefault(e.getKey(), Set.of()).contains(v)) {
+                        render.accept(start.with(e.getKey(), v));
+                        progress = true;
+                    }
+                }
+            }
+            for (XNode choose : new ArrayList<>(sizes.keySet())) {
+                for (int b = 0; b < sizes.get(choose); b++) {
+                    if (picks.size() < MAX_RENDERS && !covered.get(choose).contains(b)) {
+                        int before = picks.size();
+                        render.accept(reachedBy.get(choose).with(choose, b));
+                        // 同じ選び方をすでに作っていれば、その分岐は外の選び方では入らない（同じ選び方を繰り返さない）
+                        progress |= picks.size() > before;
+                    }
+                }
+            }
+        }
+        int uncovered = 0;
+        for (Map.Entry<XNode, Integer> e : sizes.entrySet()) {
+            uncovered += e.getValue() - covered.get(e.getKey()).size();
+        }
+        for (Map.Entry<String, List<IfConditions.Value>> e : exclusive.entrySet()) {
+            uncovered += e.getValue().size() - coveredValues.getOrDefault(e.getKey(), Set.of()).size();
+        }
+        return new Choices(picks, uncovered);
     }
 
     /** アノテーションに書いた、&lt;script&gt; でない SQL の ${...} を置き換える。 */
@@ -171,13 +313,16 @@ public final class SqlResolver {
         private final String location;
         private final String databaseId;
         private final boolean annotate;
-        /** -1 ならすべての分岐を残す。0 以上なら、choose でその番号の分岐だけを使う。 */
-        private final int branch;
+        /** null ならすべての分岐を残す。あれば、choose ごとにその分岐だけを使う。 */
+        private final Pick pick;
+        /** 分岐を選んだ choose と、選んだ分岐の番号。 */
+        private final Map<XNode, Integer> chosen = new IdentityHashMap<>();
+        /** 分岐を選んだ choose の分岐の数。 */
+        private final Map<XNode, Integer> sizes = new IdentityHashMap<>();
         private final boolean reportWarnings;
         private final boolean script;
         private final Deque<String> includeStack = new ArrayDeque<>();
         private final Deque<String> namespaceStack = new ArrayDeque<>();
-        private int maxBranches = 1;
         /**
          * where、set、trim の中にいる深さ。MyBatis は、この中の部品（テキストや if の中身）を空白を入れずにつなげる
          * （TrimSqlNode の FilteredDynamicContext）。外では部品の間に空白を 1 つ入れる（DynamicContext）。
@@ -190,14 +335,14 @@ public final class SqlResolver {
         /** 展開した if の test。 */
         private final List<String> tests = new ArrayList<>();
 
-        Renderer(String namespace, String location, String databaseId, boolean annotate, int branch,
-                 boolean reportWarnings, boolean script, Map<String, IfConditions.Value> assignment) {
-            this.assignment = assignment;
+        Renderer(String namespace, String location, String databaseId, boolean annotate, Pick pick,
+                 boolean reportWarnings, boolean script) {
+            this.assignment = pick == null ? Map.of() : pick.subjects();
             this.statementNamespace = namespace == null ? "" : namespace;
             this.location = location;
             this.databaseId = databaseId == null ? "" : databaseId;
             this.annotate = annotate;
-            this.branch = branch;
+            this.pick = pick;
             this.reportWarnings = reportWarnings;
             this.script = script;
             this.namespaceStack.push(this.statementNamespace);
@@ -418,12 +563,14 @@ public final class SqlResolver {
                     branches.add(child);
                 }
             }
-            maxBranches = Math.max(maxBranches, branches.size());
-            if (branch >= 0) {
+            if (pick != null) {
                 if (branches.isEmpty()) {
                     return "";
                 }
-                return renderChildren(branches.get(Math.min(branch, branches.size() - 1)), vars);
+                int b = Math.min(pick.chooses().getOrDefault(node, 0), branches.size() - 1);
+                chosen.putIfAbsent(node, b);
+                sizes.put(node, branches.size());
+                return renderChildren(branches.get(b), vars);
             }
             StringBuilder sb = new StringBuilder();
             if (annotate) {
@@ -462,7 +609,7 @@ public final class SqlResolver {
             if (!annotate) {
                 return "";
             }
-            String inner = new Renderer(statementNamespace, location, databaseId, false, -1, false, script, Map.of())
+            String inner = new Renderer(statementNamespace, location, databaseId, false, null, false, script)
                     .renderChildren(node, vars);
             StringBuilder head = new StringBuilder("SELECTKEY");
             for (String key : List.of("order", "keyProperty", "keyColumn", "resultType", "statementType")) {

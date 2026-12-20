@@ -483,6 +483,19 @@ public final class SqlAnalyzer {
             } else if (st instanceof CreateTable ct) {
                 // CREATE TABLE a AS SELECT ...（一時テーブルを作る SQL）
                 addOp(writes, ct.getTable(), Op.C, aliases);
+            } else if (st instanceof net.sf.jsqlparser.statement.alter.Alter alter && alter.getTable() != null) {
+                // ALTER TABLE は、テーブルの定義を変えるので更新にする（CREATE TABLE を作成、DROP TABLE を削除にするのと同じ）
+                names = new LinkedHashSet<>(names);
+                names.add(alter.getTable().getFullyQualifiedName());
+                addOp(writes, alter.getTable(), Op.U, aliases);
+            } else if (st instanceof net.sf.jsqlparser.statement.create.index.CreateIndex ci && ci.getTable() != null) {
+                // CREATE INDEX ... ON t の t。索引の名前はテーブルにしない
+                names = new LinkedHashSet<>(names);
+                if (ci.getIndex() != null && ci.getIndex().getName() != null) {
+                    names.remove(ci.getIndex().getName());
+                }
+                names.add(ci.getTable().getFullyQualifiedName());
+                addOp(writes, ci.getTable(), Op.U, aliases);
             } else if (st instanceof Drop drop && drop.getName() != null) {
                 String dropType = drop.getType() == null ? "" : drop.getType().toUpperCase(Locale.ROOT);
                 if (dropType.endsWith("TABLE") || dropType.endsWith("VIEW")) {

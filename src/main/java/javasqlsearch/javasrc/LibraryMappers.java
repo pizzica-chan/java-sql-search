@@ -320,6 +320,11 @@ public final class LibraryMappers {
 
     /** ソースに書いた型の名前 written が、fqn の型を指すか。名指しの import、同じパッケージ、* の import から決める */
     private static boolean refersTo(CompilationUnit unit, String written, String fqn) {
+        String outer = Imports.outerType(written);
+        if (outer != null) {
+            String head = Imports.of(unit).resolve(outer, n -> fqn.startsWith(n + "."));
+            return head != null && (head + written.substring(outer.length())).equals(fqn);
+        }
         if (written.contains(".")) {
             return written.equals(fqn);
         }
@@ -328,6 +333,11 @@ public final class LibraryMappers {
 
     /** 型の名前を import からパッケージ付きの名前にする。* の import はライブラリのパッケージのものだけを使う */
     static String resolve(CompilationUnit unit, String name) {
+        String outer = Imports.outerType(name);
+        if (outer != null) {
+            // Outer.Inner は、Outer をパッケージ付きにする
+            return resolve(unit, outer) + name.substring(outer.length());
+        }
         if (name.contains(".")) {
             return name;
         }

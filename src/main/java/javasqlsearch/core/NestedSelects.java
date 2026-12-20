@@ -89,7 +89,11 @@ final class NestedSelects {
                         info.refs().add(qualify(x.namespace(), child.attr("extends").trim()));
                     }
                     collect(child, x, full, info);
-                    maps.put(full, info);
+                    if (maps.put(full, info) != null) {
+                        // MyBatis は同じ id の resultMap があると起動しない。ここではあとの resultMap を使う
+                        warnings.add(x.relativePath() + ":" + child.startLine() + ": 同じ id の resultMap がほかにもあります: " + full
+                                + "（MyBatis は起動できません。ネストした select は、あとの resultMap のものを読みました）");
+                    }
                 } else if (child.name().equals("select") && child.attr("resultMap") != null) {
                     usedMaps.computeIfAbsent(full, k -> new ArrayList<>()).addAll(split(x.namespace(), child.attr("resultMap")));
                 }
@@ -97,11 +101,20 @@ final class NestedSelects {
         }
         // アノテーションの文。@ResultMap("...") と、@One(select = "...") や @Many(select = "...")
         Map<String, List<Link>> direct = new HashMap<>();
+        // @Results(id = "...") で名前を付けた resultMap。ネストした select が無くても、@ResultMap で使える
+        Set<String> annotationMaps = new HashSet<>();
         for (ResolvedStatement r : statements) {
             if (r.source() == SqlStatement.Source.XML || r.raw() == null) {
                 continue;
             }
             String full = qualify(r.namespace(), r.id());
+            Matcher resultsAt = RESULTS.matcher(r.raw());
+            if (resultsAt.find()) {
+                Matcher id = RESULTS_ID.matcher(r.raw());
+                if (id.find(resultsAt.end())) {
+                    annotationMaps.add(qualify(r.namespace(), id.group(1).trim()));
+                }
+            }
             Matcher m = RESULT_MAP_ANNOTATION.matcher(r.raw());
             while (m.find()) {
                 Matcher s = STRING.matcher(m.group(1));
@@ -140,6 +153,7 @@ final class NestedSelects {
         // 文から、実行する文へのつながり。to の文から見て、from の文の一覧
         Map<String, List<Link>> runBy = new HashMap<>();
         Set<String> warned = new HashSet<>();
+        Set<String> missingMaps = new TreeSet<>();
         Set<String> statementIds = new TreeSet<>(usedMaps.keySet());
         statementIds.addAll(direct.keySet());
         for (String from : statementIds) {
@@ -149,6 +163,9 @@ final class NestedSelects {
             while (!queue.isEmpty()) {
                 String map = queue.poll();
                 MapInfo info = maps.get(map);
+                if (info == null && !annotationMaps.contains(map)) {
+                    missingMaps.add(map + "（" + from + "）");
+                }
                 if (info == null || !seen.add(map)) {
                     continue;
                 }
@@ -165,6 +182,11 @@ final class NestedSelects {
                 }
                 runBy.computeIfAbsent(l.to(), k -> new ArrayList<>()).add(new Link(from, l.to(), l.relativePath(), l.line()));
             }
+        }
+        if (!missingMaps.isEmpty()) {
+            warnings.add("読み込んだフォルダに無い resultMap を使う文が " + missingMaps.size() + " 件あります（"
+                    + String.join("、", missingMaps) + "）。その resultMap のネストした select（association や collection の "
+                    + "select）で実行する文には、この文の呼び出し元を足していません");
         }
         if (runBy.isEmpty()) {
             return new Result(callers, Map.of());

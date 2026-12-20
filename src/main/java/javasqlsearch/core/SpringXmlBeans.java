@@ -111,6 +111,11 @@ final class SpringXmlBeans {
         return out;
     }
 
+    /** XML として解析できるか */
+    static boolean parses(byte[] bytes) {
+        return parse(bytes) != null;
+    }
+
     private static Document parse(byte[] bytes) {
         try {
             DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();

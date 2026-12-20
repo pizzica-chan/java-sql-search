@@ -483,8 +483,17 @@ public final class CallGraph {
         declarations.classTypedMethods(classTyped);
         declarations.valueTypedMethods(valueTyped);
         for (MethodCallExpr call : unit.findAll(MethodCallExpr.class)) {
-            Recv receiver = receiverOrNull(call.getScope().orElse(null), call, declarations);
-            addCall(raw, ids, ctx, projectNames, call, receiver, call.getNameAsString(), call.getArguments().size());
+            // (admin ? adminMapper : userMapper).find() と switch 式は、値になりうるすべての式の型のメソッドを呼ぶものとする
+            List<Expression> scopes = call.getScope().map(Declarations::alternatives)
+                    .orElse(java.util.Collections.singletonList(null));
+            Set<Recv> seen = new HashSet<>();
+            for (Expression scope : scopes) {
+                Recv receiver = receiverOrNull(scope, call, declarations);
+                if (scopes.size() > 1 && !seen.add(receiver)) {
+                    continue;
+                }
+                addCall(raw, ids, ctx, projectNames, call, receiver, call.getNameAsString(), call.getArguments().size());
+            }
             if (call.getNameAsString().equals("publishEvent") && call.getArguments().size() == 1) {
                 String type = eventType(call.getArgument(0), declarations);
                 Integer from = owner(call, ids);
@@ -732,10 +741,9 @@ public final class CallGraph {
                 e = en.getInner();
             }
             if (e instanceof NameExpr n) {
-                for (VariableDeclarator v : m.findAll(VariableDeclarator.class)) {
-                    if (v.getNameAsString().equals(n.getNameAsString()) && v.getInitializer().isPresent()) {
-                        e = v.getInitializer().get();
-                    }
+                Optional<VariableDeclarator> v = Declarations.visibleLocal(m, n, n.getNameAsString());
+                if (v.isPresent() && v.get().getInitializer().isPresent()) {
+                    e = v.get().getInitializer().get();
                 }
             }
             if (e instanceof ObjectCreationExpr o && o.getAnonymousClassBody().isEmpty()) {

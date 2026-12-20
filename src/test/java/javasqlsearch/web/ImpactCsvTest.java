@@ -27,7 +27,8 @@ class ImpactCsvTest {
         LoadResult result = MapperScanner.load(root, null);
         CallGraph g = CallGraph.build(new JavaSources(root, result.sourceFiles(), w -> { }), result.sourceFiles(), n -> { });
         List<Integer> idxs = IntStream.range(0, result.statements().size()).boxed().toList();
-        String csv = ImpactJson.impactCsvText(g, result.statements(), Impact.analyze(g, result.statements(), idxs));
+        String csv = ImpactJson.impactCsvText(g, result.statements(), Impact.analyze(g, result.statements(), idxs),
+                idxs.size());
         rows = Arrays.asList(csv.split("\r?\n"));
     }
 
@@ -103,5 +104,16 @@ class ImpactCsvTest {
                 "1 | RoleController.roles | GET /users/{id}/roles |  | RoleController.roles"
                         + " → com.example.app.mapper.UserMapper.findUserWithRoles（resultMap） → com.example.app.mapper.UserMapper.findRoles"),
                 tree("findRoles"));
+    }
+
+    @Test
+    void truncatedStatementsAreNoted() throws Exception {
+        // 文が上限より多いときは、打ち切ったことと全体の数を経路の行の最後に書く（Issue #2）
+        Path root = Paths.get(ImpactCsvTest.class.getResource("/impact").toURI());
+        LoadResult result = MapperScanner.load(root, null);
+        CallGraph g = CallGraph.build(new JavaSources(root, result.sourceFiles(), w -> { }), result.sourceFiles(), n -> { });
+        String csv = ImpactJson.impactCsvText(g, result.statements(), Impact.analyze(g, result.statements(), List.of(0)),
+                ImpactJson.MAX_IMPACT_STATEMENTS + 1);
+        assertTrue(csv.contains("\"文が多いので、先頭の 500 件で打ち切りました（全 501 件）。\""), csv);
     }
 }

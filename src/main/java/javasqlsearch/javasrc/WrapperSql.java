@@ -31,8 +31,9 @@ final class WrapperSql {
 
     /**
      * ファイルの中の Wrapper に書いた SQL の、from と join の後ろのテーブルを tables に足す。
-     * テーブルの分からない SQL があれば、最初のものの行を返す（無ければ null）。変数に入れた SQL を inSql などに渡したときと、
-     * 「"select id from " + table」のようにテーブル名を足して組み立てたときは、テーブルが分からない
+     * テーブルの分からない SQL があれば、最初のものの行を返す（無ければ null）。変数や定数、メソッドの戻り値で SQL を
+     * 渡したとき（apply(sql)、inSql("id", sql)）と、「"select id from " + table」のようにテーブル名を足して組み立てたときは、
+     * テーブルが分からない
      */
     static Integer collect(CompilationUnit unit, Set<String> tables) {
         Integer unknown = null;
@@ -42,19 +43,14 @@ final class WrapperSql {
             if (!subquery && !SQL_METHODS.contains(name) || call.getArguments().isEmpty()) {
                 continue;
             }
+            // SQL の断片は 1 つの引数だけに書く。apply(sql, 値...) の 2 つめからは SQL の中の {0} に入れる値なので読まない
+            Expression sqlArg = call.getArgument(subquery ? call.getArguments().size() - 1 : sqlIndex(call));
             StringBuilder sql = new StringBuilder();
-            boolean anyLiteral = false;
-            for (Expression arg : call.getArguments()) {
-                anyLiteral |= appendSql(arg, sql);
-                sql.append(' ');
-            }
+            boolean literal = appendSql(sqlArg, sql);
             boolean known = sqlTables(sql.toString(), tables);
-            if (subquery && !appendSql(call.getArguments().getLast().get(), new StringBuilder())) {
-                // inSql("id", sql) の SQL を変数で渡した
-                known = false;
-            } else if (!anyLiteral && (name.equals("exists") || name.equals("notExists"))
-                    && call.getScope().map(Node::toString).orElse("").contains("rapper")) {
-                // wrapper.exists(sql)。Files.exists(path) のようなほかの exists は除く
+            if (!literal && (subquery || wrapperLike(call))) {
+                // 変数や定数、メソッドの戻り値で SQL を渡した（wrapper.apply(sql)、inSql("id", sql)、wrapper.exists(sql)）。
+                // function.apply(x) や Files.exists(path) のような、Wrapper でないものの同じ名前のメソッドは除く
                 known = false;
             }
             if (!known && unknown == null) {
@@ -62,6 +58,65 @@ final class WrapperSql {
             }
         }
         return unknown;
+    }
+
+    /**
+     * SQL の断片を書いた引数の位置。MyBatis-Plus のメソッドは、先頭に boolean の condition を取る形（apply(条件, sql, 値...)）
+     * と取らない形（apply(sql, 値...)）がある。last と first は引数が 2 つなら condition の形。ほかは、先頭の引数が
+     * 真偽値の式（true、比較、!x、isXxx() など）なら condition の形とする
+     */
+    private static int sqlIndex(MethodCallExpr call) {
+        int n = call.getArguments().size();
+        if (n < 2) {
+            return 0;
+        }
+        String name = call.getNameAsString();
+        if (name.equals("last") || name.equals("first")) {
+            return 1;
+        }
+        Expression first = call.getArgument(0);
+        while (first instanceof EnclosedExpr en) {
+            first = en.getInner();
+        }
+        boolean condition = first instanceof com.github.javaparser.ast.expr.BooleanLiteralExpr
+                || first instanceof BinaryExpr b && b.getOperator() != BinaryExpr.Operator.PLUS
+                || first instanceof com.github.javaparser.ast.expr.UnaryExpr u
+                        && u.getOperator() == com.github.javaparser.ast.expr.UnaryExpr.Operator.LOGICAL_COMPLEMENT
+                || first instanceof com.github.javaparser.ast.expr.InstanceOfExpr
+                || first instanceof MethodCallExpr m && BOOLEAN_METHOD.matcher(m.getNameAsString()).matches()
+                || first instanceof com.github.javaparser.ast.expr.NameExpr v
+                        && BOOLEAN_METHOD.matcher(v.getNameAsString()).matches();
+        return condition ? 1 : 0;
+    }
+
+    /** 真偽値を返すメソッドや、真偽値を入れる変数によくある名前（isNotBlank、hasText、nonNull、equals、enabled など） */
+    private static final Pattern BOOLEAN_METHOD = Pattern.compile(
+            "(is|has|can|should|contains|equals|nonNull|isNull|notNull|notEmpty|notBlank|matches|starts|ends)"
+                    + "([A-Z_].*)?|.*(Enabled|Flag)|enabled|flag");
+
+    /** Wrapper を入れる変数やメソッドによくある名前（wrapper、queryWrapper、lambdaQuery()、qw、lqw など） */
+    private static final Pattern WRAPPER_NAME = Pattern.compile(
+            "(?i).*(wrapper|query|update|chain|(?<![a-z])l?[qu]w(?![a-z])).*");
+    /** Wrapper の条件を足すメソッド。受け手でこれらを呼んでいれば Wrapper とみなす */
+    private static final Set<String> CONDITION_METHODS = Set.of("eq", "ne", "gt", "ge", "lt", "le", "like", "notLike",
+            "likeLeft", "likeRight", "in", "notIn", "between", "notBetween", "isNull", "isNotNull", "orderByAsc",
+            "orderByDesc", "orderBy", "groupBy", "select", "set", "and", "or", "nested", "allEq");
+
+    /** 呼び出しの受け手が MyBatis-Plus の Wrapper らしいか（名前か、条件を足すメソッドをつないだ式から判断する） */
+    private static boolean wrapperLike(MethodCallExpr call) {
+        Expression scope = call.getScope().orElse(null);
+        if (scope == null) {
+            return false;
+        }
+        if (WRAPPER_NAME.matcher(scope.toString()).matches()) {
+            return true;
+        }
+        for (Expression e = scope; e instanceof MethodCallExpr m; e = m.getScope().orElse(null)) {
+            if (CONDITION_METHODS.contains(m.getNameAsString())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 文字列のリテラルと、その + でつないだ式の文字列を足す。リテラルでない部分は \0 にする。リテラルがあれば true */

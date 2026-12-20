@@ -166,12 +166,19 @@ public final class JpaQueryReader {
         List<ResolvedStatement> out = new ArrayList<>();
         java.util.Set<Path> files = new java.util.HashSet<>();
         java.util.Set<Named> used = new java.util.HashSet<>();
+        noEntity.clear();
         for (JavaSources.TypeLocation repo : repositories) {
             int before = out.size();
             readRepository(repo, named, used, out);
             if (out.size() > before) {
                 files.add(repo.file());
             }
+        }
+        if (!noEntity.isEmpty()) {
+            warn.accept("エンティティのクラスが読み込んだフォルダに無いリポジトリが " + noEntity.size() + " 個あります（"
+                    + places(noEntity) + "）。jar の中や別のモジュールのエンティティかもしれません。受け継ぐメソッド（save、"
+                    + "findById など）と、メソッドの名前から作るクエリの文は作っていないので、そのテーブルと列は検索と CRUD 表に"
+                    + "出ません");
         }
         for (Named n : namedOrder) {
             if (used.contains(n)) {
@@ -201,9 +208,21 @@ public final class JpaQueryReader {
         return out;
     }
 
-    /** EntityManager と Hibernate の Session の、クエリを作るメソッド */
+    /**
+     * EntityManager と Hibernate の Session の、クエリを作るメソッド。Hibernate 6 の createSelectionQuery と
+     * createMutationQuery は HQL（JPQL）、createNativeMutationQuery は SQL を受け取る
+     */
     private static final java.util.Set<String> QUERY_METHODS = java.util.Set.of("createQuery", "createNativeQuery",
-            "createSQLQuery", "createNamedQuery", "createStoredProcedureQuery", "createNamedStoredProcedureQuery");
+            "createSQLQuery", "createNamedQuery", "createStoredProcedureQuery", "createNamedStoredProcedureQuery",
+            "createSelectionQuery", "createMutationQuery", "createNativeMutationQuery", "createNamedSelectionQuery",
+            "createNamedMutationQuery");
+    /** Hibernate の Session だけにあるメソッド */
+    private static final java.util.Set<String> HIBERNATE_METHODS = java.util.Set.of("createSQLQuery",
+            "createSelectionQuery", "createMutationQuery", "createNativeMutationQuery", "createNamedSelectionQuery",
+            "createNamedMutationQuery");
+    /** JPQL（HQL）を受け取るメソッド。ほかのメソッドは SQL を受け取る */
+    private static final java.util.Set<String> JPQL_METHODS = java.util.Set.of("createQuery", "createSelectionQuery",
+            "createMutationQuery");
     /** createStoredProcedureQuery に渡すプロシージャの名前（スキーマ付きも） */
     private static final java.util.regex.Pattern PROCEDURE_NAME = java.util.regex.Pattern.compile(
             "[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*");
@@ -219,7 +238,8 @@ public final class JpaQueryReader {
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             if (!(text.contains("createQuery") || text.contains("createNativeQuery") || text.contains("createSQLQuery")
-                    || text.contains("createNamedQuery") || text.contains("StoredProcedureQuery"))
+                    || text.contains("createNamedQuery") || text.contains("StoredProcedureQuery")
+                    || text.contains("SelectionQuery") || text.contains("MutationQuery"))
                     || !(text.contains("persistence") || text.contains("hibernate"))) {
                 continue;
             }
@@ -286,8 +306,7 @@ public final class JpaQueryReader {
         String code = line <= lines.length ? lines[line - 1].strip() : "";
         Caller caller = new Caller(file, sources.relative(file), line,
                 (type == null ? "" : type.getNameAsString() + ".") + methodName, code);
-        if (call.getNameAsString().equals("createNamedQuery")
-                || call.getNameAsString().equals("createNamedStoredProcedureQuery")) {
+        if (call.getNameAsString().startsWith("createNamed")) {
             String key = namedKeys.get(value);
             if (key == null) {
                 unknownNames.add(sources.relative(file) + ":" + line);
@@ -309,13 +328,15 @@ public final class JpaQueryReader {
             unreadable.add(sources.relative(file) + ":" + line);
             return;
         }
-        boolean nativeQuery = !call.getNameAsString().equals("createQuery");
+        boolean nativeQuery = !JPQL_METHODS.contains(call.getNameAsString());
         String namespace = type == null ? "" : JavaMapperReader.namespace(unit, type);
         String id = methodName + "@" + line;
         List<String> notes = new ArrayList<>();
+        // createSQLQuery と Hibernate 6 のメソッドは Hibernate の Session のもの
+        String owner = HIBERNATE_METHODS.contains(call.getNameAsString()) ? "Hibernate の Session の " : "EntityManager の ";
         notes.add(storedProcedure ? "EntityManager の createStoredProcedureQuery で、ストアドプロシージャを呼びます。"
-                : nativeQuery ? "EntityManager の " + call.getNameAsString() + " に渡した SQL です。"
-                : "EntityManager の createQuery に渡した JPQL を、テーブルと列の名前の SQL に置き換えて解析しています。");
+                : nativeQuery ? owner + call.getNameAsString() + " に渡した SQL です。"
+                : owner + call.getNameAsString() + " に渡した JPQL を、テーブルと列の名前の SQL に置き換えて解析しています。");
         if (guessed) {
             notes.add("クエリの文字列に、ソースから値が決まらない部分があります。その部分は ${式} の形で残しました。");
         }
@@ -417,6 +438,9 @@ public final class JpaQueryReader {
         }
     }
 
+    /** エンティティのクラスが見つからないリポジトリのファイル。読み終えたら警告に出す */
+    private final List<String> noEntity = new ArrayList<>();
+
     private void readRepository(JavaSources.TypeLocation repo, Map<String, Named> named, java.util.Set<Named> used,
                                 List<ResolvedStatement> out) {
         ClassOrInterfaceDeclaration c = (ClassOrInterfaceDeclaration) repo.type();
@@ -431,12 +455,23 @@ public final class JpaQueryReader {
         allInterfaces(c, unit, interfaces);
         SpringDataStores.Store found = stores.store(repo.file(), unit, interfaces, domainUnit, entity != null);
         // MongoDB などの SQL を使わないストアのリポジトリと、JPA のエンティティの無いフォルダの JPA のリポジトリは読まない
-        if (found == SpringDataStores.Store.OTHER
-                || found == SpringDataStores.Store.JPA && entity == null && entities.isEmpty()) {
+        if (found == SpringDataStores.Store.OTHER) {
+            return;
+        }
+        // 共通のリポジトリ（BaseRepository<T, ID> extends JpaRepository<T, ID>）の T はエンティティではない
+        boolean typeVariable = domain != null && c.getTypeParameters().stream()
+                .anyMatch(tp -> tp.getNameAsString().equals(domain));
+        if (found == SpringDataStores.Store.JPA && entity == null && entities.isEmpty()) {
+            if (domain != null && !typeVariable) {
+                noEntity.add(sources.relative(repo.file()));
+            }
             return;
         }
         if (found.relational()) {
             entity = domain == null ? null : entities.relational(domain, unit);
+        }
+        if (entity == null && domain != null && !typeVariable) {
+            noEntity.add(sources.relative(repo.file()));
         }
         store = found;
         try {

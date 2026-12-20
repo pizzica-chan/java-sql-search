@@ -233,6 +233,47 @@ class JpaQueryTest {
     }
 
     @Test
+    void elementCollectionTables() throws Exception {
+        // @ElementCollection の値のテーブルも、受け継ぐメソッドの文に入れる（Issue #2）
+        write("e/Member.java", "package e; import jakarta.persistence.*; import java.util.*;\n"
+                + "@Entity public class Member { @Id Long id;\n"
+                + "  @ElementCollection Set<String> tags;\n"
+                + "  @ElementCollection @CollectionTable(name = \"member_phone\", joinColumns = @JoinColumn(name = \"mid\"))\n"
+                + "  @Column(name = \"number\") List<String> phones; }");
+        write("e/MemberRepository.java", "package e; import org.springframework.data.jpa.repository.JpaRepository;\n"
+                + "public interface MemberRepository extends JpaRepository<Member, Long> { }");
+        write("e/MemberService.java", "package e;\n"
+                + "public class MemberService { private MemberRepository repo;\n"
+                + "  void run(Member m) {\n    repo.save(m);\n    repo.findById(1L);\n    repo.deleteById(1L);\n  } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("member(C), member_tags(CD), member_phone(CD)", statement(r, "e.MemberRepository.save").tables());
+        assertTrue(statement(r, "e.MemberRepository.save").plainSql().contains("INSERT INTO member_phone (mid, number)"),
+                statement(r, "e.MemberRepository.save").plainSql());
+        assertTrue(statement(r, "e.MemberRepository.save").plainSql().contains("INSERT INTO member_tags (member_id, tags)"),
+                statement(r, "e.MemberRepository.save").plainSql());
+        assertEquals("member(R), member_tags(R), member_phone(R)", statement(r, "e.MemberRepository.findById").tables());
+        assertEquals("member(RD), member_tags(D), member_phone(D)", statement(r, "e.MemberRepository.deleteById").tables());
+    }
+
+    @Test
+    void relationToNestedEntityInOtherPackage() throws Exception {
+        // 関連先を Holder.Customer と書き、Holder を import する（Issue #2）
+        write("h/Holder.java", "package h; import jakarta.persistence.*;\n"
+                + "public class Holder { @Entity @Table(name = \"customer_t\") public static class Customer { @Id Long id; } }");
+        write("o/Purchase.java", "package o; import jakarta.persistence.*; import h.Holder;\n"
+                + "@Entity public class Purchase { @Id Long id; @ManyToOne Holder.Customer customer; }");
+        write("o/PurchaseRepository.java", "package o; import org.springframework.data.jpa.repository.*;\n"
+                + "public interface PurchaseRepository extends JpaRepository<Purchase, Long> {\n"
+                + "  @Query(\"SELECT p FROM Purchase p JOIN p.customer c WHERE c.id = 1\") java.util.List<Purchase> withCustomer(); }");
+        write("o/PurchaseService.java", "package o;\n"
+                + "public class PurchaseService { private PurchaseRepository repo; void run() { repo.withCustomer(); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        // 直す前は、Holder.Customer をパッケージ o の型とみなし、関連先のテーブルが決まらなかった
+        assertTrue(statement(r, "o.PurchaseRepository.withCustomer").tables().contains("customer_t"),
+                statement(r, "o.PurchaseRepository.withCustomer").plainSql());
+    }
+
+    @Test
     void specificationUpdate() throws Exception {
         write("r/RoleRepository.java", "package r; import d.Role; import org.springframework.data.jpa.repository.*;\n"
                 + "public interface RoleRepository extends JpaRepository<Role, Long>, JpaSpecificationExecutor<Role> { }");
@@ -258,6 +299,52 @@ class JpaQueryTest {
         assertEquals("SELECT a.*, r.* FROM role_aud a JOIN revinfo r ON r.rev = a.rev WHERE a.id = ?",
                 statement(r, "r.RoleRepository.findRevisions").plainSql().replaceAll("\\s+", " "));
         assertEquals("role_aud(R), revinfo(R)", statement(r, "r.RoleRepository.findRevisions").tables());
+    }
+
+    @Test
+    void enversRepositoryAlone() throws Exception {
+        // EnversRevisionRepository だけを継承したリポジトリも、受け継ぐメソッドの文を作る（Issue #2）
+        write("r/RoleRepository.java", "package r; import d.Role;\n"
+                + "import org.springframework.data.envers.repository.support.EnversRevisionRepository;\n"
+                + "public interface RoleRepository extends EnversRevisionRepository<Role, Long, Long> { }");
+        write("s/RoleService.java", "package s; import r.*;\n"
+                + "public class RoleService { private RoleRepository roles; void run() { roles.findRevisions(1L); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("role_aud(R), revinfo(R)", statement(r, "r.RoleRepository.findRevisions").tables());
+    }
+
+    @Test
+    void repositoryWithoutEntityIsWarned() throws Exception {
+        // エンティティが jar の中などにあるリポジトリは、受け継ぐメソッドの文を作れないので警告に出す（Issue #2）
+        repository("");
+        write("r/AuditRepository.java", "package r; import ext.Audit;\n"
+                + "import org.springframework.data.jpa.repository.JpaRepository;\n"
+                + "public interface AuditRepository extends JpaRepository<Audit, Long> { }");
+        write("r/BaseRepository.java", "package r;\n"
+                + "import org.springframework.data.jpa.repository.JpaRepository;\n"
+                + "@org.springframework.data.repository.NoRepositoryBean\n"
+                + "public interface BaseRepository<T, ID> extends JpaRepository<T, ID> { }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        List<String> warnings = r.warnings().stream().filter(w -> w.startsWith("エンティティのクラスが読み込んだフォルダに無い"))
+                .map(w -> w.replace('\\', '/')).toList();
+        assertEquals(1, warnings.size(), r.warnings().toString());
+        assertTrue(warnings.get(0).contains("1 個あります（r/AuditRepository.java）"), warnings.toString());
+    }
+
+    @Test
+    void hibernate6Queries() throws Exception {
+        repository("");
+        write("s/UserDao.java", "package s; import org.hibernate.Session; import d.*;\n"
+                + "public class UserDao {\n"
+                + "  private Session session;\n"
+                + "  public Object list() { return session.createSelectionQuery(\"from User u\", UserAccount.class).list(); }\n"
+                + "  public int purge() { return session.createMutationQuery(\"delete from User u where u.email = null\").executeUpdate(); }\n"
+                + "  public int clean() { return session.createNativeMutationQuery(\"delete from audit_log\").executeUpdate(); }\n"
+                + "}");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("users(R)", statement(r, "s.UserDao.list@4").tables());
+        assertEquals("users(D)", statement(r, "s.UserDao.purge@5").tables());
+        assertEquals("audit_log(D)", statement(r, "s.UserDao.clean@6").tables());
     }
 
     @Test

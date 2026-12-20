@@ -136,8 +136,13 @@ final class Cli {
         }
         int hits = 0;
         for (SqlStatement s : result.statements()) {
-            if (!query.matches(s)) {
-                continue;
+            try {
+                if (!query.matches(s)) {
+                    continue;
+                }
+            } catch (SearchQuery.TooSlowException e) {
+                System.err.println(e.getMessage());
+                return 2;
             }
             hits++;
             System.out.println("== " + s.type() + " " + s.fullId()

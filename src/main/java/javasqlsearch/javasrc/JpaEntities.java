@@ -112,6 +112,11 @@ public final class JpaEntities {
     private final Map<String, Entity> relational = new HashMap<>();
     /** Spring Data JDBC の複合の主キーのクラス（@Id を付けたエンティティのクラスの型のフィールド）の列 */
     private final Map<String, List<String>> compositeIds = new HashMap<>();
+    /**
+     * @ElementCollection のフィールドと、値を入れる列の名前（基本の型のとき。@Embeddable の型なら null）。
+     * フィールドの joinTable と joinColumn には、@CollectionTable に書いた名前を入れる
+     */
+    private final Map<Field, String> elementCollections = new HashMap<>();
 
     /**
      * @param snakeCase 名前を書いていないテーブルと列を、userName から user_name のように作るか
@@ -674,6 +679,20 @@ public final class JpaEntities {
             return new Field(name, null, qualify(typeName, unit, parts.keySet()), false, true, null, null, null, null,
                     null);
         }
+        if (relation == null && collection && annotation(anns, "ElementCollection").isPresent()) {
+            // 要素のコレクションは、@CollectionTable のテーブル（書かなければ「エンティティ名_フィールド名」）に入る
+            Optional<AnnotationExpr> table = annotation(anns, "CollectionTable");
+            String tableName = table.flatMap(a -> JavaMapperReader.member(a, "name"))
+                    .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank()).orElse(null);
+            String joinColumn = table.map(a -> joinColumnName(a, "joinColumns", ctx)).orElse(null);
+            String target = qualify(typeName, unit, parts.keySet());
+            Field f = new Field(name, null, target, true, false, null, tableName, joinColumn, null, null);
+            String valueColumn = parts.containsKey(target) ? null
+                    : annotation(anns, "Column").flatMap(a -> JavaMapperReader.member(a, "name"))
+                            .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank()).orElse(physical(name));
+            elementCollections.put(f, valueColumn);
+            return f;
+        }
         if (relation != null) {
             String mappedBy = annotation(anns, relation).flatMap(a -> JavaMapperReader.member(a, "mappedBy"))
                     .map(e -> evaluator.eval(e, ctx)).filter(s -> !s.isBlank()).orElse(null);
@@ -755,6 +774,22 @@ public final class JpaEntities {
                 f.joinColumn() != null && f.inverseJoinColumn() != null);
     }
 
+    /**
+     * @ElementCollection のフィールドの値を入れるテーブル。otherColumn は値の列（@Embeddable の型なら null）。
+     * @ElementCollection でなければ空
+     */
+    public Optional<JoinTable> elementCollectionTable(Entity owning, Field f) {
+        if (!elementCollections.containsKey(f)) {
+            return Optional.empty();
+        }
+        // JPA と Spring Boot の既定は、テーブルが「エンティティ名_フィールド名」、持ち主を指す列が「エンティティ名_主キーの列」
+        String table = f.joinTable() != null ? f.joinTable() : physical(owning.entityName() + "_" + f.name());
+        String owningColumn = f.joinColumn() != null ? f.joinColumn()
+                : physical(owning.entityName()) + "_" + idColumn(owning);
+        return Optional.of(new JoinTable(table, owningColumn, elementCollections.get(f), f.joinTable() != null,
+                f.joinColumn() != null));
+    }
+
     /** 主キーの列。主キーが分からないときと、@EmbeddedId のときは id にする */
     public static String idColumn(Entity e) {
         if (e == null || e.idField() == null) {
@@ -824,6 +859,11 @@ public final class JpaEntities {
     /** 関連先のエンティティの名前をパッケージ付きにする。まだエンティティを読み終えていないので、ファイルの場所で決める */
     private String qualifyEntity(String simple, CompilationUnit unit) {
         String name = stripGenerics(simple);
+        String outer = Imports.outerType(name);
+        if (outer != null) {
+            // Outer.Inner は、Outer をパッケージ付きにする
+            return qualifyEntity(outer, unit) + name.substring(outer.length());
+        }
         if (name.contains(".")) {
             return name;
         }

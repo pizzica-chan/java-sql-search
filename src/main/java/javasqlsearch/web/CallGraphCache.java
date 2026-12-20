@@ -39,12 +39,22 @@ final class CallGraphCache {
             if (c != null && c.generation() == snap.generation()) {
                 return c;
             }
+            if (failed == snap.generation()) {
+                // 作れなかった世代の木は、要求のたびに作り直さない（作るのに時間がかかり、同じ所で失敗する）
+                throw new IllegalStateException("呼び出しの木を作れませんでした。読み込み直すと、もう一度作ります。");
+            }
             // 前の世代の木は作り直す前に手放す（大きなプロジェクトでは木が大きい）
             current = null;
             LoadResult r = snap.result();
             long started = System.nanoTime();
             JavaSources sources = new JavaSources(r.root(), r.sourceFiles(), w -> { });
-            CallGraph g = CallGraph.build(sources, r.sourceFiles(), r.xmlBeans(), n -> { });
+            CallGraph g;
+            try {
+                g = CallGraph.build(sources, r.sourceFiles(), r.xmlBeans(), n -> { });
+            } catch (RuntimeException | Error e) {
+                failed = snap.generation();
+                throw e;
+            }
             Log.info("呼び出しの木を作りました: Java のソース " + r.sourceFiles().size() + " ファイル、メソッド " + g.size()
                     + " 個、" + (System.nanoTime() - started) / 1_000_000 + " ミリ秒");
             c = new Entry(snap.generation(), g, new VariableTracer(sources), new ConcurrentHashMap<>());

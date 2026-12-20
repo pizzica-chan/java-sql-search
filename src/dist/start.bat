@@ -18,6 +18,7 @@ start "" "%JAVA_DIR%\javaw.exe" -jar "%JAR%" %*
 exit /b 0
 
 rem Use the folder %1 if it has java.exe and javaw.exe of version 17 or later.
+rem build.bat, start.bat, cli.bat and stop.bat read the Java version in :pick the same way. Change all four together.
 :pick
 if defined JAVA_DIR exit /b 0
 if not exist "%~1\java.exe" exit /b 0

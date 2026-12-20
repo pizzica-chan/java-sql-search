@@ -459,6 +459,12 @@ class WebServerTest {
         List<String> names = new ArrayList<>(List.of("m.Find10", "m.find2", "m.find02x", "m.find1", "M.a"));
         names.sort(WebServer::compareNatural);
         assertEquals(List.of("M.a", "m.find1", "m.find2", "m.find02x", "m.Find10"), names);
+        // 自然な順で同じになる名前も、TreeMap のキーとして 1 つにまとめない（Issue #2）
+        java.util.Map<String, Integer> files = new java.util.TreeMap<>(WebServer::compareNatural);
+        for (String f : List.of("file1.java", "file01.java", "A.java", "a.java")) {
+            files.put(f, 1);
+        }
+        assertEquals(4, files.size(), files.toString());
     }
 
     @Test

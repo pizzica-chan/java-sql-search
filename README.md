@@ -38,7 +38,7 @@
 
 MyBatis と同じく、次の値で `${...}` を置き換えます。値の分からない `${...}` はそのまま残します。
 
-- mybatis-config.xml の `<properties>`。子の `<property>` を読んだあと、`resource` か `url` で指定したファイルを読む。実行時のクラスパスは分からないので、ファイルは読み込むフォルダの中から、パスの末尾が一致するものを探す
+- mybatis-config.xml の `<properties>`。子の `<property>` を読んだあと、`resource` か `url` で指定したファイルを読む。実行時のクラスパスは分からないので、ファイルは読み込むフォルダの中から、パスの末尾が一致するものを探す。別のモジュールにも同じ名前のファイルがあって 2 つ以上見つかったときは、先に見つけたファイルの値を `${...}` に入れて表示し、ほかのファイルの違う値を入れた SQL のテーブルと列も、テーブルと列の条件の検索、CRUD 表、列の使われ方の表に含める。2 つ以上見つかったことは警告に出す
 - Spring Boot の application.properties と application.yml（application-dev.yml なども含む）の `mybatis.configuration-properties.*`。`configurationProperties` のような書き方の違いも Spring と同じく同じ名前として読む。YAML は入れ子のマップと 1 行に書いた値だけを読み、リストの中や、`|` で複数行に書いた値、`{ }` で 1 行に書いたマップは読まない（`mybatis.configuration-properties` をこれらの書き方で書いたときは警告に出す）
 - Spring の XML の設定ファイルで、`SqlSessionFactoryBean` の `configurationProperties` に `<props>`、`<map>`、`<value>` で書いた値
 - Spring で渡した値（上の 2 つ）と mybatis-config.xml の値で同じ名前があるときは、MyBatis と同じく Spring で渡した値を使う
@@ -104,10 +104,10 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 | `@Query(nativeQuery = true)` | SQL をそのまま使う。Hibernate の `{h-schema}` は外す。`countQuery` に書いた SQL も、同じ文の SQL として検索とテーブルの対象にする |
 | `#{#entityName}`、`:#{...}` | `#{#entityName}` はエンティティの名前（ネイティブの SQL ではテーブルの名前）に、SpEL の `:#{...}` と `?#{...}` は `?` にする |
 | `findByEmailAndActiveTrue` のようなメソッド名 | Spring Data と同じ規則で JPQL にして、上と同じく書き換える。`find`、`read`、`get`、`query`、`search`、`stream`、`count`、`exists`、`delete`、`remove` で始まる名前と、`And`、`Or`、`Between`、`LessThan`、`Like`、`In`、`IsNull`、`True`、`IgnoreCase`、`OrderBy`、`First`、`Top10`、`Distinct` などを読む。Spring Data JPA 4 のベクトル検索の `Near` と `Within` は、`vector_distance` という関数の条件にする（実際の関数はデータベースで決まる） |
-| `save`、`findById`、`findAll`、`deleteById` など、`JpaRepository` や `CrudRepository` から受け継ぐメソッド | エンティティのテーブルと列から、Spring Data JPA が実行する SQL を推定して文にする。`save` は INSERT と UPDATE、削除するメソッドは削除の前に読む SELECT も含め、多対多の関連の結合のテーブルにも書き込む。すべてのリポジトリに同じメソッドが並ばないように、Java のコードに呼び出し元が見つかったものだけを一覧に出す。`Repository` だけを継承して `findAll()` や `save` を書いたリポジトリでも、同じ SQL にする。Example、Specification、Querydsl で条件を渡す呼び出しの条件の列は入らない。Specification を渡す `update`（Spring Data JPA 4）は、主キーのほかのすべての列を更新する列の候補にする。Spring Data Envers の `findRevisions` などは、既定の名前の履歴のテーブル（「テーブル_AUD」と REVINFO）を読む文にする |
+| `save`、`findById`、`findAll`、`deleteById` など、`JpaRepository` や `CrudRepository` から受け継ぐメソッド | エンティティのテーブルと列から、Spring Data JPA が実行する SQL を推定して文にする。`save` は INSERT と UPDATE、削除するメソッドは削除の前に読む SELECT も含め、多対多の関連の結合のテーブルにも書き込む。`@ElementCollection` の値のテーブル（`@CollectionTable` の名前か、既定の「エンティティ名_フィールド名」）は、`save` で書き込み、削除で削除し、`findById` や `findAll` で読む文に入れる。すべてのリポジトリに同じメソッドが並ばないように、Java のコードに呼び出し元が見つかったものだけを一覧に出す。`Repository` だけを継承して `findAll()` や `save` を書いたリポジトリでも、同じ SQL にする。Example、Specification、Querydsl で条件を渡す呼び出しの条件の列は入らない。Specification を渡す `update`（Spring Data JPA 4）は、主キーのほかのすべての列を更新する列の候補にする。Spring Data Envers の `findRevisions` などは、既定の名前の履歴のテーブル（「テーブル_AUD」と REVINFO）を読む文にする |
 | 共通のリポジトリ（`@NoRepositoryBean` を付けた `BaseRepository<T, ID>` など） | そこに書いた `@Query` やメソッドの名前のクエリは、継承したリポジトリごとに、そのエンティティのクエリとして読む。これも呼び出し元が見つかったものだけを一覧に出す |
 | リポジトリの部品（`UserRepositoryCustom` と、それを実装する `UserRepositoryImpl`） | 部品のインターフェースのメソッドは、メソッドの名前のクエリにしない。SQL は実装のクラスの `EntityManager` の呼び出しから読み、そのメソッドの呼び出しを「SQL の見つからない呼び出し」に数えない |
-| `EntityManager` と Hibernate の `Session` の `createQuery`、`createNativeQuery` | 渡した文字列を、Provider の SQL と同じ規則で読む（定数、連結、`StringBuilder` など）。`if` と `else` か、条件演算子で文字列が分かれるときは、分かれ道の側ごとに SQL を作り、そのすべてのテーブルと列を解析に含める。テストで Mockito の `anyString()` などを渡して置き換える式（`when(em.createNativeQuery(anyString()))`）は数えない。文の namespace は呼んだクラス、id は `byMail@42` のように「メソッドの名前@行」になり、呼んだメソッドが呼び出し元になる。`createNamedQuery` を呼んだ所は、その名前付きクエリの文の呼び出し元にする |
+| `EntityManager` と Hibernate の `Session` の `createQuery`、`createNativeQuery`（Hibernate 6 の `createSelectionQuery`、`createMutationQuery`、`createNativeMutationQuery` も） | 渡した文字列を、Provider の SQL と同じ規則で読む（定数、連結、`StringBuilder` など）。`if` と `else` か、条件演算子で文字列が分かれるときは、分かれ道の側ごとに SQL を作り、そのすべてのテーブルと列を解析に含める。テストで Mockito の `anyString()` などを渡して置き換える式（`when(em.createNativeQuery(anyString()))`）は数えない。文の namespace は呼んだクラス、id は `byMail@42` のように「メソッドの名前@行」になり、呼んだメソッドが呼び出し元になる。`createNamedQuery` を呼んだ所は、その名前付きクエリの文の呼び出し元にする |
 | `@NamedQuery`、`@NamedNativeQuery` | `UserRepository.findByEmail` のように、リポジトリのメソッドに対応する名前のクエリは、そのメソッドの文として読む。対応するメソッドの無いクエリは、エンティティのクラスを namespace にした文として読む。いくつものアプリを 1 つのフォルダに置いて、同じ名前のエンティティや名前付きクエリがいくつもあるときは、リポジトリのエンティティか、クエリを書いたファイルに近いフォルダのエンティティのものにする |
 | `@Procedure`、`@NamedStoredProcedureQuery`、`EntityManager` の `createStoredProcedureQuery` | ストアドプロシージャを呼ぶ文（`{call plus1inout(?)}`）にする。プロシージャの名前で検索できる。プロシージャの中で使うテーブルは分からない。`createNamedStoredProcedureQuery` を呼んだ所は、名前付きのストアドプロシージャの文の呼び出し元にする |
 | `orm.xml` の `named-query`、`named-native-query`、`named-stored-procedure-query` | ルートの要素が `entity-mappings` の XML を、ファイルの名前にかかわらず読む。エンティティは、`entity` 要素の `class` か、名前の最後の「.」の前（`User.byCity` なら `User`）で決める。決まらないときは、名前の最後の「.」の前を namespace にした文として読む。リポジトリのメソッドとの対応は `@NamedQuery` と同じ |
@@ -253,7 +253,7 @@ SQL の中の改行や連続する空白は 1 つの空白として扱うので�
 | 入力の例 | 探す文 |
 |---|---|
 | `table:users` | テーブル `users` を使う文。`sales.users` のようにスキーマを付けた名前も含む。`FROM ${table}` のようにテーブル名を `${...}` で受け取る文は、呼び出し元が `${...}` に渡す値（[`${...}` に入る値](#-に入る値)）のテーブルを使う文としても探す。`select:` などの操作を付けた条件と CRUD 表も同じ |
-| `select:users`、`insert:users`、`update:users`、`delete:users` | `users` を読む・行を作る・更新する・削除する文。副問い合わせで読む文も `select:` に含む。`ON DUPLICATE KEY UPDATE` や `ON CONFLICT ... DO UPDATE` を書いた INSERT は `update:` にも含む。MERGE は WHEN に書いた操作（UPDATE、INSERT、DELETE）で数える。`SELECT ... INTO new_t` と `CREATE TABLE ... AS SELECT` で作るテーブルは `insert:`、`TRUNCATE`、`DROP TABLE`、`DROP VIEW` のテーブルは `delete:` に含む。`DROP INDEX` の索引の名前はテーブルにしない |
+| `select:users`、`insert:users`、`update:users`、`delete:users` | `users` を読む・行を作る・更新する・削除する文。副問い合わせで読む文も `select:` に含む。`ON DUPLICATE KEY UPDATE` や `ON CONFLICT ... DO UPDATE` を書いた INSERT は `update:` にも含む。MERGE は WHEN に書いた操作（UPDATE、INSERT、DELETE）で数える。`SELECT ... INTO new_t` と `CREATE TABLE ... AS SELECT` で作るテーブルは `insert:`、`TRUNCATE`、`DROP TABLE`、`DROP VIEW` のテーブルは `delete:` に含む。テーブルの定義を変える `ALTER TABLE` と、索引を作る `CREATE INDEX ... ON t` のテーブルは `update:` に含む。`DROP INDEX` の索引の名前はテーブルにしない |
 | `col:email`、`col:users.email` | 列 `email` を参照する文。`col:users.*` は `users` のどれかの列を参照する文。`users.email` のようにテーブルを書くと、`SELECT *` や列を書かない `INSERT` で `users` のすべての列を読み書きする文も含む。テーブル名や列を `${...}` で受け取る文（`FROM ${table}`、`ORDER BY ${orderBy}`）は、呼び出し元が渡す値の列を使う文としても探す（`col:sales.amount`、`order:customers.name`。[`${...}` に入る値](#-に入る値)）。`where:` などの句を付けた列の条件、列の使われ方の表、「条件を組み立てる」の列の候補も同じ |
 | `where:users.email`、`join:orders.user_id` | WHERE に `users.email` を書いた文、JOIN の ON か USING に `orders.user_id` を書いた文 |
 | `cond:users.email` | WHERE・JOIN・HAVING のどれかに `users.email` を書いた文 |
@@ -273,7 +273,7 @@ SQL の中の改行や連続する空白は 1 つの空白として扱うので�
 
 その下の行の左側は検索語の探し方、右側は一覧に出す文の種類の指定です。
 
-- すべての語 / いずれかの語 / 正規表現: 正規表現は Java の書き方で書く
+- すべての語 / いずれかの語 / 正規表現: 正規表現は Java の書き方で書く。`(.*a){12}$` のように繰り返しを重ねた正規表現で、一致を調べるのに 5 秒より長くかかるときは、検索を打ち切ってそのことを表示する
 - 大文字・小文字を区別: 既定では区別しない
 - 単語単位: `users` で探したとき、`app_users` や `user_roles` には一致させない
 - ID・ファイル名も検索: SQL に加えて、`namespace.id` とファイルのパスも検索の対象にする
@@ -330,7 +330,7 @@ MySQL の `UPDATE users u JOIN orders o ON ... SET total = 1` のように、SET
   - id の前に namespace を付けて渡す DAO（`session.selectList(namespace + "." + id, p)`）では、呼び出した DAO の型から namespace の値を探し、その mapper の文の呼び出しにする（`orderDao.list("findByUser", p)` なら `OrderMapper.findByUser`）。namespace の値として読むのは、フィールドの初期値、子クラスが `super(session, "com.example.OrderMapper")` や `super(session, OrderMapper.class.getName())` で渡す値、子クラスが `super(OrderMapper.class)` で渡した型を親クラスが `mapper.getName()` で namespace にする値、子クラスのメソッドが返す値（`protected String namespace() { return "com.example.OrderMapper"; }`）、定数。id を組み立てる同じクラスのメソッド（`session.selectList(statement(id), p)` の `statement(id)` が `namespace() + "." + id` を返す）も読む。`JdbcTemplate` や Hibernate の `Session` のように、import から MyBatis ではないと分かる型の同じ名前のメソッド（`update` など）に渡すメソッドは、共通の DAO としない
   - namespace の値が決まらないとき（親クラスの型の変数 `BaseDao dao` からの呼び出しや、setter や設定ファイルで namespace を入れる DAO）は、漏れを防ぐため、その id で終わる文をすべて呼び出し先の候補にし、「namespace 不明」の印を付ける。印の付いた呼び出しはその文を呼ぶとは限らない。`called:no` の絞り込みでは印の付いた呼び出しも呼び出しとして数える
 
-型を厳密には調べず、変数を宣言した型の名前と import から mapper を決めます。同じ単純名の型がいくつもあるときは、Java と同じく、名指しの import（`import a.UserMapper;`）、同じパッケージ、`*` の import の順に探して決めます。static import も名指しのものを `*` のものより先に見ます。`var` で宣言した変数の型は、`getMapper(UserMapper.class)`、Spring の `getBean(UserMapper.class)`、引数に渡したクラスの型を返すメソッドの引数から決めます。`var m = userMapper;` のようにほかの変数やフィールドを入れた変数はその変数の宣言の型にし、`for (var m : mappers)` の `m` は `mappers` の型引数か配列の要素の型にします。`var m = holder.mapper();` のように、メソッドの戻り値などのほかの式を入れた変数は、その式の型にします。`o instanceof UserMapper m` や `case UserMapper m ->` のパターンの変数は書いた型にし、配列の要素（`mappers[0]`）は配列の要素の型、条件演算子（`(admin ? adminMapper : userMapper)`）は型の分かる方の型にします。型を書かないラムダの引数（`(var m) ->` を含む）は、`mappers.forEach(m -> m.findById(1))` の `List<UserMapper> mappers` のように、変数の型引数の型にします。`Consumer<UserMapper> c = m -> ...` のように関数型の変数に入れるラムダと、`execute(UserMapper.class, m -> ...)` のように型の `.class` と一緒にメソッドに渡すラムダも、その型にします。MyBatis-Plus の `ServiceImpl<UserMapper, User>` のように、親クラスの型引数に mapper を 1 つ書いたクラスでは、宣言の見えない `baseMapper` や `getBaseMapper()` からの呼び出しを、その mapper の呼び出しとします。mapper と同じ名前のほかのクラス（MapStruct の `UserMapper` など）を import しているファイルと、そのクラスと同じパッケージのファイルの呼び出しは数えません。mapper インターフェースを継承したインターフェース（`interface UserMapper extends BaseMapper<User>`）からの呼び出しは、MyBatis と同じく継承元の文を呼ぶものとして数えます。逆に、継承元のインターフェースの型の変数（`BaseMapper<?> m` の `m.findById(id)`）や継承元の default メソッドからの呼び出しは、MyBatis が実行時の mapper の namespace から文を探すので、継承元を継承した mapper のうち同じ id の文を持つものすべての呼び出しとして数えます。型変数で宣言した変数（`class AbstractCrudService<M extends BaseMapper<T>, T>` の `M mapper`、`<M extends BaseMapper<?>> void f(M m)` の `m`）も同じに数え、子クラスが型引数を書いていれば（`class ItemService extends AbstractCrudService<ItemMapper, Item>`）、その型引数の mapper だけの呼び出しにします。親クラスで宣言したフィールドは親クラスの宣言から型を決めます。親クラスが読み込んだフォルダの外にあるときは、`userMapper` のような名前から `UserMapper` と推定します。メソッドの戻り値から id を組み立てて渡す呼び出し（`session.selectList(idOf(type))`）は見つけられないので、`called:no` の文が使われていないとは限りません。SqlSession に渡した id の値が決まらない呼び出しと、型が決まらない式から文の id と同じ名前のメソッドを呼んでいる所は、警告に出します（[警告](#警告)）。
+型を厳密には調べず、変数を宣言した型の名前と import から mapper を決めます。同じ単純名の型がいくつもあるときは、Java と同じく、名指しの import（`import a.UserMapper;`）、同じパッケージ、`*` の import の順に探して決めます。static import も名指しのものを `*` のものより先に見ます。`var` で宣言した変数の型は、`getMapper(UserMapper.class)`、Spring の `getBean(UserMapper.class)`、引数に渡したクラスの型を返すメソッドの引数から決めます。`var m = userMapper;` のようにほかの変数やフィールドを入れた変数はその変数の宣言の型にし、`for (var m : mappers)` の `m` は `mappers` の型引数か配列の要素の型にします。`var m = holder.mapper();` のように、メソッドの戻り値などのほかの式を入れた変数は、その式の型にします。`o instanceof UserMapper m` や `case UserMapper m ->` のパターンの変数は書いた型にし、配列の要素（`mappers[0]`）は配列の要素の型にします。条件演算子（`(admin ? adminMapper : userMapper)`）と switch 式は、値になりうるすべての式の型の呼び出しとして数えます。ほかのクラスのメソッドの戻り値（`holder.mapper(key)`）は、引数の数が同じオーバーロードが違う型を返せば、そのすべての型の呼び出しとして数えます。兄弟のブロックで同じ名前の変数を宣言し直したときは、呼び出しを書いたブロックの宣言の型にします。型を書かないラムダの引数（`(var m) ->` を含む）は、`mappers.forEach(m -> m.findById(1))` の `List<UserMapper> mappers` のように、変数の型引数の型にします。`Consumer<UserMapper> c = m -> ...` のように関数型の変数に入れるラムダと、`execute(UserMapper.class, m -> ...)` のように型の `.class` と一緒にメソッドに渡すラムダも、その型にします。MyBatis-Plus の `ServiceImpl<UserMapper, User>` のように、親クラスの型引数に mapper を 1 つ書いたクラスでは、宣言の見えない `baseMapper` や `getBaseMapper()` からの呼び出しを、その mapper の呼び出しとします。mapper と同じ名前のほかのクラス（MapStruct の `UserMapper` など）を import しているファイルと、そのクラスと同じパッケージのファイルの呼び出しは数えません。mapper インターフェースを継承したインターフェース（`interface UserMapper extends BaseMapper<User>`）からの呼び出しは、MyBatis と同じく継承元の文を呼ぶものとして数えます。逆に、継承元のインターフェースの型の変数（`BaseMapper<?> m` の `m.findById(id)`）や継承元の default メソッドからの呼び出しは、MyBatis が実行時の mapper の namespace から文を探すので、継承元を継承した mapper のうち同じ id の文を持つものすべての呼び出しとして数えます。型変数で宣言した変数（`class AbstractCrudService<M extends BaseMapper<T>, T>` の `M mapper`、`<M extends BaseMapper<?>> void f(M m)` の `m`）も同じに数え、子クラスが型引数を書いていれば（`class ItemService extends AbstractCrudService<ItemMapper, Item>`）、その型引数の mapper だけの呼び出しにします。親クラスで宣言したフィールドは親クラスの宣言から型を決めます。親クラスが読み込んだフォルダの外にあるときは、`userMapper` のような名前から `UserMapper` と推定します。メソッドの戻り値から id を組み立てて渡す呼び出し（`session.selectList(idOf(type))`）は見つけられないので、`called:no` の文が使われていないとは限りません。SqlSession に渡した id の値が決まらない呼び出しと、型が決まらない式から文の id と同じ名前のメソッドを呼んでいる所は、警告に出します（[警告](#警告)）。
 
 呼び出し元が見つからない文の詳細には、「呼び出し元: Java のコードには見つかりません。」に続けて、見つけられない呼び出し（リフレクション、メソッドの戻り値から組み立てた文の id、Kotlin のソースからの呼び出し）を書いた注意を表示します。「呼び出しの流れ」のタブと、影響範囲の「文から呼び出し元へ」にも、呼び出し元が見つからないときは同じ注意を表示します。
 
@@ -361,7 +361,7 @@ SQL に `${...}` が残った文では、mapper のメソッドの呼び出し�
 - 詳細の欄の「${...} の値」: 変数ごとに、値を受け取る mapper のメソッドの引数と、呼び出し元ごとの値を並べる。行を押すと、ソースのタブでその呼び出しを表示する。定数を渡している行には定数を宣言した行に移るボタンを出す。値が決まらない行にはその理由を出す
 - 呼び出し元をさかのぼる: 呼び出し元のメソッドが自分の引数をそのまま渡しているときは、「呼び出し元をさかのぼる」を押すと、そのメソッドの呼び出し元が渡す値を表示する。押すたびに 1 段ずつさかのぼる。呼び出し元の無いメソッドが API などの入口なら、そのことを表示する
 - 文の一覧の札には 6 段までさかのぼって見つけた値も含める。さかのぼるときは影響範囲と同じ呼び出しの木を使う。木を作り終えるまでは札の横に「さかのぼり中…」と出す
-- `<select>${sql}</select>` のように SQL の全体を `${...}` で受け取る文は、呼び出し元が渡す SQL（文字列や定数で値が決まるもの）から、文のテーブルと列を取り出す。検索とテーブルの絞り込みもその SQL で行い、そのことを詳細の「注意」に書く。値の決まらない呼び出し元が渡す SQL は含まない
+- `<select>${sql}</select>` のように SQL の全体を `${...}` で受け取る文は、呼び出し元が渡す SQL（文字列や定数で値が決まるもの）から、文のテーブルと列を取り出す。検索とテーブルの絞り込みもその SQL で行い、そのことを詳細の「注意」に書く。値の決まらない呼び出し元が渡す SQL は含まない。呼び出し元が渡す SQL が 50 通りより多いときは、先頭の 50 通りだけを使い、そのことも「注意」に書く
 - テーブル名や列を `${...}` で受け取る文は、呼び出し元が渡す値（文字列や定数で値が決まるもの）を `${...}` に入れた SQL も構文解析し、そのテーブルと列を文のテーブルと列に足す。MyBatis が実行する SQL と同じように解析するので、`ORDER BY ${orderBy}` に `c.name` を渡すと、別名 `c` のテーブル `customers` の列になる。`${table}` のような元の名前も残すので、値の決まらない呼び出し元の分は元の名前で探せる。値の組み合わせは 1 つの文につき 64 通りまで解析し（それを超えるときは、どの値も 1 回ずつ入れた SQL を解析し）、打ち切ったときと構文解析できなかったときは、そのことを詳細の「注意」に書く
 
 `${名前}` と mapper のメソッドの引数は MyBatis と同じ規則で結び付けます。
@@ -369,7 +369,7 @@ SQL に `${...}` が残った文では、mapper のメソッドの呼び出し�
 - `@Param` を付けた引数は `@Param` の名前で、付けない引数は引数名（`-parameters` を付けてコンパイルしたときの名前）で結び付ける。`param1`、`param2` … の名前でも結び付ける
 - `@Param` を付けない引数が 1 つだけで、その型が `String` や数のような値の型なら、`${...}` の名前に関係なくその引数の値を使う。SqlSession のメソッドに文の id と一緒に渡す値も同じ
 - Provider の文で、Provider のメソッドの引数が `${式}` として残ったものは、Provider のメソッドの引数の名前（`@Param` の名前か引数名）で、mapper のメソッドの引数に結び付ける
-- MyBatis と同じく、`<bind>` で作る名前は引数より先に探す。`value` が文字列だけ（`'users'`）ならその値に、引数の名前かそのプロパティだけ（`table`、`cond.table`）ならその引数の値にし、ほかの式は値をたどらない。`<foreach>` の中だけで使う item と index の名前は collection の要素なので、値をたどらない
+- MyBatis と同じく、`<bind>` で作る名前は引数より先に探す。`value` が文字列だけ（`'users'`）ならその値に、引数の名前かそのプロパティだけ（`table`、`cond.table`）ならその引数の値にし、ほかの式は値をたどらない。同じ名前の `<bind>` が `<choose>` の分岐ごとにあるときは、すべての `value` を値の候補にする。`<if>` の中にだけある `<bind>` は、`<if>` が偽のときに使う同じ名前の引数の値も候補にする。`<foreach>` の中だけで使う item と index の名前は collection の要素なので、値をたどらない
 - `${_parameter.x}` は引数の `x` と同じ値としてたどる。`${_parameter}` は、引数が 1 つで文字列や数の型ならその値をたどり、ほかの型と複数の引数ではたどらない。`${_databaseId}` はデータベースの種類の名前なので、値をたどらない
 
 値として読むのは、次の式です。推測はしないので、ここに無い式は「値が決まらない」と表示します。
@@ -445,7 +445,7 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 - フィールドの初期値と初期化ブロックの中の呼び出しもたどる。static でないものは `new` でそのクラスを作る呼び出しから呼ぶものとする。static のものは「クラスの名前（static の初期化）」という名前の、呼び出し元の無いメソッドにする。enum の定数の引数の中の呼び出し（`DO_NOTHING(I18nUtil.getString("..."))`）と、定数を作るときのコンストラクターの呼び出しも、この static の初期化から呼ぶものとする。ラムダかメソッド参照を入れたフィールド（`Runnable task = () -> ...;`）は「クラス.フィールド（フィールドのラムダ）」というメソッドにし、同じクラスかその外側のクラスでそのフィールドを書いたところ（`task.run()`、`executor.submit(task)`、`return task;`）から呼ぶものとする。そのフィールドを書いたところが同じファイルに無ければ、ほかのフィールドの初期値と同じく `new` から呼ぶものとする。呼び出し元の一覧ではフィールドの初期値の中の呼び出しを「クラス.フィールド」と表示する。レコードのコンパクトコンストラクターと、enum の定数ごとに書いたメソッドの中の呼び出しもたどる
 - AOP の設定で差し替えた実装はたどらない。`@Profile` や `@Conditional` で切り替える Bean はどれも Bean として数える。型引数（`Repository<User>` と `Repository<Order>`）では Bean を区別しない
 
-はじめて影響範囲を表示するときに、読み込んだフォルダの Java のソースをすべて解析します。Java のファイルが 3,600 個のプロジェクトで試したときは、5 秒ほどかかりました。調べる文はファイルの順に 500 件までです。さかのぼる深さは 15 段までで、1 つの文からたどるメソッドは 3,000 個までです。
+はじめて影響範囲を表示するときに、読み込んだフォルダの Java のソースをすべて解析します。Java のファイルが 3,600 個のプロジェクトで試したときは、5 秒ほどかかりました。調べる文はファイルの順に 500 件までです。打ち切ったときは画面と CSV にそのことと全体の件数を出します。さかのぼる深さは 15 段までで、1 つの文からたどるメソッドは 3,000 個までです。
 
 ### 条件を組み立てる
 
@@ -542,7 +542,7 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 
 ### 警告
 
-読み込めなかったファイル、参照先が見つからない include、resultMap の `select` に書いた文が見つからないもの、重複した id（同じ databaseId のもの）、MyBatis で実行するとエラーになる書き方（`<script>` の中の `<include>`、MyBatis の知らない要素、DOCTYPE や namespace の無い mapper XML など）、意図した SQL にならない書き方（`<where>` の中で `1AND` のように語がつながるところ、取り除かれない `AND(` など）があると、右上に「警告」と件数が出ます。押すと一覧を確認できます。
+読み込めなかったファイル（解析できない mybatis-config.xml と Spring の XML を含む）、参照先が見つからない include、resultMap の `select` に書いた文が見つからないもの、読み込んだフォルダに無い resultMap を使う文、同じ id の resultMap、重複した id（同じ databaseId のもの）、MyBatis で実行するとエラーになる書き方（`<script>` の中の `<include>`、MyBatis の知らない要素、DOCTYPE や namespace の無い mapper XML など）、意図した SQL にならない書き方（`<where>` の中で `1AND` のように語がつながるところ、取り除かれない `AND(` など）、構文解析に入れきれなかった動的 SQL の分岐があると、右上に「警告」と件数が出ます。押すと一覧を確認できます。
 
 対応の要らない説明は警告と分けて、右上の「お知らせ」に件数を出します。MyBatis-Plus の `BaseMapper` から受け継ぐメソッドの SQL を推定して一覧に入れた mapper（推定したテーブルと一緒に出す。Wrapper に書いた SQL のテーブルや動的なテーブル名のように、推定した SQL に入らないテーブルがあるときは警告に出す）と、`IService` と `ServiceImpl` から受け継ぐメソッドの呼び出しを mapper の文の呼び出し元にしたサービスが、これにあたります。読み込んだときのトーストでは警告の件数だけを知らせます。
 
@@ -553,6 +553,7 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 - MyBatis Generator の Example のクラス。Example で組み立てる条件（`andNameEqualTo` など）の列は、SQL に `${criterion.condition}` としか書かれないので、列の検索と列の使われ方の表に出ない
 - MyBatis-Plus の、実行するときに文へ条件を足すプラグイン（`TenantLineInnerInterceptor`、`DataPermissionInterceptor` と、その条件を決める `TenantLineHandler`、`DataPermissionHandler` など）。足す列と条件（`tenant_id = ?` など）は SQL に書いていないので、XML や注釈の文も含めて、列の検索と列の使われ方の表に出ない
 - MyBatis-Plus の `IService` と `ServiceImpl` を継承した型のうち、mapper の文を推定できないもの（テーブルを推定できないときなど）。受け継ぐメソッド（`getById`、`list`、`save` など）の呼び出しは、呼び出し元、影響範囲、CRUD 表に出ない。mapper の文を推定できたものは、受け継ぐメソッドを呼んだ所を型引数の mapper の文の呼び出し元にして、お知らせに出す
+- エンティティのクラスが読み込んだフォルダに無い Spring Data のリポジトリ（エンティティが jar の中や別のモジュールにあるとき）。受け継ぐメソッド（`save`、`findById` など）とメソッドの名前から作るクエリの文は作らないので、一覧と CRUD 表に出ない
 - SQL の見つからない mapper の呼び出し（[呼び出し元](#呼び出し元)）。mapper ごとに、呼んでいるメソッドと呼んでいる所を書く。この呼び出しで使うテーブルは検索と CRUD 表に出ない
 - 文の id の値が決まらない SqlSession の呼び出し（メソッドの戻り値や引数から組み立てた id と、条件演算子の片方の値）。その呼び出しは文の呼び出し元と影響範囲に入らない
 - 型が決まらない式から、文の id と同じ名前のメソッドを呼んでいる所のうち、式に mapper か dao の語があるもの（`factory.getBean("userMapper").findAll()` など）と、リフレクションで探すメソッドのうち、相手の型が決まらないもの（`dao.getClass().getMethod("insertList", List.class)` の `dao` が `Object` で、渡した所から型を決められないとき）。mapper の呼び出しなら、文の呼び出し元と影響範囲に入らない。Mockito の `verify(...)` と `when(...)`、BDDMockito の `then(...).should()` と `given(...)` から呼ぶ所は、モックを確かめるか置き換えるだけで SQL を実行しないので数えない
@@ -560,14 +561,14 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 
 SQL の見つからない mapper の呼び出しがあると、CRUD 表、列の使われ方の表、影響範囲の上の件数の行に「SQL の見つからない mapper の呼び出しが 6 か所あります」のような注記と「警告を見る」のボタンを表示します。読めなかったファイル（解析できない mapper XML や Java のソースなど）があるとき、ライブラリの型を継承した mapper かサービスのクラスがあるとき（「MyBatis-Plus が作る文（SQL がソースに無い文）のテーブルは、ここに入っていません。」）、Kotlin のソースがあるとき、列の使われ方の表で Example のクラスがあるとき、ストアドプロシージャか関数を呼ぶ文があるときも、注記を表示します。ストアドプロシージャか関数を呼ぶ文は、CRUD 表と列の使われ方の表では、テーブルと列の条件を除けば検索に一致する文を数えます。SQL の一覧と影響範囲では、そのうちテーブルと列の条件で外れた文を数えます。SQL の一覧の上には「この一覧に入っていない文があります。」と表示し、押すと同じ注記を読めます。
 
-MyBatis-Plus の型を継承した mapper とサービスのクラスでは、ライブラリが作る文が使うテーブルを、型引数のエンティティから MyBatis-Plus と同じ規則で推定します。エンティティの `@TableName` の名前か、無ければクラス名を小文字とアンダースコアにした名前（`UserInfo` なら `user_info`）を使い、`application.yml` などの `mybatis-plus.global-config.db-config.table-prefix` を前に付けます（`@TableName` に名前を書いたときは、`keepGlobalPrefix = true` のときだけ付ける）。schema（`@TableName` の `schema` か、`db-config` の `schema`）があれば、`app.users` のように前に付けます。Wrapper の `inSql` や `apply`、`exists` などに書いた SQL の `from` と `join` の後ろのテーブルも、MyBatis-Plus の文が使うテーブルとします。どの Wrapper をどの mapper に渡すかは調べないので、すべての MyBatis-Plus の文がこれらのテーブルを使うものとします。テーブルを指定した検索（`table:users`、`update:users`、`where:users.email` など）では、これらのテーブルと一致するものだけを注記に数えます。テーブルを指定しない検索と、テーブルを推定できない次のものは、いつも数えます。
+MyBatis-Plus の型を継承した mapper とサービスのクラスでは、ライブラリが作る文が使うテーブルを、型引数のエンティティから MyBatis-Plus と同じ規則で推定します。エンティティの `@TableName` の名前か、無ければクラス名を小文字とアンダースコアにした名前（`UserInfo` なら `user_info`）を使い、`application.yml` などの `mybatis-plus.global-config.db-config.table-prefix` を前に付けます（`@TableName` に名前を書いたときは、`keepGlobalPrefix = true` のときだけ付ける）。schema（`@TableName` の `schema` か、`db-config` の `schema`）があれば、`app.users` のように前に付けます。Wrapper の `inSql` や `apply`、`exists` などに書いた SQL の `from` と `join` の後ろのテーブルも、MyBatis-Plus の文が使うテーブルとします。`apply(sql, 値...)` の 2 つめからの引数は SQL の `{0}` に入れる値なので、テーブルを探しません。どの Wrapper をどの mapper に渡すかは調べないので、すべての MyBatis-Plus の文がこれらのテーブルを使うものとします。テーブルを指定した検索（`table:users`、`update:users`、`where:users.email` など）では、これらのテーブルと一致するものだけを注記に数えます。テーブルを指定しない検索と、テーブルを推定できない次のものは、いつも数えます。
 
 - エンティティのソースが無いもの
 - `db-config` の `table-format` を設定したとき
 - `application.yml` と `application-prod.yml` のように、設定ファイルによって `db-config` のテーブル名にかかわる値（`table-prefix`、`table-underline`、`schema`、`table-format`）が違うとき。1 つの `application.yml` の中で、`---` で区切ったプロファイルごとに値が違うときと、`db-config: { table-prefix: t_ }` のように 1 行に書いたときも、値が分からないので推定しない
 - `bootstrap.yml` や `spring.config.import` で、Nacos などの設定サーバーから設定を読むとき。設定ファイルを置いたフォルダを 1 つのアプリとみなし、どのアプリも設定サーバーから読むときだけ推定しない。設定サーバーを使わないアプリ（単体で動かすアプリと、クラウドで動かすアプリがあるプロジェクトの、単体のアプリなど）もあれば、その設定ファイルから推定し、設定サーバーの設定が違えば推定したテーブルも違うことを警告に書く
 - Java のコード（`setTablePrefix` など）か Spring の XML でテーブル名の作り方を設定したとき
-- Wrapper に変数の SQL を渡したときと、`"select id from " + table` のようにテーブル名を足して SQL を組み立てたとき
+- Wrapper に変数や定数、メソッドの戻り値で SQL を渡したときと、`"select id from " + table` のようにテーブル名を足して SQL を組み立てたとき
 - mapper に書いたメソッド（XML も注釈も無いメソッド）と、`BaseMapper` に無いメソッドの呼び出し
 - MyBatis-Plus 以外のライブラリ（mybatis-plus-join の `selectJoinList` など）の文と、SqlSession に渡した文字列の id
 
@@ -575,7 +576,7 @@ MyBatis-Plus の型を継承した mapper とサービスのクラスでは、�
 
 推定したテーブルはお知らせか警告の一覧に「UserMapper: users」の形で出すので、実際のテーブルと違うときは、そこで分かります。推定できないときは、その理由と見つけた場所を警告に書きます。
 
-[BaseMapper から受け継ぐメソッド](#mybatis-plus-の-basemapper-から受け継ぐメソッド)の SQL を推定して一覧に入れたメソッドは、注記に数えません。ただし、Wrapper を受け取るメソッド（`selectList` など）は、Wrapper の `inSql` などに書いた SQL のテーブルが推定した SQL に入らないので、そのテーブルを指定した検索では注記に数えます。Wrapper に変数の SQL を渡したときは、いつも数えます。
+[BaseMapper から受け継ぐメソッド](#mybatis-plus-の-basemapper-から受け継ぐメソッド)の SQL を推定して一覧に入れたメソッドは、注記に数えません。ただし、Wrapper を受け取るメソッド（`selectList` など）は、Wrapper の `inSql` などに書いた SQL のテーブルが推定した SQL に入らないので、そのテーブルを指定した検索では注記に数えます。Wrapper に変数や定数、メソッドの戻り値で SQL を渡したとき（`wrapper.apply(sql)`、`last(orderSql)` など）は、いつも数えます。
 
 ## コマンドラインで使う
 
@@ -587,7 +588,7 @@ MyBatis-Plus の型を継承した mapper とサービスのクラスでは、�
 
 ## 制限
 
-- 実行時のパラメータは分からないので、表示と検索に使う SQL は、動的 SQL のすべての分岐をつなげて展開する。そのため、`<choose>` を含む文などはそのままでは実行できない SQL になる。構文解析では `<choose>` の分岐ごとに SQL を作る（6 通りまで）。`<choose>` を使わずに、同時には真にならない `<if>` を並べた文（`test="sort == 'asc'"` と `test="sort == 'desc'"`、`test="x != null"` と `test="x == null"` など）も、`<if>` を 1 つずつ選んで構文解析する。同時には真にならないと見分けるのは、test が `==`、`!=`、`.equals(...)`、`!` で `null` や文字列と比べる形か、それらを `and` でつないだ形のときだけ
+- 実行時のパラメータは分からないので、表示と検索に使う SQL は、動的 SQL のすべての分岐をつなげて展開する。そのため、`<choose>` を含む文などはそのままでは実行できない SQL になる。構文解析では `<choose>` の分岐ごとに SQL を作る。分岐の組み合わせが 16 通りまでならすべての組み合わせを、それより多ければ、どの分岐も 1 回は入るように選んだ組み合わせを解析する。入れ子の `<choose>` の分岐も外の分岐に関係なく 1 回は入る。SQL を作る回数は 1 つの文につき 64 回までで、それでも入らない分岐があれば警告に出す。`<choose>` を使わずに、同時には真にならない `<if>` を並べた文（`test="sort == 'asc'"` と `test="sort == 'desc'"`、`test="x != null"` と `test="x == null"` など）も、`<if>` を 1 つずつ選んで構文解析する。同時には真にならないと見分けるのは、test が `==`、`!=`、`.equals(...)`、`!` で `null` や文字列と比べる形か、それらを `and` でつないだ形のときだけ
 - `<foreach>` は 1 回分だけ展開する
 - `#{...}` と、値の分からない `${...}` は、そのまま残す。構文解析では `${...}` をテーブル名や列名の位置の値として扱う。MyBatis Generator の `${criterion.condition} #{criterion.value}` のように、`${...}` のすぐあとに値を書いたところは、`${...}` に列と演算子（`name =` など）が入るものとして読む。この `${...}` は列の使われ方の表に `users.${criterion.condition}` のような列として出る
 - `${...}` に入る値として表示するのは、見つけた呼び出し元が渡す値だけ。リフレクションのように、呼び出し元として見つけられない呼び出しの値は含まない。さかのぼって見つけた値には、インターフェースの実装が複数あるときのように、実際にはこの文まで届かない値が混じることがある
@@ -596,13 +597,13 @@ MyBatis-Plus の型を継承した mapper とサービスのクラスでは、�
 - テーブルと列は、構文解析の結果から取り出す。構文解析できない SQL は FROM / JOIN / INTO / UPDATE / DROP TABLE / TRUNCATE の直後の名前からテーブルを推定し、一覧に「推定」と表示する。コメント（`--` と `/* */`）と文字列（`'...'`）の中の語は使わない。列と句は取り出さない。SQL が空の文には「推定」を表示しない。推定した操作は名前の直前の語で決める。`INTO` の直後は行を作る（`MERGE INTO` の直後は行を作り、更新もする）、`UPDATE` の直後は更新する、`DELETE FROM`、`DROP TABLE`、`TRUNCATE` の直後は削除するテーブルにし、ほかは読むテーブルにする（Oracle の `INSERT ALL INTO a ... INTO b ...` は a も b も行を作るテーブルになる）。`WITH d AS (...)` で付けた名前はテーブルにしない。直前の語から書き込み先が 1 つも決まらないときは、最初のテーブルを文の種類（`<insert>` や `<update>`）の操作にする
 - SQL Server の角かっこの名前（`[dbo].[Users]`）は、PostgreSQL の配列の添え字（`tags[1]`）と区別するため、ふつうに構文解析できなかったときだけ名前として読み直す。SQL Server の `OUTPUT inserted.id` と MySQL の `LOCK IN SHARE MODE` は、構文解析できなかったときに取り除いて読み直す。これらの句に書いた列は数えない
 - テーブルを付けずに書いた列は、その列を書いた SELECT（副問い合わせ）の FROM と JOIN に書いたものがテーブル 1 つだけのとき、そのテーブルの列とする。2 つ以上書いたときは「?.列」になり、`where:users.email` のようにテーブルを付けた条件には一致しない（`where:email` なら一致する）。UPDATE の SET の左辺は、FROM にほかのテーブルを書いても、更新するテーブルの列とする（MySQL の `UPDATE a JOIN b SET ...` は、b の列も更新できるので除く）
-- FROM の副問い合わせと WITH の名前の列（`(SELECT uid FROM orders) o` の `o.uid`）は、中の SELECT で同じ名前の項目をたどり、元のテーブルの列（`orders.uid`）として数える。`SUM(x) AS s` のような計算した値の項目は列に数えない。中の SELECT が `SELECT *` なら中のテーブルの列とし、中にテーブルを 2 つ以上書いたときは「?.列」になる
+- FROM の副問い合わせと WITH の名前の列（`(SELECT uid FROM orders) o` の `o.uid`）は、中の SELECT で同じ名前の項目をたどり、元のテーブルの列（`orders.uid`）として数える。`SUM(x) AS s` のような計算した値の項目は列に数えない。中の SELECT が `SELECT *` なら中のテーブルの列とし、中にテーブルを 2 つ以上書いたときは「?.列」になる。1 つの文の別々の副問い合わせで、同じ名前を別の WITH に付けたときも、どちらの WITH かを見分けないので、その名前の列は「?.列」になる
 - 副問い合わせの中の列は副問い合わせの中の句と、副問い合わせを書いた外側の句の両方に数える。`WHERE id IN (SELECT user_id FROM orders)` の `orders.user_id` は SELECT と WHERE になる
 - Kotlin のソースと、jar の中の mapper は読まない。MyBatis-Plus の `BaseMapper` の `selectById` のように、ライブラリが起動時に作る文も、ソースに SQL が無いので一覧に出ない（MyBatis-Plus の `BaseMapper` から受け継ぐメソッドだけは、エンティティから SQL を推定する）。Kotlin のソースと、ライブラリの型を継承した mapper とサービスのクラスは警告に出し、ライブラリが作る文を呼んでいる所は「SQL の見つからない mapper の呼び出し」の警告に出す。jar の中にしかない mapper では、その型の変数からの呼び出しを見つけられず、SqlSession に文字列で渡した id だけを警告に出す
 - MyBatis Dynamic SQL の `SqlProviderAdapter` を使う文（MyBatis Generator の MyBatis3DynamicSql で作る `selectMany` など）は、呼び出し元が Java で組み立てた SQL を実行するので、SQL とテーブルを表示しない。「注意」にその旨を表示する
 - 継承元のインターフェースに書いたアノテーションの文は、MyBatis では継承した mapper ごとに `UserMapper.selectAll` のような id で登録されるが、ここでは継承元の namespace の文として 1 つだけ表示する。継承した mapper の型や文字列の id からの呼び出しは、この文の呼び出し元にまとめる
 - iBATIS 2 の SQL マップ（`<sqlMap>` の XML）は読まない。見つけたときは警告に出す
-- mapper XML は XML の宣言の `encoding` の文字コードで読む。`Shift_JIS` と宣言したファイルは、Windows で書いた機種依存文字（`①`、`㈱` など）も読めるように Windows-31J として読む。Java のソースは UTF-8 として読み、読めなければ Windows-31J として読む
+- mapper XML は XML の宣言の `encoding` の文字コードで読む。UTF-16 のファイルは BOM か先頭の `<` のバイトの並びで見分けて読む。`Shift_JIS` と宣言したファイルは、Windows で書いた機種依存文字（`①`、`㈱` など）も読めるように Windows-31J として読む。Java のソースは UTF-8 として読み、読めなければ Windows-31J として読む
 - Java のソースは、Java 21 までの書き方（パターンの switch、レコードのパターンなど）と、Java 22 の名前の無い変数（`catch (Exception _)`）を読む。解析できないファイルは警告に出し、そのファイルの中の呼び出しは数えない
 - `target`、`build`、`bin`、`out` のフォルダは読まない（ビルドの出力にある mapper のコピーを、二重に読まないため）。ただし、`src` の下にあるもの（`src/main/java/com/example/batch/out` のようなパッケージのフォルダ）は読む。`.git` などのフォルダは読まない。権限が無いなどで開けないフォルダがあれば、警告する
 - 一覧に表示するのは並べ替えた順で先頭の 1,000 件まで。それより多いときは、検索語を足して絞り込むか、CSV に出力する

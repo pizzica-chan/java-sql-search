@@ -121,6 +121,11 @@ final class ExprEvaluator {
         this.sources = sources;
     }
 
+    /** ソースから決まらない部分があったことにする（SQL ビルダーの補助メソッドを展開しきれなかったときなど） */
+    void markGuessed() {
+        guessed = true;
+    }
+
     /** 前回呼んでから、値の分からない部分があったかを返し、記録を消す。 */
     boolean takeGuessed() {
         boolean g = guessed;
@@ -308,7 +313,7 @@ final class ExprEvaluator {
             return overrides.get(name);
         }
         if (ctx.method() != null) {
-            Optional<VariableDeclarator> local = findLocal(name, ctx.method());
+            Optional<VariableDeclarator> local = findLocal(name, ctx.method(), e);
             if (local.isPresent()) {
                 return localValue(local.get(), ctx);
             }
@@ -349,7 +354,7 @@ final class ExprEvaluator {
         if (scope instanceof NameExpr n && ctx.method() != null) {
             // Sort sort = Sort.NAME; sort.column のような、enum の定数を入れたローカル変数（var も同じ）。
             // 値を 1 つに決めるので、あとで別の値を入れる変数は読まない
-            Optional<VariableDeclarator> local = findLocal(n.getNameAsString(), ctx.method());
+            Optional<VariableDeclarator> local = findLocal(n.getNameAsString(), ctx.method(), n);
             if (local.isEmpty() || local.get().getInitializer().isEmpty()
                     || !ctx.method().findAll(Node.class, x -> isMutationOf(x, n.getNameAsString())).isEmpty()
                     || !visiting.add(local.get())) {
@@ -418,7 +423,7 @@ final class ExprEvaluator {
             Expression root = rootOf(m);
             if (root instanceof NameExpr rootName && ctx.method() != null
                     && (APPEND_METHODS.contains(name) || name.equals("insert") || SAME_VALUE_METHODS.contains(name))) {
-                Optional<VariableDeclarator> local = findLocal(rootName.getNameAsString(), ctx.method());
+                Optional<VariableDeclarator> local = findLocal(rootName.getNameAsString(), ctx.method(), rootName);
                 if (local.isPresent()) {
                     return localValue(local.get(), ctx);
                 }
@@ -439,7 +444,7 @@ final class ExprEvaluator {
                             }
                         }
                         if (args.size() == 2 && args.get(1) instanceof NameExpr listName && ctx.method() != null) {
-                            Optional<VariableDeclarator> list = findLocal(listName.getNameAsString(), ctx.method());
+                            Optional<VariableDeclarator> list = findLocal(listName.getNameAsString(), ctx.method(), listName);
                             if (list.isPresent()) {
                                 return String.join(eval(args.get(0), ctx), localList(list.get(), ctx));
                             }
@@ -626,7 +631,7 @@ final class ExprEvaluator {
         if (overrides.containsKey(name)) {
             return true;
         }
-        if (ctx.method() != null && (findLocal(name, ctx.method()).isPresent() || ctx.method().getParameters().stream()
+        if (ctx.method() != null && (findLocal(name, ctx.method(), null).isPresent() || ctx.method().getParameters().stream()
                 .anyMatch(p -> p.getNameAsString().equals(name)))) {
             return true;
         }
@@ -788,9 +793,11 @@ final class ExprEvaluator {
             }
             String value = v.getInitializer().map(init -> eval(init, ctx)).orElse("");
             long declared = position(v);
+            // 宣言を使える範囲の中の代入だけを読む（兄弟のブロックで同じ名前を宣言し直した変数への代入は読まない）
+            Node scope = Declarations.scopeOf(v);
             List<Node> mutations = new ArrayList<>();
             for (Node n : ctx.method().findAll(Node.class, n -> isMutationOf(n, name))) {
-                if (position(n) > declared) {
+                if (position(n) > declared && (scope == null || scope.isAncestorOf(n))) {
                     mutations.add(n);
                 }
             }
@@ -966,9 +973,12 @@ final class ExprEvaluator {
         return target.getBegin().map(p -> p.line * 100000L + p.column).orElse(0L);
     }
 
-    private static Optional<VariableDeclarator> findLocal(String name, MethodDeclaration method) {
-        return method.findAll(VariableDeclarator.class, v -> v.getNameAsString().equals(name)
-                && v.findAncestor(FieldDeclaration.class).isEmpty()).stream().findFirst();
+    /**
+     * メソッドの中の、at から見えるローカル変数の宣言（{@link Declarations#visibleLocal}）。兄弟のブロックで同じ名前を
+     * 宣言し直していても、at のあるブロックの宣言を選ぶ。at が null なら、メソッドの中の最初の宣言
+     */
+    private static Optional<VariableDeclarator> findLocal(String name, MethodDeclaration method, Node at) {
+        return Declarations.visibleLocal(method, at, name);
     }
 
     /** 型（と、その外側の型、親の型）の定数の値。 */

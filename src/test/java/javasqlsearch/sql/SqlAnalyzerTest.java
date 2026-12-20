@@ -254,6 +254,17 @@ class SqlAnalyzerTest {
     }
 
     @Test
+    void sameWithNameInSiblingSubqueriesIsUndetermined() {
+        SqlAnalysis a = analyze("SELECT x.id FROM (WITH t AS (SELECT id FROM a_t) SELECT t.id FROM t) x "
+                + "JOIN (WITH t AS (SELECT id FROM b_t) SELECT t.id FROM t WHERE t.id > 0) y ON x.id = y.id", "SELECT");
+        // 直す前は、どちらの t も先に見つけた WITH（a_t）とみなし、b_t の副問い合わせの列も a_t.id にしていた
+        assertFalse(a.columns().getOrDefault("a_t.id", EnumSet.noneOf(Clause.class)).contains(Clause.WHERE),
+                a.columns().toString());
+        assertTrue(a.columns().containsKey("?.id"), a.columns().toString());
+        assertTrue(a.tables().containsKey("a_t") && a.tables().containsKey("b_t"), a.tables().toString());
+    }
+
+    @Test
     void withColumnsAreTracedToBaseColumns() {
         SqlAnalysis a = analyze("WITH t AS (SELECT id, name FROM users) SELECT t.id FROM t WHERE t.name = 'a'", "SELECT");
         assertEquals(EnumSet.of(Clause.SELECT, Clause.WHERE), a.columns().get("users.name"));
@@ -458,6 +469,23 @@ class SqlAnalyzerTest {
         // 構文解析できない DROP TABLE の複数のテーブルと TRUNCATE
         assertEquals("{a=[D], b=[D]}", analyze("DROP TABLE IF EXISTS a, b", "DELETE").tables().toString());
         assertEquals("{t=[D]}", analyze("TRUNCATE TABLE t ${broken", "DELETE").tables().toString());
+    }
+
+    @Test
+    void onConflictUpdateColumns() {
+        // ON CONFLICT ... DO UPDATE の SET と WHERE の列。EXCLUDED.x は対象のテーブルの列（Issue #2）
+        SqlAnalysis a = analyze("INSERT INTO t_a (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET flag = EXCLUDED.flag "
+                + "WHERE t_a.deleted = 0", "INSERT");
+        assertEquals("{t_a=[C, U]}", a.tables().toString());
+        assertEquals(EnumSet.of(Clause.SET, Clause.VALUE), a.columns().get("t_a.flag"));
+        assertEquals(EnumSet.of(Clause.WHERE), a.columns().get("t_a.deleted"));
+    }
+
+    @Test
+    void alterTableAndCreateIndexUpdateTheTable() {
+        // テーブルの定義を変える DDL は、読む（R）ではなく更新（U）にする。索引の名前はテーブルにしない
+        assertEquals("{users=[U]}", analyze("ALTER TABLE users ADD COLUMN age INT", "UPDATE").tables().toString());
+        assertEquals("{users=[U]}", analyze("CREATE INDEX idx_age ON users (age)", "UPDATE").tables().toString());
     }
 
     @Test

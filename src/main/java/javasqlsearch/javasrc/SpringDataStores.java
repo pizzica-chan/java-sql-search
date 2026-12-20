@@ -53,11 +53,11 @@ public final class SpringDataStores {
             "ElasticsearchRepository", "ReactiveElasticsearchRepository", "CouchbaseRepository",
             "ReactiveCouchbaseRepository", "KeyValueRepository", "MapRepository", "LdapRepository",
             "SolrCrudRepository", "AerospikeRepository", "ArangoRepository", "HazelcastRepository");
-    private static final Set<String> JPA_INTERFACES = Set.of("JpaRepository", "JpaRepositoryImplementation",
+    static final Set<String> JPA_INTERFACES = Set.of("JpaRepository", "JpaRepositoryImplementation",
             "JpaSpecificationExecutor", "RevisionRepository", "EnversRevisionRepository");
-    private static final Set<String> R2DBC_INTERFACES = Set.of("R2dbcRepository");
+    static final Set<String> R2DBC_INTERFACES = Set.of("R2dbcRepository");
     /** ストアを決めないリアクティブなリポジトリのインターフェース。R2DBC か、MongoDB などのリアクティブなストアで使う */
-    private static final Set<String> REACTIVE_INTERFACES = Set.of("ReactiveCrudRepository", "ReactiveSortingRepository",
+    static final Set<String> REACTIVE_INTERFACES = Set.of("ReactiveCrudRepository", "ReactiveSortingRepository",
             "ReactiveQueryByExampleExecutor", "ReactiveQuerydslPredicateExecutor");
 
     /** ビルドのファイルの依存から、ストアを決める語 */

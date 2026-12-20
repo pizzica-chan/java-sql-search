@@ -743,3 +743,30 @@
 - 結果:
   - MySQL の `DELETE FROM a USING a JOIN b ...` を構文解析できず、テーブルを推定にしていた。同じ意味の `DELETE a FROM a JOIN b ...` にして読む。PostgreSQL の `DELETE FROM a USING b` はそのまま読める（`SqlAnalyzer`、`SqlAnalyzerTest`）
   - Spring Data の例の Immutables のエンティティ（`@Value.Immutable` を付けたインターフェース）のプロパティを読めず、`save` の SQL に集約の中の `ROTOR` のテーブルが入っていなかった。抽象メソッドをプロパティにした（`JpaEntities`、`SpringDataRelationalTest`）
+
+## 2026-12-20 Issue #2（a99568b の全体のレビュー）の確認と対応
+
+- 観点: 調べ漏れ、技術的な正しさ、壊れた入力への強さ、画面の非同期の処理、ビルドと CI、横展開
+- 範囲: Issue #2 の指摘 27 項目（優先度高 5、中 13、低・保守性 9）。指摘ごとに今のファイルで再現するかを確かめてから直した。指摘に無い所は、直した処理と同じ書き方をほかの 2 つの処理（`CallerFinder`、`CallGraph`、`VariableTracer` と `ExprEvaluator`）で試しただけで、新しくは見ていない。画面は動かして確かめていない（`app.js` は構文と ES2020 の書き方だけを確かめた）
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: 27 項目のうち 20 項目を直し、6 項目は一部を直し、1 項目は直さない（この記録と同じコミット）
+  - 動的 SQL の構文解析に使う SQL が 6 通りまでで、7 番目からの `<choose>` の分岐と、入れ子の `<choose>` の分岐を解析していなかった。16 通りまではすべての組み合わせを、それより多ければどの分岐も 1 回は入る組み合わせを作り、64 通りで打ち切ったときは警告に出す（`SqlResolver`、`BranchCoverageTest`）
+  - 兄弟のブロックで同じ名前のローカル変数を宣言し直すと、先の宣言の型と値を使っていた。呼び出しの位置から見える宣言を選ぶ（`Declarations.visibleLocal`、3 つの処理と `JdbcQueryReader`、`ShadowedLocalTest`）
+  - 条件演算子と switch 式の受け手は片方の型しか読まず、オーバーロードの戻り値も 1 つだけだった。すべての型の呼び出しにする（`Declarations.alternatives`、`CallerFinder`、`CallGraph`、`AlternativeReceiverTest`）
+  - 同じ名前の `<bind>` が `<choose>` の分岐ごとにあると最初の値だけを使い、`<if>` の中だけの `<bind>` は引数を見ていなかった（`VariableTracer`）
+  - Wrapper の `apply` などに変数で渡した SQL を「テーブルが分かった」としていた。`apply` の 2 つめからの引数（値）は読まない（`WrapperSql`）
+  - `ON CONFLICT DO UPDATE` の SET と WHERE の列、`ALTER TABLE` と `CREATE INDEX` のテーブル、UTF-16 の mapper XML、シンボリックリンクの先、親キーを `{ }` やアンカーで書いた YAML、壊れた mybatis-config.xml と Spring の XML、`file1.java` と `file01.java` のように並べ方で同じになるファイル、影響範囲の CSV の 500 件の打ち切り、ほかのクラスの同じ名前の id を受け取るメソッド、`@ElementCollection` のテーブル、エンティティの無いリポジトリ、`EnversRevisionRepository` だけを継承したリポジトリ、Hibernate 6 のクエリのメソッドを、それぞれ読むか警告や注記に出すようにした
+  - SQL ビルダーの補助メソッドを展開しきれなかったときに「推定」にしていなかった（`SqlBuilderRenderer`）
+  - `String.format("")` があると読み込みの全体が止まった。1 つのメソッドや呼び出しで起きた StackOverflowError も、ほかの呼び出しを調べ続ける（`CallerFinder`、`IdWrapperOwnerTest`）
+  - 画面: ソースのタブとテーブルの候補で、あとから返った古い応答を表示していた。読み込みを重ねて始められた。警告と「条件を組み立てる」を続けて開くと例外になった。`ui` に宣言の無いプロパティがあった（`app.js`）
+  - 列の条件の正規表現を文と列ごとに作り直し、検索で同じ判定を 2 回していた。正規表現の検索に時間の上限が無かった（5 秒で打ち切る。`SearchQuery`、`RegexTimeLimitTest`）
+  - 呼び出しの木を作れなかった世代でも、要求のたびに作り直していた（`CallGraphCache`）
+  - 別々の副問い合わせの同じ名前の WITH を、先の WITH とみなしていた。その名前の列を「?.列」にする（`ColumnUsages`）
+  - SQL の全体を `${...}` で受け取る文の 50 通りの打ち切り、同じ名前の properties ファイル、無い resultMap と同じ id の resultMap を、注記か警告に出す。`Outer.Inner` の型の名前を import から決める（`MapperScanner`、`ConfigProperties`、`NestedSelects`、`Imports.outerType`）
+  - CI: Java 17 と 21 でビルドし、`app.js` を ES2020 の構文として読めるかと、jar から起動して検索できるかを確かめる。`Boot.class` が Java 8 のクラスファイルかをテストで確かめる。Dependabot を足した。4 つの bat の `:pick` をそろえることをコメントと CONTRIBUTING に書いた
+  - 直さないもの:
+    - 非 final のフィールドの初期値（`ExprEvaluator` は値に使い、`VariableTracer` は決めない）。`ExprEvaluator` で決めないようにすると、`private String namespace = "m.UserMapper."` のような DAO の文の id が決まらず、呼び出し元が漏れる。`VariableTracer` で値に使うと、Lombok の `@Setter` や `@Value` で変わる値を確定の値として出す。どちらも今より漏れや誤りが増えるので、今の扱いのままにした
+    - `api()` の時間の上限と、読み込みの待ちの上限。影響範囲や CSV のように時間のかかる要求があり、上限で打ち切ると結果を出せなくなる。古い応答は番号で捨てている
+    - 呼び出しの木を作るあいだ、木を使う要求が待つこと。検索と状態の取得は木を使わないので止まらない
+    - 呼び出し元を 1 段さかのぼる一覧（`/api/trace`、影響範囲の `callersOf`）の件数の上限。件数はソースの呼び出しの数を超えず、打ち切ると漏れになる
+    - `app.js` の関数の単体テスト、`Launcher` や `Cli` などのテスト、Maven Wrapper、enforcer、GitHub Actions の SHA での固定、ライブラリのバージョンの更新。Dependabot の pull request でバージョンを上げるときにまとめて見る

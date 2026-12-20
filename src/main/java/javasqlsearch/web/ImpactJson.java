@@ -113,8 +113,12 @@ final class ImpactJson {
     /** 影響範囲の CSV に書く「文から呼び出し元へ」の行の数の上限 */
     static final int MAX_IMPACT_TREE_ROWS = 100_000;
 
-    /** 影響範囲の CSV の中身 */
-    static String impactCsvText(CallGraph g, List<SqlStatement> list, Impact.Result r) {
+    /**
+     * 影響範囲の CSV の中身
+     *
+     * @param statementCount 条件に当てはまった文の数。{@link #MAX_IMPACT_STATEMENTS} より多ければ、打ち切ったことを最後の行に書く
+     */
+    static String impactCsvText(CallGraph g, List<SqlStatement> list, Impact.Result r, int statementCount) {
         StringBuilder sb = new StringBuilder("﻿");
         Csv.row(sb, List.of("区分", "文の種類", "文", "文のファイル", "文の行", "段", "メソッド", "メソッドのファイル", "行",
                 "入口の種類", "入口", "印", "呼び出しの経路"));
@@ -141,6 +145,12 @@ final class ImpactJson {
                         "", "", "", si.starts().isEmpty() ? "呼び出し元が見つからない文" : "入口までたどれなかった文", "", "",
                         s.fullId()));
             }
+        }
+        // 画面と同じく、文が多ければ先頭の文だけを調べたことを、経路の行の最後に書く
+        if (statementCount > MAX_IMPACT_STATEMENTS) {
+            Csv.row(sb, List.of(IMPACT_ROUTE, "", "", "", "", "", "", "", "", "", "", "",
+                    "文が多いので、先頭の " + String.format("%,d", MAX_IMPACT_STATEMENTS) + " 件で打ち切りました（全 "
+                            + String.format("%,d", statementCount) + " 件）。"));
         }
         ImpactTree tree = new ImpactTree(g, r.methods(), sb);
         for (Impact.StatementImpact si : r.statements()) {

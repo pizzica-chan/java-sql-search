@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -22,7 +23,7 @@ public final class SpringDataMethods {
      * インターフェースの単純名と、受け継ぐメソッド。Spring Data 2 の PagingAndSortingRepository は CrudRepository を
      * 継承し、3 では継承しないが、どちらでも漏れないように CrudRepository のメソッドも含める
      */
-    private static final Map<String, List<String>> METHODS = Map.ofEntries(
+    static final Map<String, List<String>> METHODS = Map.ofEntries(
             Map.entry("CrudRepository", CRUD),
             Map.entry("ListCrudRepository", CRUD),
             Map.entry("PagingAndSortingRepository", CRUD),
@@ -43,7 +44,9 @@ public final class SpringDataMethods {
             Map.entry("ReactiveQuerydslPredicateExecutor", DYNAMIC),
             Map.entry("JpaSpecificationExecutor", concat(DYNAMIC, List.of("delete", "update"))),
             Map.entry("QuerydslPredicateExecutor", DYNAMIC),
-            Map.entry("RevisionRepository", List.of("findRevisions", "findLastChangeRevision", "findRevision")));
+            Map.entry("RevisionRepository", List.of("findRevisions", "findLastChangeRevision", "findRevision")),
+            // Spring Data Envers の EnversRevisionRepository は RevisionRepository を継承するだけ
+            Map.entry("EnversRevisionRepository", List.of("findRevisions", "findLastChangeRevision", "findRevision")));
 
     /** 条件を Example などで渡すメソッドを受け継ぐインターフェース */
     private static final Set<String> DYNAMIC_SOURCES = Set.of("JpaRepository", "JpaRepositoryImplementation",
@@ -137,14 +140,19 @@ public final class SpringDataMethods {
             }
             case "findById", "getOne", "getById", "getReferenceById" -> {
                 sqls.add("SELECT x.* FROM " + t + " x WHERE " + byIdAliased);
+                elementSelects(e, entities, sqls, notes);
                 if (!method.equals("findById")) {
                     notes.add("Spring Data JPA は、エンティティの値を初めて読むときに SELECT を実行します。");
                 }
             }
             case "existsById" -> sqls.add("SELECT COUNT(*) FROM " + t + " x WHERE " + byIdAliased);
-            case "findAllById" -> sqls.add("SELECT x.* FROM " + t + " x WHERE " + inIds);
+            case "findAllById" -> {
+                sqls.add("SELECT x.* FROM " + t + " x WHERE " + inIds);
+                elementSelects(e, entities, sqls, notes);
+            }
             case "findAll", "findOne", "findBy" -> {
                 sqls.add("SELECT x.* FROM " + t + " x");
+                elementSelects(e, entities, sqls, notes);
                 if (dynamic) {
                     notes.add(dynamicNote);
                 }
@@ -322,10 +330,42 @@ public final class SpringDataMethods {
     }
 
     /** 多対多の関連を持つ側のエンティティで、結合のテーブルにも行を作るか削除する */
+    /** @ElementCollection の値のテーブルを読む SQL。Hibernate は、要素のコレクションを初めて使うときに読む */
+    private static void elementSelects(JpaEntities.Entity e, JpaEntities entities, List<String> sqls, List<String> notes) {
+        for (Map.Entry<String, JpaEntities.Field> f : e.fields().entrySet()) {
+            if (e.field(f.getKey()) == null) {
+                continue;
+            }
+            Optional<JpaEntities.JoinTable> elements = entities.elementCollectionTable(e, f.getValue());
+            if (elements.isPresent()) {
+                JpaEntities.JoinTable jt = elements.get();
+                sqls.add("SELECT c.* FROM " + jt.table() + " c WHERE c." + jt.owningColumn() + " = ?");
+                notes.add("要素のコレクション " + f.getValue().name() + " のテーブル " + jt.table()
+                        + " は、初めて使うときに読みます。" + jt.guessNote());
+            }
+        }
+    }
+
     private static void joinTables(JpaEntities.Entity e, JpaEntities entities, List<String> sqls, List<String> notes,
                                    boolean save) {
         for (Map.Entry<String, JpaEntities.Field> f : e.fields().entrySet()) {
             JpaEntities.Field field = f.getValue();
+            Optional<JpaEntities.JoinTable> elements = e.field(f.getKey()) == null ? Optional.empty()
+                    : entities.elementCollectionTable(e, field);
+            if (elements.isPresent()) {
+                // @ElementCollection の値のテーブル。エンティティを保存すると行を作り直し、削除すると行を削除する
+                JpaEntities.JoinTable jt = elements.get();
+                if (save) {
+                    sqls.add("INSERT INTO " + jt.table() + " (" + jt.owningColumn()
+                            + (jt.otherColumn() == null ? "" : ", " + jt.otherColumn()) + ") VALUES (?"
+                            + (jt.otherColumn() == null ? "" : ", ?") + ")");
+                }
+                sqls.add("DELETE FROM " + jt.table() + " WHERE " + jt.owningColumn() + " = ?");
+                notes.add("要素のコレクション " + field.name() + " のテーブル " + jt.table() + " の行も"
+                        + (save ? "作り直します。" : "削除します。") + jt.guessNote()
+                        + (jt.otherColumn() == null ? "埋め込みのクラスの列は入っていません。" : ""));
+                continue;
+            }
             JpaEntities.Entity other = field.relation() ? entities.byClass(field.target()) : null;
             if (e.field(f.getKey()) == null || !field.collection() || field.mappedBy() != null || other == null) {
                 continue;

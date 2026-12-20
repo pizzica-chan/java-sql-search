@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -73,6 +74,11 @@ final class ColumnUsages {
     private final IdentityHashMap<Column, List<Column>> targets = new IdentityHashMap<>();
     /** WITH の名前（比べる形）と、その WITH */
     private final Map<String, WithItem<?>> withItems = new HashMap<>();
+    /**
+     * 文の中の別々の副問い合わせで、同じ名前を別の WITH に付けた名前。どちらの WITH を指すかを副問い合わせの範囲で
+     * 見分けていないので、その名前の列は、テーブルが決まらない列（?）にする
+     */
+    private final Set<String> redefinedWith = new HashSet<>();
     /** 副問い合わせを何段までたどるか。WITH RECURSIVE で同じ名前をたどり続けないようにする */
     private static final int MAX_DEPTH = 8;
 
@@ -199,7 +205,10 @@ final class ColumnUsages {
         }
         for (WithItem<?> w : list) {
             if (w.getAlias() != null && w.getSelect() != null) {
-                withItems.putIfAbsent(key(w.getAlias().getName()), w);
+                WithItem<?> before = withItems.putIfAbsent(key(w.getAlias().getName()), w);
+                if (before != null && before != w) {
+                    redefinedWith.add(key(w.getAlias().getName()));
+                }
             }
         }
     }
@@ -252,6 +261,13 @@ final class ColumnUsages {
             }
             sets(ins.getSetUpdateSets(), nodes);
             sets(ins.getDuplicateUpdateSets(), nodes);
+            if (ins.getConflictAction() != null) {
+                // PostgreSQL の ON CONFLICT ... DO UPDATE SET ... WHERE ...。EXCLUDED.x は入れようとした行の列なので、
+                // 対象のテーブルの列にする
+                sets(ins.getConflictAction().getUpdateSets(), nodes);
+                nodes.add(tag(ins.getConflictAction().getWhereExpression(), Clause.WHERE));
+                scope.alias("excluded", ins.getTable());
+            }
             nodes.add(returning(ins.getReturningClause()));
             scope.resolve(nodes);
         } else if (st instanceof Merge merge) {
@@ -525,6 +541,13 @@ final class ColumnUsages {
             String alias = item.getAlias() != null && item.getAlias().getName() != null
                     ? key(item.getAlias().getName()) : null;
             if (item instanceof Table t && t.getName() != null) {
+                if (t.getSchemaName() == null && redefinedWith.contains(key(t.getName()))) {
+                    aliases.put(key(t.getName()), "?");
+                    if (alias != null) {
+                        aliases.put(alias, "?");
+                    }
+                    return;
+                }
                 WithItem<?> w = t.getSchemaName() == null ? withItems.get(key(t.getName())) : null;
                 if (w != null) {
                     addDerived(new Derived(w.getSelect(), withColumnNames(w)), key(t.getName()), alias);
@@ -542,6 +565,13 @@ final class ColumnUsages {
             } else if (alias != null) {
                 // テーブル関数などに付けた別名は、どのテーブルの列かが決まらない
                 aliases.put(alias, "?");
+            }
+        }
+
+        /** 別名 alias を、テーブル t の列の別名にする。同じ名前の別名やテーブルがすでにあれば変えない */
+        void alias(String alias, Table t) {
+            if (t != null && t.getName() != null) {
+                aliases.putIfAbsent(key(alias), t.getFullyQualifiedName());
             }
         }
 
