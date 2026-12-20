@@ -145,8 +145,9 @@ final class WrapperSql {
                     + "|lambdaUpdate\\s*\\(|\\bquery\\s*\\(\\s*\\)|\\bupdate\\s*\\(\\s*\\)).*");
 
     /**
-     * 呼び出しの受け手が MyBatis-Plus の Wrapper らしいか。受け手が変数か this.フィールドで、その宣言（ローカル変数、
-     * 引数、フィールド）の型か初期値で決まれば、それで判断する（var w = new QueryWrapper&lt;&gt;() の w）。宣言が
+     * 呼び出しの受け手が MyBatis-Plus の Wrapper らしいか。受け手（つないだ式ならつなぎ始めの受け手）が変数か
+     * this.フィールドで、その宣言（ローカル変数、引数、フィールド）の型か初期値で決まれば、それで判断する
+     * （var w = new QueryWrapper&lt;&gt;() の w）。new MyQuery() なら作った型で判断する。宣言が
      * 見つからないときと、var で宣言して初期値から型が分からないときは、名前か、条件を足すメソッドをつないだ式から
      * 判断する。declaredOnly なら名前では判断せず、宣言で Wrapper と分かるものだけにする（ライブラリの名前を書かない
      * ファイルで、Wrapper と関係の無い query.apply(x) を Wrapper にしない）
@@ -156,16 +157,14 @@ final class WrapperSql {
         if (scope == null) {
             return false;
         }
-        String variable = scope instanceof com.github.javaparser.ast.expr.NameExpr n ? n.getNameAsString()
-                : scope instanceof com.github.javaparser.ast.expr.FieldAccessExpr f
-                        && f.getScope() instanceof com.github.javaparser.ast.expr.ThisExpr ? f.getNameAsString() : null;
-        if (variable != null) {
-            String declared = scope instanceof com.github.javaparser.ast.expr.NameExpr
-                    ? declaration(call, variable) : fieldDeclaration(call, variable);
-            Boolean decided = declared == null ? null : declaredWrapper(declared, call, sources);
-            if (decided != null) {
-                return decided;
-            }
+        // 条件を足すメソッドをつないだ式（w.eq(...).inSql(...)）は、つなぎ始めの受け手で決める
+        Expression root = scope;
+        while (root instanceof MethodCallExpr m && m.getScope().isPresent()) {
+            root = m.getScope().get();
+        }
+        Boolean decided = rootWrapper(root, call, sources);
+        if (decided != null) {
+            return decided;
         }
         if (declaredOnly) {
             return false;
@@ -179,6 +178,34 @@ final class WrapperSql {
             }
         }
         return false;
+    }
+
+    /**
+     * 式のつなぎ始めの受け手 root が Wrapper かを、変数か this.フィールドの宣言か、new で作った型（new MyQuery()）で
+     * 決める。決まらなければ null
+     */
+    private static Boolean rootWrapper(Expression root, Node at, JavaSources sources) {
+        while (root instanceof EnclosedExpr en) {
+            root = en.getInner();
+        }
+        if (root instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o) {
+            return declaredWrapper(" new " + o.getType().getNameWithScope(), at, sources);
+        }
+        String variable = root instanceof com.github.javaparser.ast.expr.NameExpr n ? n.getNameAsString()
+                : root instanceof com.github.javaparser.ast.expr.FieldAccessExpr f
+                        && f.getScope() instanceof com.github.javaparser.ast.expr.ThisExpr
+                                ? f.getNameAsString() : null;
+        if (variable == null) {
+            return null;
+        }
+        String declared = root instanceof com.github.javaparser.ast.expr.NameExpr
+                ? declaration(at, variable) : fieldDeclaration(at, variable);
+        return declared == null ? null : declaredWrapper(declared, at, sources);
+    }
+
+    /** ファイルの中身 text に、MyBatis-Plus か MyBatis-Plus-Join のパッケージの名前があるか */
+    static boolean mentionsMybatisPlus(String text) {
+        return text.contains("com.baomidou.mybatisplus") || text.contains("com.github.yulichang");
     }
 
     /**

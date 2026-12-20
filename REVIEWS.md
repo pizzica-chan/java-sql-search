@@ -845,3 +845,17 @@
     - 画面の操作から始めた検索（CRUD 表のセルから開く検索など）も履歴に入ること。あとで同じ検索に戻れるほうが役に立つ
     - DOCTYPE のエンティティを、まれに書き方を読み違えること。警告を出すだけで、文の読み込みは変わらない
     - `Declarations.visiblePattern` が、届かない分岐のパターンの変数も候補に入れること。候補が増えるだけで、漏れにはならない
+
+## 2026-12-21 外部のレビュー（138fcc5）の指摘への対応
+
+- 観点: Wrapper のテーブルの漏れ、注記の出し過ぎ、テストの穴
+- 範囲: 138fcc5 のレビューで出た指摘
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果:
+  - MyBatis-Plus の名前を書かないファイルでは、変数の宣言で Wrapper と決まる呼び出ししか読まなかった。`new MyQuery().apply("... from t")` や `w.eq(...).inSql("id", "select ... from t")` に書いた SQL のテーブルが漏れていた。つなぎ始めの受け手の宣言と、new で作った型でも決める（`WrapperSql`、`WrapperReceiverTest`）
+  - 宣言だけで読むファイルを、どのライブラリの名前も書かないファイルにしていた。MyBatis-Flex などの名前だけを書いたファイルでは、名前からの推定が働き、無関係な `query.apply(x)` でテーブルの推定をやめることがあった。MyBatis-Plus と MyBatis-Plus-Join の名前で分ける（`LibraryMappers`、`WrapperReceiverTest`）
+  - Provider で、`java.util.Objects.requireNonNull(sb)` と、写すだけのコンストラクター（`new ArrayList<>(list)`、`new StringBuilder(sb)`）でも注記を出していた（`ExprEvaluator`、`SqlBuilderRenderer`、`ProviderPassedValuesTest`）
+  - MyBatis-Plus のパッケージの型だけで Wrapper と決まる場合のテストを足した
+  - 直さないもの:
+    - MyBatis-Plus のパッケージの型は Wrapper でない型（`IPage` など）でも同じ名前のメソッドを Wrapper の呼び出しとする。推定をやめる側に倒れるだけで、漏れにはならない
+    - 大きさと更新日時が同じファイルがたくさんあると、ハードリンクを比べる回数が増える。読み込むファイルで大きさと更新日時がそろうことは少ない

@@ -851,6 +851,9 @@ final class ExprEvaluator {
     private static final Set<String> READ_ONLY_STATIC = Set.of("Objects.requireNonNull", "Objects.equals",
             "Objects.hashCode", "Objects.isNull", "Objects.nonNull", "String.valueOf", "String.join",
             "String.format", "System.out.println", "System.out.print", "System.err.println", "requireNonNull");
+    /** 渡した変数を写すだけのコンストラクターの型（new ArrayList&lt;&gt;(list)） */
+    private static final Set<String> COPYING_TYPES = Set.of("StringBuilder", "StringBuffer", "String", "ArrayList",
+            "LinkedList", "HashSet", "LinkedHashSet", "TreeSet", "ArrayDeque", "Vector");
     /** ログに書くだけの呼び出しの受け手（log.debug(sb) の log） */
     private static final java.util.regex.Pattern LOGGER = java.util.regex.Pattern.compile(
             "(?i)(log|logger|LOG|LOGGER)");
@@ -881,15 +884,22 @@ final class ExprEvaluator {
             List<Expression> args;
             if (call instanceof MethodCallExpr m) {
                 String target = m.getScope().map(Node::toString).orElse("");
+                // java.util.Objects.requireNonNull(sb) も Objects.requireNonNull(sb) と同じに見る
+                String typeName = target.replaceAll("^([a-z_][\\w]*\\.)+(?=[A-Z])", "");
                 if (target.equals(name) && OWN_METHODS.contains(m.getNameAsString())
-                        || READ_ONLY_STATIC.contains(target.isEmpty() ? m.getNameAsString()
-                                : target + "." + m.getNameAsString())
+                        || READ_ONLY_STATIC.contains(typeName.isEmpty() ? m.getNameAsString()
+                                : typeName + "." + m.getNameAsString())
                         || LOGGER.matcher(target).matches()) {
                     continue;
                 }
                 args = m.getArguments();
             } else {
-                args = ((com.github.javaparser.ast.expr.ObjectCreationExpr) call).getArguments();
+                var created = (com.github.javaparser.ast.expr.ObjectCreationExpr) call;
+                if (COPYING_TYPES.contains(created.getType().getNameAsString())) {
+                    // new ArrayList<>(list) や new StringBuilder(sb) は、渡した変数を写すだけで書き換えない
+                    continue;
+                }
+                args = created.getArguments();
             }
             for (Expression a : args) {
                 if (a instanceof NameExpr n && n.getNameAsString().equals(name)) {

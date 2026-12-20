@@ -123,7 +123,9 @@ final class SqlBuilderRenderer {
             // Objects.requireNonNull(sql) のように、渡してもビルダーに句を足さない呼び出しは除く。呼んだ所から見える
             // 同じ名前の変数がビルダーでない型なら、別の変数（無関係な分岐の String sql など）なので除く
             String target = call.getScope().map(Node::toString).orElse("");
-            String key = target.isEmpty() ? call.getNameAsString() : target + "." + call.getNameAsString();
+            // java.util.Objects.requireNonNull(sql) も Objects.requireNonNull(sql) と同じに見る
+            String typeName = target.replaceAll("^([a-z_][\\w]*\\.)+(?=[A-Z])", "");
+            String key = typeName.isEmpty() ? call.getNameAsString() : typeName + "." + call.getNameAsString();
             boolean passesBuilderVar = !logging && !NOT_CHANGING.contains(key)
                     && call.getArguments().stream().anyMatch(a -> builderVars.contains(builderName(a))
                             && !declaredAsOtherType(scope, call, builderName(a)));

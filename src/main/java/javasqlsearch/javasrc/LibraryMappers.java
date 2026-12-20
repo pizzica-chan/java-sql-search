@@ -120,7 +120,9 @@ public final class LibraryMappers {
             if (unit.isEmpty()) {
                 continue;
             }
-            Integer line = WrapperSql.collect(unit.get(), wrapperTables, sources, !mentioned);
+            // MyBatis-Flex など、ほかのライブラリだけを書いたファイルも、Wrapper は宣言で決める
+            boolean declaredOnly = !WrapperSql.mentionsMybatisPlus(text);
+            Integer line = WrapperSql.collect(unit.get(), wrapperTables, sources, declaredOnly);
             if (line != null && wrapperUnknown == null) {
                 wrapperUnknown = "Wrapper に渡した SQL のテーブルが分かりません: " + sources.relative(file) + ":" + line;
             }
