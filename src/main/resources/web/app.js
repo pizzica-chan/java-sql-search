@@ -2512,6 +2512,7 @@ function renderFileTree() {
   const filterBtn = (path, what, rowAct) => el('button', {
     type: 'button', class: 'ft-filter', 'aria-label': `${what}の文に絞り込む`,
     'data-tip': `${what}の文だけを、一覧に出します。`, 'data-tip-ex': `file:${path}`,
+    'data-tip-result': 'この条件を検索欄に足して、一覧を絞り込みます。',
     act: { ...rowAct, click: 'filter' },
     onclick: (e) => { e.stopPropagation(); addFilter('file', path); },
   }, funnelIcon());
@@ -4331,6 +4332,8 @@ function showTip(target) {
   if (target.dataset.tipEx) {
     parts.push(el('div', { class: 'tip-ex' }, el('span', { class: 'tip-ex-label', text: '例' }),
       el('code', { text: target.dataset.tipEx })));
+    // 例だけでは何が起きるか分からないので、その例でどうなるかを例の下に書く
+    if (target.dataset.tipResult) parts.push(el('div', { class: 'tip-ex-result', text: target.dataset.tipResult }));
   }
   tipEl.replaceChildren(...parts);
   // モーダルのダイアログは一番手前に出るので、ダイアログの中の要素の説明は、ダイアログの中に置く

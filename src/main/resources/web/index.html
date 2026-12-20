@@ -45,9 +45,9 @@
   <div class="options">
     <span class="opt-label">検索語</span>
     <div class="segmented" id="mode" role="radiogroup" aria-label="検索の方法">
-      <button type="button" data-mode="all" role="radio" data-tip-title="すべての語" data-tip="空白で区切った語を、すべて含む文を探します。" data-tip-ex="users email">すべての語</button>
-      <button type="button" data-mode="any" role="radio" data-tip-title="いずれかの語" data-tip="空白で区切った語の、どれかを含む文を探します。" data-tip-ex="users accounts">いずれかの語</button>
-      <button type="button" data-mode="regex" role="radio" data-tip-title="正規表現" data-tip="検索欄の全体を Java の正規表現として探します。table: のような絞り込みの条件は使えません。" data-tip-ex="insert\s+into\s+users">正規表現</button>
+      <button type="button" data-mode="all" role="radio" data-tip-title="すべての語" data-tip="空白で区切った語を、すべて含む文を探します。" data-tip-ex="users email" data-tip-result="users と email の両方を含む文が見つかります。">すべての語</button>
+      <button type="button" data-mode="any" role="radio" data-tip-title="いずれかの語" data-tip="空白で区切った語の、どれかを含む文を探します。" data-tip-ex="users accounts" data-tip-result="users と accounts のどちらかを含む文が見つかります。">いずれかの語</button>
+      <button type="button" data-mode="regex" role="radio" data-tip-title="正規表現" data-tip="検索欄の全体を Java の正規表現として探します。table: のような絞り込みの条件は使えません。" data-tip-ex="insert\s+into\s+users" data-tip-result="insert into users を、語のあいだの空白の数や改行によらず見つけます。">正規表現</button>
     </div>
     <label class="check" data-tip="入れた語の大文字と小文字を区別します。区別しないときは、select で SELECT にも一致します。"><input type="checkbox" id="opt-case">大文字・小文字を区別</label>
     <label class="check" data-tip="語の一部には一致させません。users で探したとき、app_users や user_roles には一致しなくなります。"><input type="checkbox" id="opt-word">単語単位</label>
@@ -96,7 +96,7 @@
       <button type="button" role="tab" data-list="statements" title="検索に一致した文の一覧">SQL の一覧</button>
       <button type="button" role="tab" data-list="tables" title="検索に一致した文がテーブルごとにどの操作をしているかの表">テーブル（CRUD）</button>
       <button type="button" role="tab" data-list="columns" title="検索に一致した文が列ごとにどの句（WHERE や JOIN など）でその列を使っているかの表">列の使われ方</button>
-      <button type="button" role="tab" data-list="impact" data-tip-title="影響範囲" data-tip="検索に一致した文を呼び出している Java のメソッドを、API やスケジュールなどの入口までさかのぼります。テーブルや列を変えるときに、影響する画面や処理を調べるのに使います。" data-tip-ex="update:users">影響範囲</button>    </div>
+      <button type="button" role="tab" data-list="impact" data-tip-title="影響範囲" data-tip="検索に一致した文を呼び出している Java のメソッドを、API やスケジュールなどの入口までさかのぼります。テーブルや列を変えるときに、影響する画面や処理を調べるのに使います。" data-tip-ex="update:users" data-tip-result="users を更新する文を呼び出しているメソッドを、入口までさかのぼって表示します。">影響範囲</button>    </div>
     <div id="list-guide" class="guide">
       <span id="list-guide-text" class="guide-text"></span>
       <button type="button" class="guide-hide icon-btn" data-tip="この案内を隠します。案内は「設定」か「検索の書き方」の画面から、また表示できます。">隠す</button>
@@ -361,7 +361,7 @@
         <button type="button" data-target="other" role="radio" title="文の書き方、構文解析、呼び出し元、databaseId、ファイル">そのほか</button>
       </div>
       <span class="spacer"></span>
-      <label class="check" data-tip="この条件に合う文を、結果から除きます。" data-tip-ex="-update:users"><input type="checkbox" class="b-negate">合う文を除く</label>
+      <label class="check" data-tip="この条件に合う文を、結果から除きます。" data-tip-ex="-update:users" data-tip-result="users を更新する文を、結果から除きます。"><input type="checkbox" class="b-negate">合う文を除く</label>
       <button type="button" class="icon-btn b-remove" title="この条件を消す">消す</button>
     </div>
     <div class="b-grid">
