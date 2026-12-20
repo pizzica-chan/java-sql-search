@@ -229,19 +229,21 @@ class WrapperReceiverTest {
 
     @Test
     void chainInFilesWithoutTheLibraryName() throws Exception {
-        // MyBatis-Plus の名前を書かないファイルでも、query() で作った Wrapper、キャストと条件演算子の受け手に
-        // 書いた SQL のテーブルを読む
+        // MyBatis-Plus の名前を書かないファイルでも、lambdaQuery() で作った Wrapper、キャストと条件演算子の受け手に
+        // 書いた SQL のテーブルを読む。update() は Wrapper と関係の無いメソッドのことが多いので、推定をやめない
         write("p/Other.java", """
                 package p;
                 public class Other {
                     Object run(Svc svc) {
                         ((MyQuery) svc.make()).inSql("id", "select item_id from tag");
                         (svc.f() ? new MyQuery() : new MyQuery()).apply("exists (select 1 from box)");
-                        return svc.query().apply("exists (select 1 from stock)").list();
+                        (svc.f() ? svc.lambdaQuery() : new MyQuery().eq("a", 1)).apply("exists (select 1 from crate)");
+                        svc.update().apply(svc.sql());
+                        return svc.lambdaQuery().apply("exists (select 1 from stock)").list();
                     }
                 }
                 """);
-        assertEquals(Map.of("p.ItemMapper", "[item, box, stock, tag]"), tables("""
+        assertEquals(Map.of("p.ItemMapper", "[item, box, crate, stock, tag]"), tables("""
                 package p;
                 public class Svc {
                     private ItemMapper itemMapper;

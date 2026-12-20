@@ -157,16 +157,7 @@ final class WrapperSql {
         if (scope == null) {
             return false;
         }
-        // つないだ式の途中で Wrapper を作っていれば（service.lambdaQuery().eq(...)、Wrappers.query()）、Wrapper とする。
-        // 条件を足すメソッドだけをつないだ式（w.eq(...).inSql(...)）は、つなぎ始めの受け手で決める
-        Expression root = scope;
-        while (root instanceof MethodCallExpr m && m.getScope().isPresent()) {
-            if (createsWrapper(m)) {
-                return true;
-            }
-            root = m.getScope().get();
-        }
-        Boolean decided = rootWrapper(root, call, sources);
+        Boolean decided = chainWrapper(scope, call, sources, declaredOnly);
         if (decided != null) {
             return decided;
         }
@@ -185,13 +176,34 @@ final class WrapperSql {
     }
 
     /**
+     * 式 e が Wrapper か。つないだ式の途中で Wrapper を作っていれば（service.lambdaQuery().eq(...)、Wrappers.query()）、
+     * Wrapper とする。条件を足すメソッドだけをつないだ式（w.eq(...).inSql(...)）は、つなぎ始めの受け手で決める。
+     * 決まらなければ null
+     */
+    private static Boolean chainWrapper(Expression e, Node at, JavaSources sources, boolean declaredOnly) {
+        while (e instanceof EnclosedExpr en) {
+            e = en.getInner();
+        }
+        while (e instanceof MethodCallExpr m) {
+            if (createsWrapper(m, declaredOnly)) {
+                return true;
+            }
+            if (m.getScope().isEmpty()) {
+                return null;
+            }
+            e = m.getScope().get();
+            while (e instanceof EnclosedExpr en) {
+                e = en.getInner();
+            }
+        }
+        return rootWrapper(e, at, sources, declaredOnly);
+    }
+
+    /**
      * 式のつなぎ始めの受け手 root が Wrapper かを、変数か this.フィールドの宣言、new で作った型（new MyQuery()）、
      * キャストの型で決める。条件演算子は、どちらかが Wrapper なら Wrapper とする。決まらなければ null
      */
-    private static Boolean rootWrapper(Expression root, Node at, JavaSources sources) {
-        while (root instanceof EnclosedExpr en) {
-            root = en.getInner();
-        }
+    private static Boolean rootWrapper(Expression root, Node at, JavaSources sources, boolean declaredOnly) {
         if (root instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o) {
             return declaredWrapper(" new " + o.getType().getNameWithScope(), at, sources);
         }
@@ -200,9 +212,9 @@ final class WrapperSql {
             return declaredWrapper(c.getType().asString(), at, sources);
         }
         if (root instanceof com.github.javaparser.ast.expr.ConditionalExpr c) {
-            // (f ? w1 : w2).apply(...) は、どちらかが Wrapper なら Wrapper とする
-            Boolean a = rootWrapper(c.getThenExpr(), at, sources);
-            Boolean b = rootWrapper(c.getElseExpr(), at, sources);
+            // (f ? w1 : w2.eq(...)).apply(...) は、どちらかが Wrapper なら Wrapper とする
+            Boolean a = chainWrapper(c.getThenExpr(), at, sources, declaredOnly);
+            Boolean b = chainWrapper(c.getElseExpr(), at, sources, declaredOnly);
             return Boolean.TRUE.equals(a) || Boolean.TRUE.equals(b) ? Boolean.TRUE : a == null || b == null ? null
                     : Boolean.FALSE;
         }
@@ -218,17 +230,24 @@ final class WrapperSql {
         return declared == null ? null : declaredWrapper(declared, at, sources);
     }
 
-    /** Wrapper を作るメソッド（service.lambdaQuery()、mapper.query()）。引数の無い呼び出しだけを見る */
-    private static final Set<String> WRAPPER_CREATORS = Set.of("lambdaQuery", "lambdaUpdate", "query", "update",
-            "ktQuery", "ktUpdate");
+    /** Wrapper を作るメソッドのうち、MyBatis-Plus に固有の名前（service.lambdaQuery()）。引数の無い呼び出しだけを見る */
+    private static final Set<String> MP_WRAPPER_CREATORS = Set.of("lambdaQuery", "lambdaUpdate", "ktQuery",
+            "ktUpdate");
+    /** Wrapper を作るメソッドのうち、ほかの意味でも使う名前（service.query()、service.update()） */
+    private static final Set<String> COMMON_WRAPPER_CREATORS = Set.of("query", "update");
     /** Wrapper を作るクラス（Wrappers.query(User.class)） */
     private static final Set<String> WRAPPER_FACTORIES = Set.of("Wrappers", "ChainWrappers", "JoinWrappers");
 
-    /** 呼び出し m が Wrapper を作るか */
-    private static boolean createsWrapper(MethodCallExpr m) {
+    /**
+     * 呼び出し m が Wrapper を作るか。declaredOnly（MyBatis-Plus の名前を書かないファイル）なら、query() と update() は
+     * Wrapper と関係の無いメソッドのことが多いので、Wrapper を作るとみなさない
+     */
+    private static boolean createsWrapper(MethodCallExpr m, boolean declaredOnly) {
         String scope = m.getScope().map(Node::toString).orElse("");
+        String name = m.getNameAsString();
         return WRAPPER_FACTORIES.contains(scope.substring(scope.lastIndexOf('.') + 1))
-                || m.getArguments().isEmpty() && WRAPPER_CREATORS.contains(m.getNameAsString());
+                || m.getArguments().isEmpty() && (MP_WRAPPER_CREATORS.contains(name)
+                        || !declaredOnly && COMMON_WRAPPER_CREATORS.contains(name));
     }
 
     /**
