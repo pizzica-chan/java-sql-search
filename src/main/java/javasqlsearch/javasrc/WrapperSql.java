@@ -157,9 +157,13 @@ final class WrapperSql {
         if (scope == null) {
             return false;
         }
-        // 条件を足すメソッドをつないだ式（w.eq(...).inSql(...)）は、つなぎ始めの受け手で決める
+        // つないだ式の途中で Wrapper を作っていれば（service.lambdaQuery().eq(...)、Wrappers.query()）、Wrapper とする。
+        // 条件を足すメソッドだけをつないだ式（w.eq(...).inSql(...)）は、つなぎ始めの受け手で決める
         Expression root = scope;
         while (root instanceof MethodCallExpr m && m.getScope().isPresent()) {
+            if (createsWrapper(m)) {
+                return true;
+            }
             root = m.getScope().get();
         }
         Boolean decided = rootWrapper(root, call, sources);
@@ -181,8 +185,8 @@ final class WrapperSql {
     }
 
     /**
-     * 式のつなぎ始めの受け手 root が Wrapper かを、変数か this.フィールドの宣言か、new で作った型（new MyQuery()）で
-     * 決める。決まらなければ null
+     * 式のつなぎ始めの受け手 root が Wrapper かを、変数か this.フィールドの宣言、new で作った型（new MyQuery()）、
+     * キャストの型で決める。条件演算子は、どちらかが Wrapper なら Wrapper とする。決まらなければ null
      */
     private static Boolean rootWrapper(Expression root, Node at, JavaSources sources) {
         while (root instanceof EnclosedExpr en) {
@@ -190,6 +194,17 @@ final class WrapperSql {
         }
         if (root instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o) {
             return declaredWrapper(" new " + o.getType().getNameWithScope(), at, sources);
+        }
+        if (root instanceof com.github.javaparser.ast.expr.CastExpr c) {
+            // ((MyQuery) o).apply(...) はキャストの型で決める
+            return declaredWrapper(c.getType().asString(), at, sources);
+        }
+        if (root instanceof com.github.javaparser.ast.expr.ConditionalExpr c) {
+            // (f ? w1 : w2).apply(...) は、どちらかが Wrapper なら Wrapper とする
+            Boolean a = rootWrapper(c.getThenExpr(), at, sources);
+            Boolean b = rootWrapper(c.getElseExpr(), at, sources);
+            return Boolean.TRUE.equals(a) || Boolean.TRUE.equals(b) ? Boolean.TRUE : a == null || b == null ? null
+                    : Boolean.FALSE;
         }
         String variable = root instanceof com.github.javaparser.ast.expr.NameExpr n ? n.getNameAsString()
                 : root instanceof com.github.javaparser.ast.expr.FieldAccessExpr f
@@ -203,9 +218,29 @@ final class WrapperSql {
         return declared == null ? null : declaredWrapper(declared, at, sources);
     }
 
-    /** ファイルの中身 text に、MyBatis-Plus か MyBatis-Plus-Join のパッケージの名前があるか */
+    /** Wrapper を作るメソッド（service.lambdaQuery()、mapper.query()）。引数の無い呼び出しだけを見る */
+    private static final Set<String> WRAPPER_CREATORS = Set.of("lambdaQuery", "lambdaUpdate", "query", "update",
+            "ktQuery", "ktUpdate");
+    /** Wrapper を作るクラス（Wrappers.query(User.class)） */
+    private static final Set<String> WRAPPER_FACTORIES = Set.of("Wrappers", "ChainWrappers", "JoinWrappers");
+
+    /** 呼び出し m が Wrapper を作るか */
+    private static boolean createsWrapper(MethodCallExpr m) {
+        String scope = m.getScope().map(Node::toString).orElse("");
+        return WRAPPER_FACTORIES.contains(scope.substring(scope.lastIndexOf('.') + 1))
+                || m.getArguments().isEmpty() && WRAPPER_CREATORS.contains(m.getNameAsString());
+    }
+
+    /**
+     * Java のソース text のコメントの外に、MyBatis-Plus か MyBatis-Plus-Join のパッケージの名前があるか。
+     * コメントに名前を書いただけのファイルは名前を書かないファイルと同じに扱う
+     */
     static boolean mentionsMybatisPlus(String text) {
-        return text.contains("com.baomidou.mybatisplus") || text.contains("com.github.yulichang");
+        if (!text.contains("com.baomidou.mybatisplus") && !text.contains("com.github.yulichang")) {
+            return false;
+        }
+        String code = MybatisPlusTables.withoutComments(text);
+        return code.contains("com.baomidou.mybatisplus") || code.contains("com.github.yulichang");
     }
 
     /**

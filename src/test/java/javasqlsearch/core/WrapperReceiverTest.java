@@ -18,7 +18,9 @@ import org.junit.jupiter.api.io.TempDir;
  * （テーブルを推定しない）、ソースに無い ResponseWrapper のような型は Wrapper にしない。MyBatis-Plus の名前を
  * 書かないファイル（ほかのライブラリの名前だけを書いたファイルも）の query.apply(x) は、宣言で Wrapper と
  * 分からなければ見ない。そのファイルでも、new で作った自前の Wrapper と、条件をつないだ式に書いた SQL のテーブルは読む。
- * 名前が MyQueryWrapper の形に当たらない型も、MyBatis-Plus のパッケージの型なら Wrapper にする
+ * 名前が MyQueryWrapper の形に当たらない型も、MyBatis-Plus のパッケージの型なら Wrapper にする。つないだ式の途中で
+ * Wrapper を作っていれば（service.lambdaQuery().apply(sql)）、サービスの型によらず Wrapper にする。コメントに
+ * MyBatis-Plus の名前を書いただけのファイルは、名前を書かないファイルと同じに読む
  */
 class WrapperReceiverTest {
 
@@ -190,6 +192,72 @@ class WrapperReceiverTest {
         write("p/Other.java", """
                 package p;
                 import com.mybatisflex.core.query.QueryChain;
+                public class Other {
+                    Object run(String x) {
+                        return Holder.query.apply(x);
+                    }
+                }
+                """);
+        assertEquals(Map.of("p.ItemMapper", "[item]"), tables("""
+                package p;
+                public class Svc {
+                    private ItemMapper itemMapper;
+                    public Object a() {
+                        return itemMapper.selectById(1L);
+                    }
+                }
+                """));
+    }
+
+    @Test
+    void wrapperMadeInTheChain() throws Exception {
+        // サービスの型が Wrapper でなくても、lambdaQuery() で作った Wrapper に変数の SQL を渡せば推定しない
+        write("p/IItemService.java", "package p;\npublic interface IItemService { }\n");
+        assertEquals(Map.of("p.ItemMapper", "null"), tables("""
+                package p;
+                import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+                public class Svc {
+                    private IItemService service;
+                    private ItemMapper itemMapper;
+                    public Object a(String sql) {
+                        itemMapper.selectById(1L);
+                        return service.lambdaQuery().apply(sql).list();
+                    }
+                }
+                """));
+    }
+
+    @Test
+    void chainInFilesWithoutTheLibraryName() throws Exception {
+        // MyBatis-Plus の名前を書かないファイルでも、query() で作った Wrapper、キャストと条件演算子の受け手に
+        // 書いた SQL のテーブルを読む
+        write("p/Other.java", """
+                package p;
+                public class Other {
+                    Object run(Svc svc) {
+                        ((MyQuery) svc.make()).inSql("id", "select item_id from tag");
+                        (svc.f() ? new MyQuery() : new MyQuery()).apply("exists (select 1 from box)");
+                        return svc.query().apply("exists (select 1 from stock)").list();
+                    }
+                }
+                """);
+        assertEquals(Map.of("p.ItemMapper", "[item, box, stock, tag]"), tables("""
+                package p;
+                public class Svc {
+                    private ItemMapper itemMapper;
+                    public Object a() {
+                        return itemMapper.selectById(1L);
+                    }
+                }
+                """));
+    }
+
+    @Test
+    void nameOnlyInCommentsIsNotAMention() throws Exception {
+        // コメントに MyBatis-Plus の名前を書いただけのファイルは、名前を書かないファイルと同じに読む
+        write("p/Other.java", """
+                package p;
+                // com.baomidou.mybatisplus の Wrapper とは関係ない
                 public class Other {
                     Object run(String x) {
                         return Holder.query.apply(x);
