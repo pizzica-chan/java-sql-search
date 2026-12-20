@@ -490,8 +490,14 @@ public final class MapperScanner {
                 .addAll(cl));
         Set<String> routines = new LinkedHashSet<>(analysis.routines());
         routines.addAll(k.routines());
+        // どちらかの SQL で確定した操作は、確定とする
+        Map<String, Set<SqlAnalysis.Op>> certain = new LinkedHashMap<>();
+        analysis.certainTables().forEach((t, ops) -> certain.computeIfAbsent(t, x -> java.util.EnumSet.noneOf(SqlAnalysis.Op.class))
+                .addAll(ops));
+        k.certainTables().forEach((t, ops) -> certain.computeIfAbsent(t, x -> java.util.EnumSet.noneOf(SqlAnalysis.Op.class))
+                .addAll(ops));
         return new SqlAnalysis(analysis.parsed(), analysis.heuristic(), analysis.error(), analysis.variants(),
-                analysis.failed(), tables, columns, List.copyOf(routines));
+                analysis.failed(), tables, columns, List.copyOf(routines), SqlAnalysis.tentativeOf(tables, certain));
     }
 
     /** mapper XML なら読み込んで返す。mybatis-config.xml なら properties を読んで null を返す。 */

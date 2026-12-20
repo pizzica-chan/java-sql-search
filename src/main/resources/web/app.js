@@ -166,10 +166,23 @@ function appendHighlighted(parent, text, ranges) {
   if (pos < text.length) parent.append(text.slice(pos));
 }
 
-/** テーブル名と操作（例: users と "CU"）の小さな札。クリックすると table: の条件を足す */
+// SQL だけでは決まらず、候補として数えた操作の説明。MySQL の UPDATE a JOIN b SET total = 1 のように、
+// SET の列にテーブルを付けていないと、どのテーブルを更新するかが決まらない
+const TENTATIVE_NOTE = 'SET の列にテーブルの名前が無く、どのテーブルを更新するかが SQL だけでは決まらないので、候補として数えています';
+
+/**
+ * テーブル名と操作（例: users と "CU"）の小さな札。クリックすると table: の条件を足す。
+ * 候補として数えた操作（t.tentative）は、枠だけの「U?」にして確定した操作と見分けられるようにする
+ */
 function tableChip(t, clickable) {
-  const ops = el('span', { class: 'ops' }, ...[...t.ops].map((o) => el('span', { class: 'op op-' + o, text: o })));
-  const attrs = { class: 'tchip', title: `${t.name}（${opsTitle(t.ops)}）`, act: { kind: 'table', name: t.name, click: clickable ? 'table' : null } };
+  const tentative = t.tentative || '';
+  const ops = el('span', { class: 'ops' }, ...[...t.ops].map((o) => (tentative.includes(o)
+    ? el('span', { class: 'op op-' + o + ' op-tentative', text: o + '?' })
+    : el('span', { class: 'op op-' + o, text: o }))));
+  const sure = [...t.ops].filter((o) => !tentative.includes(o)).join('');
+  let title = `${t.name}（${opsTitle(sure)}）`;
+  if (tentative) title += `\n${opsTitle(tentative)}かもしれません: ${TENTATIVE_NOTE}`;
+  const attrs = { class: 'tchip', title, act: { kind: 'table', name: t.name, click: clickable ? 'table' : null } };
   if (clickable) {
     attrs.role = 'button';
     attrs.tabindex = '0';
@@ -247,7 +260,7 @@ async function refreshState() {
  */
 function setLoaded(loaded) {
   document.body.classList.toggle('unloaded', !loaded);
-  for (const id of ['q', 'builder-btn', 'export-btn']) $(id).disabled = !loaded;
+  for (const id of ['q', 'builder-btn', 'history-btn', 'export-btn']) $(id).disabled = !loaded;
 }
 
 async function startLoad(folder) {
@@ -328,6 +341,7 @@ function scheduleSearch(delay = 150) {
 async function runSearch() {
   clearTimeout(searchTimer);
   saveHash();
+  scheduleHistory();
   renderActiveFilters();
   if (!ui.generation) {
     renderEmpty();
@@ -564,9 +578,12 @@ function renderTables() {
   const cell = (row, k, label, kind) => {
     const n = row[k];
     if (!n) return el('td', { class: 'num zero', text: '' });
+    // そのうち、候補として数えただけの文の数
+    const maybe = (row.tentative && row.tentative[k]) || 0;
     return el('td', { class: 'num' }, el('button', {
-      type: 'button', class: 'count op-' + label, text: String(n),
-      title: `${row.name} を${opsTitle(label)}文 ${n} 件に絞り込む（${kind}:${row.name}）`,
+      type: 'button', class: 'count op-' + label + (maybe ? ' has-tentative' : ''), text: maybe ? `${n}?` : String(n),
+      title: `${row.name} を${opsTitle(label)}文 ${n} 件に絞り込む（${kind}:${row.name}）`
+        + (maybe ? `\nうち ${maybe} 件は${opsTitle(label)}かもしれない文です。${TENTATIVE_NOTE}` : ''),
       act: { kind: 'table', name: row.name, click: kind },
       onclick: () => addFilter(kind, row.name),
     }));
@@ -1298,7 +1315,11 @@ function joinTableColumn(table, col) {
   return tables.flatMap((t) => (cols.length ? cols : ['*']).map((c) => `${t}.${c}`)).join('|');
 }
 
-/** 1 行の条件を、検索欄に書く語にする。テーブルも列も無ければ null */
+/**
+ * 1 行の条件を、検索欄に書く語にする。テーブルも列も無ければ null。
+ * ただし、テーブルの行で操作を選んだとき（update:*）と、列の行で句を選んだとき（join:*）は、
+ * 名前が空欄なら「どれかのテーブル」「どれかの列」の条件にする
+ */
 function conditionToken(c) {
   const table = c.table.trim();
   let kind;
@@ -1308,11 +1329,11 @@ function conditionToken(c) {
     value = c.value.trim();
     if (!value) return null;
   } else if (c.target === 'table') {
-    if (!table) return null;
+    if (!table && c.op === 'table') return null;
     kind = c.op;
-    value = table;
+    value = table || '*';
   } else {
-    value = joinTableColumn(table, c.col);
+    value = joinTableColumn(table, c.col) || (c.clauses.length ? '*' : '');
     if (!value) return null;
     const ks = CLAUSE_KEYS.filter((k) => c.clauses.includes(k));
     const col = SYNTAX.columnKinds[0];
@@ -1331,7 +1352,11 @@ function conditionText(c) {
   }
   const desc = describeCondition(c);
   if (!desc) {
-    return { text: c.target === 'table' ? 'テーブルの名前を入れてください。' : 'テーブルか列の名前を入れてください。', filled: false };
+    return {
+      text: c.target === 'table' ? 'テーブルの名前を入れるか、操作を選んでください。'
+        : 'テーブルか列の名前を入れるか、列を書いた句を選んでください。',
+      filled: false,
+    };
   }
   return { text: c.negate ? `${desc}文を除く` : `${desc}文`, filled: true };
 }
@@ -1339,13 +1364,16 @@ function conditionText(c) {
 /** テーブルか列の 1 行の条件の説明（例: 「users テーブルを更新する」）。条件が無ければ空 */
 function describeCondition(c) {
   // users|accounts は「users か accounts」と読む
-  const table = c.table.trim().split('|').join(' か ');
+  // 空欄と「*」は、どれかのテーブルや列
+  const any = (v) => v.trim() === '*' ? '' : v.trim();
+  const table = any(c.table).split('|').join(' か ');
   if (c.target === 'table') {
-    return table ? `${table} テーブル${OP_PHRASES[c.op]}` : '';
+    if (table) return `${table} テーブル${OP_PHRASES[c.op]}`;
+    return c.op === 'table' ? '' : `どれかのテーブル${OP_PHRASES[c.op]}`;
   }
-  const col = c.col.trim().split('|').join(' か ');
-  if (!table && !col) return '';
-  const target = table ? `${table} テーブルの${col ? ` ${col} 列` : 'どれかの列'}` : `${col} 列`;
+  const col = any(c.col).split('|').join(' か ');
+  if (!table && !col && !c.clauses.length) return '';
+  const target = table ? `${table} テーブルの${col ? ` ${col} 列` : 'どれかの列'}` : col ? `${col} 列` : 'どれかの列';
   const ks = CLAUSE_KEYS.filter((k) => c.clauses.includes(k)).map((k) => CLAUSE_NAMES[k]);
   const where = ks.length === 0 ? '' : ks.length === 1 ? withParticle(ks[0], 'で') : `${ks.join('・')} のどれかで`;
   return `${target}を${/^[A-Za-z]/.test(where) ? ' ' : ''}${where}使う`;
@@ -4010,12 +4038,15 @@ function openMenu(menu, x, y) {
       }
       continue;
     }
-    rows.push(el('button', {
+    const row = el('button', {
       type: 'button', role: 'menuitem', tabindex: '-1', class: 'ctx-item' + (it.primary ? ' primary' : ''),
       onclick: () => { closeMenu(); it.run(); },
     }, el('span', { class: 'ctx-label', text: it.label }),
     it.ex ? el('code', { class: 'ctx-ex', text: it.ex }) : el('span'),
-    it.key ? el('span', { class: 'ctx-key', text: it.key }) : el('span')));
+    it.key ? el('span', { class: 'ctx-key', text: it.key }) : el('span'));
+    // Delete キーで消せる項目（検索の履歴）
+    if (it.remove) row.removeItem = it.remove;
+    rows.push(row);
   }
   while (rows.length && rows[rows.length - 1].classList.contains('ctx-sep')) rows.pop();
   if (!rows.some((r) => r.classList.contains('ctx-item'))) return;
@@ -4054,6 +4085,9 @@ function menuKeydown(e) {
     case 'Home': next = items[0]; break;
     case 'End': next = items[items.length - 1]; break;
     case 'Escape': case 'Tab': closeMenu(); break;
+    case 'Delete':
+      if (i >= 0 && items[i].removeItem) items[i].removeItem();
+      break;
     default: return;
   }
   e.preventDefault();
@@ -4418,7 +4452,9 @@ const SQL_KEYWORDS = new Set((
   'FALSE FOR LOCK SHARE NOWAIT SKIP LOCKED DUAL ROWNUM CONNECT PRIOR START MINUS INTERSECT EXCEPT LATERAL ANY SOME ' +
   'DEFAULT CONFLICT DO NOTHING DUPLICATE KEY IGNORE REPLACE TOP').split(' '));
 
-const SQL_RE = /(\/\*[\s\S]*?(?:\*\/|$))|(--[^\n]*)|('(?:[^']|'')*'?)|(#\{[^}]*\}?)|(\$\{[^}]*\}?)|(&[#\w]+;)|(\d+(?:\.\d+)?)(?![\p{L}\p{N}_])|([\p{L}_][\p{L}\p{N}_$]*)|(\s+)|([\s\S])/uy;
+// 4 番目の組はプレースホルダ。MyBatis の #{...}、JDBC と MyBatis-Plus の ?、JPA の ?1 と :name。
+// PostgreSQL の型の変換（::int）の「:」は、プレースホルダにしない
+const SQL_RE = /(\/\*[\s\S]*?(?:\*\/|$))|(--[^\n]*)|('(?:[^']|'')*'?)|(#\{[^}]*\}?|\?\d*|(?<!:):[\p{L}_][\p{L}\p{N}_]*)|(\$\{[^}]*\}?)|(&[#\w]+;)|(\d+(?:\.\d+)?)(?![\p{L}\p{N}_])|([\p{L}_][\p{L}\p{N}_$]*)|(\s+)|([\s\S])/uy;
 const ANNOTATION_RE = /^\/\*(?:IF |END (?:IF|INCLUDE|CHOOSE|FOREACH)\*\/|INCLUDE |CHOOSE\*\/|WHEN |OTHERWISE\*\/|FOREACH|BIND |SELECTKEY)/;
 
 /** SQL を字句に分ける。text の start から end までを対象にする */
@@ -4582,7 +4618,7 @@ function javaStringTokens(text, s, e, push) {
     return;
   }
   for (const t of tokenizeSql(text, s, e)) {
-    // SQL の語、#{...}、${...} のほかは、文字列の色にする（コメントや SQL の文字列も含む）
+    // SQL の語、プレースホルダ（#{...}、?、:name）、${...} のほかは、文字列の色にする（コメントや SQL の文字列も含む）
     const c = t.c === 'k' ? 'jk' : t.c === 'p' || t.c === 'v' ? t.c : 's';
     if (c === 's') escapeTokens(text, t.s, t.e, push);
     else push(t.s, t.e, c);
@@ -4946,15 +4982,124 @@ function typeChip(type) {
   return $('types').querySelector(`[data-type="${type}"]`);
 }
 
-function saveHash() {
+/** 検索の条件を、URL の # 以降の形（q=users&mode=any など）にする。既定のままの指定は書かない */
+function searchHash() {
   const p = searchParams();
   const h = new URLSearchParams();
   if (p.q) h.set('q', p.q);
   if (p.mode !== 'all') h.set('mode', p.mode);
   for (const k of ['case', 'word', 'ids']) if (p[k]) h.set(k, '1');
   if (p.types !== TYPES.join(',')) h.set('types', p.types);
-  const hash = h.toString();
+  return h.toString();
+}
+
+function saveHash() {
+  const hash = searchHash();
   history.replaceState(null, '', location.pathname + (hash ? '#' + hash : ''));
+}
+
+// ---------------------------------------------------------------- 検索の履歴
+
+// 検索した条件を、URL の # 以降と同じ形で、このブラウザの localStorage に新しい順に残す
+const HISTORY_KEY = 'searchHistory';
+const HISTORY_MAX = 30;
+// 入力の途中の語を残さないように、検索してから 2 秒、条件が変わらなければ残す
+const HISTORY_DELAY = 2000;
+// 前に残した語に続けて書き足しただけなら、この時間の内は前の分を置き換える
+const HISTORY_MERGE_MS = 30000;
+let historyTimer = null;
+
+function searchHistory() {
+  try {
+    const list = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+    return Array.isArray(list) ? list.filter((x) => x && typeof x.hash === 'string') : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveSearchHistory(list) {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, HISTORY_MAX)));
+  } catch (e) {
+    // 保存できなくても、検索はそのまま使える
+  }
+}
+
+/** いまの検索の条件を履歴の先頭に足す。検索欄が空のときと、条件に誤りがあるときは足さない */
+function recordHistory() {
+  clearTimeout(historyTimer);
+  const q = $('q').value.trim();
+  if (!q || !ui.generation || !$('search-error').hidden) return;
+  const hash = searchHash();
+  let list = searchHistory().filter((x) => x.hash !== hash);
+  const last = list[0];
+  if (last && Date.now() - last.at < HISTORY_MERGE_MS) {
+    const lastQ = (new URLSearchParams(last.hash).get('q') || '').trim();
+    if (q.startsWith(lastQ)) list = list.slice(1);
+  }
+  list.unshift({ hash, at: Date.now() });
+  saveSearchHistory(list);
+}
+
+function scheduleHistory() {
+  clearTimeout(historyTimer);
+  historyTimer = setTimeout(recordHistory, HISTORY_DELAY);
+}
+
+/** 履歴の 1 件の、検索語のほかの指定と日時 */
+function historyDetail(h, at) {
+  const parts = [];
+  const modes = { any: 'いずれかの語', regex: '正規表現' };
+  if (modes[h.get('mode')]) parts.push(modes[h.get('mode')]);
+  if (h.get('case') === '1') parts.push('大文字・小文字を区別');
+  if (h.get('word') === '1') parts.push('単語単位');
+  if (h.get('ids') === '1') parts.push('ID・ファイル名も検索');
+  if (h.has('types')) parts.push((h.get('types') || 'なし').split(',').join('・') + ' だけ');
+  const d = new Date(at);
+  const pad = (n) => String(n).padStart(2, '0');
+  const today = new Date().toDateString() === d.toDateString();
+  parts.push(today ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : `${d.getMonth() + 1}/${d.getDate()}`);
+  return parts.join('・');
+}
+
+/** 履歴のメニューを、履歴のボタンの下に出す。focus は、開いたあとにフォーカスを置く行の番号 */
+function openHistory(focus = 0) {
+  const list = searchHistory();
+  if (!list.length) {
+    toast('検索の履歴はまだありません。検索すると、ここに残ります。');
+    return;
+  }
+  const items = list.map((x) => {
+    const h = new URLSearchParams(x.hash);
+    return {
+      label: h.get('q') || '', ex: historyDetail(h, x.at),
+      run: () => applyHistory(x.hash),
+      remove: () => {
+        saveSearchHistory(searchHistory().filter((y) => y.hash !== x.hash));
+        closeMenu();
+        openHistory(Math.max(0, Math.min(list.indexOf(x), list.length - 2)));
+      },
+    };
+  });
+  items.push(SEP, {
+    label: '履歴をすべて消す',
+    run: () => { saveSearchHistory([]); toast('検索の履歴を消しました'); },
+  });
+  const r = $('history-btn').getBoundingClientRect();
+  openMenu({ title: '検索の履歴（新しい順。Delete キーで 1 件消す）', items }, r.left, r.bottom + 2);
+  const rows = ctxMenu.querySelectorAll('.ctx-item');
+  if (rows[focus]) rows[focus].focus();
+}
+
+/** 履歴の条件を検索欄と検索の指定に戻して検索し、その条件を履歴の先頭に移す */
+function applyHistory(hash) {
+  history.replaceState(null, '', location.pathname + '#' + hash);
+  restoreHash();
+  closeViewer();
+  runSearch();
+  recordHistory();
+  $('q').focus();
 }
 
 function restoreHash() {
@@ -5047,6 +5192,7 @@ function bindEvents() {
   $('warnings-btn').addEventListener('click', () => showWarnings());
   $('notes-btn').addEventListener('click', () => showWarnings('notes'));
   $('settings-btn').addEventListener('click', showSettings);
+  $('history-btn').addEventListener('click', () => openHistory());
   $('help-btn').addEventListener('click', () => {
     // showModal は中の最初のボタン（下のほうの「画面の案内を表示する」）にフォーカスを置き、そこまで動かして開くので、
     // 見出しにフォーカスを置き、先頭から見せる
@@ -5067,9 +5213,10 @@ function bindEvents() {
 
   $('q').addEventListener('input', () => scheduleSearch());
   $('q').addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(1); }
+    if (e.key === 'ArrowDown' && e.altKey) { e.preventDefault(); openHistory(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); moveSelection(-1); }
-    else if (e.key === 'Enter') { e.preventDefault(); runSearch(); }
+    else if (e.key === 'Enter') { e.preventDefault(); runSearch(); recordHistory(); }
     else if (e.key === 'Escape' && $('q').value) { e.preventDefault(); $('q').value = ''; runSearch(); }
   });
   for (const b of $('mode').querySelectorAll('button')) {

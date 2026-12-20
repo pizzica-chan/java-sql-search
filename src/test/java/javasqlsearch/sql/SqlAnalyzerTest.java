@@ -296,9 +296,24 @@ class SqlAnalyzerTest {
         // MySQL の UPDATE a JOIN b SET ... は、JOIN したテーブルの列も更新できるので決めない
         SqlAnalysis multi = analyze("UPDATE users u JOIN orders o ON o.uid = u.id SET total = 1", "UPDATE");
         assertTrue(multi.columns().containsKey("?.total"), multi.columns().toString());
-        // 書き換える表も決まらないので、どちらも書き換える候補にする
-        assertEquals(EnumSet.of(SqlAnalysis.Op.U), multi.tables().get("users"), multi.tables().toString());
-        assertEquals(EnumSet.of(SqlAnalysis.Op.U), multi.tables().get("orders"), multi.tables().toString());
+        // 書き換える表も決まらないので、どちらも書き換える候補にする。書き換えない表は結合して読むので、読むことは確定
+        assertEquals(EnumSet.of(SqlAnalysis.Op.R, SqlAnalysis.Op.U), multi.tables().get("users"), multi.tables().toString());
+        assertEquals(EnumSet.of(SqlAnalysis.Op.R, SqlAnalysis.Op.U), multi.tables().get("orders"), multi.tables().toString());
+        assertEquals(EnumSet.of(SqlAnalysis.Op.U), multi.tentativeOps("users"));
+        assertEquals(EnumSet.of(SqlAnalysis.Op.U), multi.tentativeOps("orders"));
+        assertEquals("users(RU?), orders(RU?)", multi.tablesLabel());
+        // 表の名前を付けた列で書き換えると決まった表は、候補にしない
+        SqlAnalysis mixed = analyze("UPDATE users u JOIN orders o ON o.uid = u.id SET u.name = 'x', total = 1", "UPDATE");
+        assertEquals(EnumSet.of(SqlAnalysis.Op.U), mixed.tables().get("users"), mixed.tables().toString());
+        assertEquals(java.util.Set.of(), mixed.tentativeOps("users"));
+        assertEquals(EnumSet.of(SqlAnalysis.Op.U), mixed.tentativeOps("orders"));
+        // choose の分岐のどれかで書き換えると決まれば、確定とする
+        SqlAnalysis branches = SqlAnalyzer.analyze(java.util.List.of(
+                "UPDATE users u JOIN orders o ON o.uid = u.id SET total = 1",
+                "UPDATE users u JOIN orders o ON o.uid = u.id SET o.total = 1"),
+                "UPDATE users u JOIN orders o ON o.uid = u.id SET total = 1", "UPDATE");
+        assertEquals(java.util.Set.of(), branches.tentativeOps("orders"));
+        assertEquals(EnumSet.of(SqlAnalysis.Op.U), branches.tentativeOps("users"));
         // 列に表の名前を付けたときは、その表だけを書き換える。JOIN しただけの表は読む
         SqlAnalysis named = analyze("UPDATE users u JOIN orders o ON o.uid = u.id SET o.total = 1", "UPDATE");
         assertEquals(EnumSet.of(SqlAnalysis.Op.R), named.tables().get("users"), named.tables().toString());
@@ -307,7 +322,10 @@ class SqlAnalyzerTest {
         assertEquals(EnumSet.of(SqlAnalysis.Op.U), comma.tables().get("users"), comma.tables().toString());
         assertEquals(EnumSet.of(SqlAnalysis.Op.R), comma.tables().get("orders"), comma.tables().toString());
         SqlAnalysis commaBare = analyze("UPDATE users u, orders o SET total = 1 WHERE o.uid = u.id", "UPDATE");
-        assertEquals(EnumSet.of(SqlAnalysis.Op.U), commaBare.tables().get("orders"), commaBare.tables().toString());
+        assertEquals(EnumSet.of(SqlAnalysis.Op.R, SqlAnalysis.Op.U), commaBare.tables().get("orders"), commaBare.tables().toString());
+        assertEquals(EnumSet.of(SqlAnalysis.Op.U), commaBare.tentativeOps("orders"));
+        // 表が 1 つだけの UPDATE は候補ではない
+        assertEquals(java.util.Map.of(), analyze("UPDATE users SET total = 1", "UPDATE").tentative());
     }
 
     @Test

@@ -350,6 +350,12 @@ body.layout-v .detail { min-width: 0; min-height: 160px; }
 .op-R { background: var(--t-select); }
 .op-U { background: var(--t-update); }
 .op-D { background: var(--t-delete); }
+/* 候補として数えただけの操作。確定した操作と見分けられるように、塗らずに点線の枠にする */
+.op.op-tentative { background: transparent; color: var(--t-update); border: 1px dashed currentColor; padding: 0 2px; }
+.op-tentative.op-C { color: var(--t-insert); }
+.op-tentative.op-R { color: var(--t-select); }
+.op-tentative.op-D { color: var(--t-delete); }
+button.count.has-tentative { border: 1px dashed var(--type-color); }
 @media (prefers-color-scheme: dark) { .op { color: #111; } }
 
 /* 一覧の表示の切り替え */

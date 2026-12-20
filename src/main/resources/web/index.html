@@ -33,6 +33,7 @@
   <div class="search-row">
     <button type="button" id="builder-btn" data-tip="テーブル、列、文の書き方などの条件を 1 つずつ選んで並べ、それをすべて満たす文を探します。検索欄にある条件は開いたときに読み込んで直せます。">条件を組み立てる</button>
     <button type="button" id="help-btn" class="ghost" data-tip="検索欄に書ける語と、絞り込みの条件（table: や cond: など）の一覧を表示します。">検索の書き方</button>
+    <button type="button" id="history-btn" class="ghost" data-tip="前に検索した条件を新しい順に表示します。選ぶと、その条件で検索します。検索欄で Alt+↓ を押しても開きます。">履歴</button>
     <div class="search-wrap">
       <svg class="search-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><line x1="12.6" y1="12.6" x2="17" y2="17"/></svg>
       <input id="q" type="search" spellcheck="false" autocomplete="off"
@@ -365,7 +366,7 @@
     </div>
     <div class="b-grid">
       <label class="field">テーブル
-        <input class="b-table" list="schema-tables" spellcheck="false" placeholder="例: users">
+        <input class="b-table" list="schema-tables" spellcheck="false" placeholder="例: users（空欄なら、どれかのテーブル）">
       </label>
       <label class="field b-col-field">列
         <input class="b-col" list="schema-columns" spellcheck="false" placeholder="空欄ならテーブルのどれかの列">

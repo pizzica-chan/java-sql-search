@@ -18,6 +18,9 @@ import java.util.Set;
  * @param columns   参照する列と、列を書いた句。列は「テーブル.列」の形で、テーブルが決まらない列は「?.列」
  * @param routines  呼んでいるストアドプロシージャ（CALL p(?)、EXEC p ?）と、FROM や JOIN に書いた関数
  *                  （TABLE(f(?))、FROM f(?)）の名前。その中で使うテーブルは分からない
+ * @param tentative tables の操作のうち、SQL だけでは決まらず候補として足したもの。MySQL の複数テーブルの UPDATE
+ *                  （UPDATE a JOIN b SET total = 1）で、SET の列にテーブルを付けていないときの U。
+ *                  検索と CRUD 表では調べ漏れを出さないように数え、画面では確定した操作と見分けられるように出す
  */
 public record SqlAnalysis(
         boolean parsed,
@@ -27,11 +30,52 @@ public record SqlAnalysis(
         int failed,
         Map<String, Set<Op>> tables,
         Map<String, Set<Clause>> columns,
-        List<String> routines) {
+        List<String> routines,
+        Map<String, Set<Op>> tentative) {
 
     public SqlAnalysis(boolean parsed, boolean heuristic, String error, int variants, int failed,
                        Map<String, Set<Op>> tables, Map<String, Set<Clause>> columns) {
-        this(parsed, heuristic, error, variants, failed, tables, columns, List.of());
+        this(parsed, heuristic, error, variants, failed, tables, columns, List.of(), Map.of());
+    }
+
+    public SqlAnalysis(boolean parsed, boolean heuristic, String error, int variants, int failed,
+                       Map<String, Set<Op>> tables, Map<String, Set<Clause>> columns, List<String> routines) {
+        this(parsed, heuristic, error, variants, failed, tables, columns, routines, Map.of());
+    }
+
+    /** テーブル table への操作のうち、候補として足しただけのもの。無ければ空 */
+    public Set<Op> tentativeOps(String table) {
+        Set<Op> ops = tentative.get(table);
+        return ops == null ? Set.of() : ops;
+    }
+
+    /**
+     * すべての操作 all から、どこかで確定した操作 certain を除いて、候補のままの操作を返す。
+     * 分岐や別の SQL のどれか 1 つで確定していれば、確定した操作とする
+     */
+    public static Map<String, Set<Op>> tentativeOf(Map<String, Set<Op>> all, Map<String, Set<Op>> certain) {
+        Map<String, Set<Op>> result = new java.util.LinkedHashMap<>();
+        all.forEach((table, ops) -> {
+            Set<Op> rest = EnumSet.noneOf(Op.class);
+            rest.addAll(ops);
+            rest.removeAll(certain.getOrDefault(table, Set.of()));
+            if (!rest.isEmpty()) {
+                result.put(table, rest);
+            }
+        });
+        return result;
+    }
+
+    /** 確定した操作。tables から tentative を除いたもの */
+    public Map<String, Set<Op>> certainTables() {
+        Map<String, Set<Op>> result = new java.util.LinkedHashMap<>();
+        tables.forEach((table, ops) -> {
+            Set<Op> sure = EnumSet.noneOf(Op.class);
+            sure.addAll(ops);
+            sure.removeAll(tentativeOps(table));
+            result.put(table, sure);
+        });
+        return result;
     }
 
     /** テーブルに対する操作。 */
@@ -80,10 +124,16 @@ public record SqlAnalysis(
         return String.join(", ", list);
     }
 
+    /** 「users(R), orders(RU?)」の形で並べる。候補として足しただけの操作には「?」を付ける */
     public String tablesLabel() {
         List<String> list = new ArrayList<>();
         for (Map.Entry<String, Set<Op>> e : tables.entrySet()) {
-            list.add(e.getKey() + "(" + opsLabel(e.getValue()) + ")");
+            Set<Op> tentative = tentativeOps(e.getKey());
+            StringBuilder sb = new StringBuilder();
+            for (Op op : effectiveOps(e.getValue())) {
+                sb.append(op.name()).append(tentative.contains(op) ? "?" : "");
+            }
+            list.add(e.getKey() + "(" + sb + ")");
         }
         return String.join(", ", list);
     }

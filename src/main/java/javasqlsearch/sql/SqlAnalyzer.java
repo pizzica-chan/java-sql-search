@@ -3,6 +3,7 @@ package javasqlsearch.sql;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -82,6 +83,7 @@ public final class SqlAnalyzer {
      */
     public static SqlAnalysis analyze(List<String> variants, String fallback, String type) {
         Map<String, Set<Op>> tables = new LinkedHashMap<>();
+        Map<String, Set<Op>> certain = new LinkedHashMap<>();
         Map<String, Set<Clause>> columns = new LinkedHashMap<>();
         Set<String> routines = new LinkedHashSet<>();
         String firstError = null;
@@ -93,11 +95,13 @@ public final class SqlAnalyzer {
             }
             // 途中で失敗した文の結果を混ぜないように、文ごとに集めてから足す
             Map<String, Set<Op>> t = new LinkedHashMap<>();
+            Map<String, Set<Op>> sure = new LinkedHashMap<>();
             Map<String, Set<Clause>> c = new LinkedHashMap<>();
             Set<String> r = new LinkedHashSet<>();
             try {
-                collect(parse(sql), t, c, r);
+                collect(parse(sql), t, sure, c, r);
                 t.forEach((k, v) -> tables.computeIfAbsent(k, x -> EnumSet.noneOf(Op.class)).addAll(v));
+                sure.forEach((k, v) -> certain.computeIfAbsent(k, x -> EnumSet.noneOf(Op.class)).addAll(v));
                 c.forEach((k, v) -> columns.computeIfAbsent(k, x -> EnumSet.noneOf(Clause.class)).addAll(v));
                 routines.addAll(r);
                 parsed++;
@@ -111,8 +115,9 @@ public final class SqlAnalyzer {
         }
         if (parsed > 0) {
             tables.keySet().removeIf(SqlAnalyzer::isDummyTable);
+            Map<String, Set<Op>> ordered = orderByAppearance(tables, fallback);
             return new SqlAnalysis(true, false, failed > 0 ? firstError : "", parsed + failed, failed,
-                    orderByAppearance(tables, fallback), columns, List.copyOf(routines));
+                    ordered, columns, List.copyOf(routines), SqlAnalysis.tentativeOf(ordered, certain));
         }
         Map<String, Set<Op>> guessed = new LinkedHashMap<>();
         // INSERT INTO a、UPDATE a、DELETE FROM a、MERGE INTO a のように、名前の直前の語で書き込みを推定する。
@@ -354,9 +359,10 @@ public final class SqlAnalyzer {
     /**
      * UPDATE で書き換える表。MySQL の複数テーブルの UPDATE（UPDATE a JOIN b SET ...）では、SET の列に付けた
      * 表の名前で書き換える表が決まる。表の名前を付けない列は、どの表の列かが SQL だけでは決まらないので、
-     * UPDATE の後ろに書いたすべての表を書き換える候補にする
+     * UPDATE の後ろに書いたすべての表を書き換える候補にする。候補にしただけの表の名前（キー）は tentative に入れる
      */
-    private static void updateTargets(Update upd, Map<String, Set<Op>> writes, Map<String, String> aliases) {
+    private static void updateTargets(Update upd, Map<String, Set<Op>> writes, Set<String> tentative,
+                                      Map<String, String> aliases) {
         List<Table> targets = new ArrayList<>();
         targets.add(upd.getTable());
         if (upd.getStartJoins() != null) {
@@ -384,13 +390,24 @@ public final class SqlAnalyzer {
         }
         if (unqualified) {
             for (Table t : targets) {
+                Map<String, Set<Op>> one = new LinkedHashMap<>();
+                addOp(one, t, Op.U, aliases);
+                for (String k : one.keySet()) {
+                    // SET の列にテーブルを付けて、書き換えると決まった表は候補にしない
+                    if (!writes.containsKey(k)) {
+                        tentative.add(k);
+                    }
+                }
                 addOp(writes, t, Op.U, aliases);
             }
         }
     }
 
-    private static void collect(Parsed parsed, Map<String, Set<Op>> tables, Map<String, Set<Clause>> columns,
-                                Set<String> routines) {
+    /**
+     * 文ごとにテーブルと操作、列、関数を集める。certain には、候補として足しただけではない（確定した）操作を入れる
+     */
+    private static void collect(Parsed parsed, Map<String, Set<Op>> tables, Map<String, Set<Op>> certain,
+                                Map<String, Set<Clause>> columns, Set<String> routines) {
         for (Statement st : parsed.statements()) {
             if (st instanceof net.sf.jsqlparser.statement.execute.Execute e && e.getName() != null) {
                 routines.add(e.getName());
@@ -420,6 +437,7 @@ public final class SqlAnalyzer {
             }
 
             Map<String, Set<Op>> writes = new LinkedHashMap<>();
+            Set<String> tentative = new HashSet<>();
             if (st instanceof Insert ins) {
                 addOp(writes, ins.getTable(), Op.C, aliases);
                 // MySQL の ON DUPLICATE KEY UPDATE と PostgreSQL の ON CONFLICT ... DO UPDATE は、行があれば更新する
@@ -428,7 +446,7 @@ public final class SqlAnalyzer {
                     addOp(writes, ins.getTable(), Op.U, aliases);
                 }
             } else if (st instanceof Update upd) {
-                updateTargets(upd, writes, aliases);
+                updateTargets(upd, writes, tentative, aliases);
             } else if (st instanceof Delete del) {
                 if (del.getTables() != null && !del.getTables().isEmpty()) {
                     for (Table t : del.getTables()) {
@@ -488,14 +506,24 @@ public final class SqlAnalyzer {
             for (String name : names) {
                 String display = restore(name, parsed.placeholders());
                 Set<Op> ops = tables.computeIfAbsent(display, k -> EnumSet.noneOf(Op.class));
+                Set<Op> sure = certain.computeIfAbsent(display, k -> EnumSet.noneOf(Op.class));
                 Set<Op> w = writes.get(key(name));
                 if (w == null) {
                     ops.add(Op.R);
+                    sure.add(Op.R);
                 } else {
                     ops.addAll(w);
+                    if (tentative.contains(key(name))) {
+                        // 書き換えるかが決まらない表も、書き換えないなら結合して読む表なので、読むことは確定とする
+                        ops.add(Op.R);
+                        sure.add(Op.R);
+                    } else {
+                        sure.addAll(w);
+                    }
                     // 書き込む表を、副問い合わせなどで読んでもいるとき
                     if (occurrences.getOrDefault(key(name), 0) > 1) {
                         ops.add(Op.R);
+                        sure.add(Op.R);
                     }
                 }
             }
@@ -511,6 +539,13 @@ public final class SqlAnalyzer {
                 }
                 if (!known) {
                     tables.computeIfAbsent(display, k -> EnumSet.noneOf(Op.class)).addAll(e.getValue());
+                    Set<Op> sure = certain.computeIfAbsent(display, k -> EnumSet.noneOf(Op.class));
+                    if (tentative.contains(e.getKey())) {
+                        tables.get(display).add(Op.R);
+                        sure.add(Op.R);
+                    } else {
+                        sure.addAll(e.getValue());
+                    }
                 }
             }
 

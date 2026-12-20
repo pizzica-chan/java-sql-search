@@ -628,6 +628,11 @@ final class WebServer {
             Map<String, Object> t = new LinkedHashMap<>();
             t.put("name", e.getKey());
             t.put("ops", SqlAnalysis.opsLabel(e.getValue()));
+            // SQL だけでは決まらず、候補として足した操作（画面で確定した操作と見分ける）
+            Set<SqlAnalysis.Op> tentative = a.tentativeOps(e.getKey());
+            if (!tentative.isEmpty()) {
+                t.put("tentative", SqlAnalysis.opsLabel(tentative));
+            }
             list.add(t);
         }
         return list;
@@ -671,9 +676,13 @@ final class WebServer {
             for (Map.Entry<String, Set<SqlAnalysis.Op>> e : s.analysis().tables().entrySet()) {
                 String key = SearchQuery.normalizeName(e.getKey());
                 display.putIfAbsent(key, e.getKey());
-                int[] c = counts.computeIfAbsent(key, k -> new int[5]);
+                int[] c = counts.computeIfAbsent(key, k -> new int[9]);
                 for (SqlAnalysis.Op op : SqlAnalysis.effectiveOps(e.getValue())) {
                     c[op.ordinal()]++;
+                }
+                // そのうち、候補として数えただけの文（c[5] から c[8]）
+                for (SqlAnalysis.Op op : s.analysis().tentativeOps(e.getKey())) {
+                    c[5 + op.ordinal()]++;
                 }
                 c[4]++;
             }
@@ -692,6 +701,15 @@ final class WebServer {
                     row.put("u", c[2]);
                     row.put("d", c[3]);
                     row.put("total", c[4]);
+                    Map<String, Object> tentative = new LinkedHashMap<>();
+                    for (SqlAnalysis.Op op : SqlAnalysis.Op.values()) {
+                        if (c[5 + op.ordinal()] > 0) {
+                            tentative.put(op.name().toLowerCase(java.util.Locale.ROOT), c[5 + op.ordinal()]);
+                        }
+                    }
+                    if (!tentative.isEmpty()) {
+                        row.put("tentative", tentative);
+                    }
                     rows.add(row);
                 });
         m.put("generation", snap.generation());
@@ -1446,11 +1464,16 @@ final class WebServer {
     /** CRUD 表の CSV。画面と同じく、名前の絞り込み（filter）と並べ替え（rowSort、desc）を使い、行数の上限は設けない。 */
     private String tablesCsv(Map<String, String> params) {
         StringBuilder sb = new StringBuilder("\uFEFF");
-        Csv.row(sb, List.of("テーブル", "C（作る）", "R（読む）", "U（更新する）", "D（削除する）", "文"));
+        Csv.row(sb, List.of("テーブル", "C（作る）", "R（読む）", "U（更新する）", "D（削除する）", "文",
+                "うち候補（どのテーブルか決まらない操作）"));
         for (Map<String, Object> row : tableRows(tables(params, Integer.MAX_VALUE), params)) {
+            List<String> tentative = new ArrayList<>();
+            if (row.get("tentative") instanceof Map<?, ?> t) {
+                t.forEach((op, n) -> tentative.add(String.valueOf(op).toUpperCase(Locale.ROOT) + " " + n));
+            }
             Csv.row(sb, List.of(String.valueOf(row.get("name")), String.valueOf(row.get("c")),
                     String.valueOf(row.get("r")), String.valueOf(row.get("u")), String.valueOf(row.get("d")),
-                    String.valueOf(row.get("total"))));
+                    String.valueOf(row.get("total")), String.join("、", tentative)));
         }
         return sb.toString();
     }
