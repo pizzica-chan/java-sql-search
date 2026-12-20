@@ -37,17 +37,23 @@ class DuplicatePropertiesTest {
                 </configuration>
                 """);
         write("a/src/main/resources/db.properties", "table=orders_a\n");
-        write("b/src/main/resources/db.properties", "table=orders_b\n");
+        write("b/src/main/resources/db.properties", "table=orders_b\nextra=items_b\n");
         write("app/src/main/resources/m/M.xml", """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-                <mapper namespace="m.M"><select id="find">SELECT id FROM ${table}</select></mapper>
+                <mapper namespace="m.M"><select id="find">SELECT id FROM ${table}</select>
+                <select id="other">SELECT id FROM ${extra}</select></mapper>
                 """);
         LoadResult r = MapperScanner.load(dir, null, false);
-        SqlStatement s = r.statements().get(0);
+        SqlStatement s = r.statements().stream().filter(x -> x.id().equals("find")).findFirst().orElseThrow();
         // 直す前は、黙って先に見つけたファイルの値だけを使っていた
         assertEquals(Set.of("orders_a", "orders_b"), s.analysis().tables().keySet(), r.warnings().toString());
         assertTrue(r.warnings().stream().anyMatch(w -> w.contains("当てはまるファイルが 2 個") && w.contains("table")),
                 r.warnings().toString());
+        // 先頭のファイル（a のもの）に無いキーは、ほかのファイルの値を使う
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("（a/src/main/resources/db.properties、b/")),
+                r.warnings().toString());
+        SqlStatement other = r.statements().stream().filter(x -> x.id().equals("other")).findFirst().orElseThrow();
+        assertEquals(Set.of("items_b"), other.analysis().tables().keySet(), r.warnings().toString());
     }
 }

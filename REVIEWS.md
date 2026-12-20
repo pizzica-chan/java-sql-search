@@ -770,3 +770,42 @@
     - 呼び出しの木を作るあいだ、木を使う要求が待つこと。検索と状態の取得は木を使わないので止まらない
     - 呼び出し元を 1 段さかのぼる一覧（`/api/trace`、影響範囲の `callersOf`）の件数の上限。件数はソースの呼び出しの数を超えず、打ち切ると漏れになる
     - `app.js` の関数の単体テスト、`Launcher` や `Cli` などのテスト、Maven Wrapper、enforcer、GitHub Actions の SHA での固定、ライブラリのバージョンの更新。Dependabot の pull request でバージョンを上げるときにまとめて見る
+
+## 2026-12-20 Issue #2 の対応とライブラリの更新のセルフレビュー
+
+- 観点: 調べ漏れ、技術的な正しさ、横展開
+- 範囲: 3f2fff8..37972cf の差分（37491f2、ef8f692、37972cf）の `src/main`、`app.js`、CI。テストのコード、README、CONTRIBUTING、bat は、差分がコードと合っているかだけを見た。画面は動かして確かめていない（`app.js` は構文と ES2020 の書き方だけを確かめた）
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果: 指摘 4 件。4 件とも直した（この記録と同じコミット）
+  - `<choose>` の一部の分岐にだけある `<bind>`（`<otherwise>` が無いか、`<bind>` の無い分岐がある）を、必ず bind する名前としていた。bind されないときに使う、同じ名前の引数の値が候補から漏れていた。`<if>` の中だけの `<bind>` と同じに扱う（`VariableTracer`、`BindAndForeachVariablesTest`）
+  - 古い形の switch 文（`case 1:`）で宣言した変数を、そのあとの case で使うと、同じ名前を別のブロックでも宣言していたときに型が決まらず、呼び出し元と呼び出しの木から漏れていた。switch 文の全体を変数の範囲にする（`Declarations.scopeOf`、`ShadowedLocalTest`）
+  - 正規表現の検索を 5 秒で打ち切ったとき、画面は知らせを出すだけで、前の検索の結果を表示したままだった。正しくない正規表現と同じように結果を消して知らせる。「条件を組み立てる」の件数の欄にも出す（`app.js`）
+  - mybatis-config.xml の `<properties>` で同じ名前のファイルが複数あるとき、先頭のファイルに無いキーはほかのファイルにあっても値を入れていなかった。はじめは直さないことにしたが、次の外部のレビューでも指摘されたので直した（`ConfigProperties`、`DuplicatePropertiesTest`）
+
+## 2026-12-21 外部のレビュー（a99568b..37972cf）の確認と対応
+
+- 観点: 調べ漏れ、技術的な正しさ、画面の動き、横展開
+- 範囲: 外部のレビューの指摘（Issue #2 の対応の残り、3f2fff8 の機能追加、ライブラリの更新）。指摘ごとに今のファイルで再現するかを確かめてから直した。指摘に無い所は見ていない。画面は動かして確かめていない（`app.js` は構文と ES2020 の書き方、SQL の色付けの正規表現は node で確かめた）
+- モデル: レビューは不明（外部）。確かめと対応は claude-opus-5-5（エフォート: 不明）
+- 結果: 次の 14 件にまとめて直し、6 件は直さない（この記録と同じコミット）
+  - 文の id を受け取るメソッドを、クラスの単純名で登録していたので、別のパッケージの同じ名前のクラスのメソッドを読んでいなかった。条件演算子の受け手（`(f ? cache : dao).list(...)`）も片方の型だけで選んでいた（`CallerFinder`、`IdWrapperOwnerTest`）
+  - 兄弟の分岐で同じ名前を使ったパターンの変数（`o instanceof UserMapper x`）は、先に書いた型にしていた（`Declarations.visiblePattern`、`ShadowedLocalTest`）
+  - ローカル変数の値に、使った所よりあとの代入も入れていた（`id = "m.A.find"; selectOne(id); id = "m.B.find";` で、前の呼び出しの id が B になり、A の呼び出し元が漏れた）。繰り返しの中で使った所よりあとに入れた値は、逆に候補に入れていなかった（`ExprEvaluator`、`VariableTracer`、`Declarations.loopCarried`、`ShadowedLocalTest`、`BindAndForeachVariablesTest`）
+  - 動的 SQL の分岐の組み合わせが 16 通りを超えて、どの分岐も入るが組み合わせの一部だけを構文解析したとき、警告を出していなかった（`SqlResolver`、`BranchCoverageTest`）
+  - 呼び出しの木を作り終えるのを待つ要求が 4 つあると、HTTP のスレッドが埋まり、検索と状態の取得も待っていた。要求ごとにスレッドを使う（`WebServer`）
+  - 画面: 読み込みを始める要求の応答を待つあいだは、読み込みを重ねて始められた。ほかのタブで読み込み直したフォルダのテーブルの候補を、いまのフォルダの候補として使っていた。Enter と履歴からの検索は応答の前に古い誤りの表示を見て履歴に足すかを決めていた。CRUD 表で確定 9 件と候補 1 件を「10?」と表示していた（「9+1?」にした）。`"名前"`、`` `名前` ``、`$$` の文字列、MySQL の `#` のコメントの中の `?` と `:name`、PostgreSQL の `?|` と `?&` をプレースホルダの色にしていた。履歴の最後の 1 件を消すとフォーカスが外れた（`app.js`）
+  - Wrapper の受け手を変数の名前だけで判断していたので、`var w = new QueryWrapper<>(); w.apply(sql);` を見ず、`updateService.apply(x)` を Wrapper としていた。宣言の型と初期値で判断する（`WrapperSql`、`WrapperSqlTest`）
+  - SQL ビルダーを `this.sql` やキャストで補助メソッドに渡すと、補助メソッドの中の句を入れず、注記も出していなかった（`SqlBuilderRenderer`、`ProviderHelpersTest`）
+  - YAML の `mybatis-plus.configuration: { map-underscore-to-camel-case: false }` と `<<: *base` を読まずに、列の名前の作り方を既定のままにしていた（`MybatisPlusConfig`、`ConfigProperties`、`MybatisPlusYamlTest`）
+  - シンボリックリンクの先が読み込むフォルダの中のほかの場所と同じだと、同じファイルを 2 回読んでいた（`MapperScanner`、`FileFormatsTest`）
+  - `INSERT ALL` で同じテーブルに何回も INTO すると、読まないテーブルを R にしていた。`DROP TABLE a, a` も同じ（`SqlAnalyzer`、`SqlAnalyzerTest`）
+  - DOCTYPE のエンティティの警告を、コメントと CDATA の中の `&cols;` でも出していた。ほかのファイルを指すエンティティ（このアプリは読まずに空にする）にも「置き換えて表示します」と書いていた。値の中の `]>` と、英字でない名前も見落としていた（`MapperScanner`、`DoctypeEntityTest`）
+  - Dependabot が JSqlParser と JavaParser の更新と、メジャーバージョンの更新を、ほかの更新と 1 つの pull request にまとめていた（`.github/dependabot.yml`）
+  - README: `-update:` で候補の文も除くこと、ほかのファイルを指すエンティティの扱いを書いた
+  - 直さないもの:
+    - SQL の全体を組み合わせの数 × `${...}` のほかの値の数だけ構文解析すること。ほかの値はプロファイルごとの値で、数が少ない。減らすと漏れになる
+    - MySQL の `UPDATE users u JOIN orders o SET total = 1` の `total` を、どちらのテーブルの列にもせず「?.total」にすること。README に書いた仕様で、`set:total` で見つかる。両方のテーブルの列の候補にするには、列にも「候補」の区別が要り、検索と表の作りを変える
+    - SQL ビルダーの StringBuilder や List を受け取る補助メソッドで句が落ちること。どの書き方を指すかを今のファイルで再現できなかった
+    - 検索の履歴をフォルダごとに分けないこと。検索の条件はフォルダを問わず使え、件数には上限（`HISTORY_MAX`）がある。続けて入力した検索を 1 件にまとめることも、入力の途中の検索を履歴に残さないための作り
+    - mybatis-config.xml と Spring の XML の DOCTYPE のエンティティ。SQL の文を書くファイルではない
+    - JSqlParser の非推奨の API、Maven Wrapper。動作には影響しないので、次に依存するライブラリを上げるときに見る

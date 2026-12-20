@@ -119,9 +119,20 @@ final class ConfigProperties {
                     if (p == null) {
                         continue;
                     }
-                    for (String name : loaded.stringPropertyNames()) {
+                    for (String name : p.stringPropertyNames()) {
                         String v = p.getProperty(name);
-                        if (v != null && !v.equals(loaded.getProperty(name))) {
+                        if (!loaded.containsKey(name)) {
+                            // 先頭のファイルに無いキーはほかのファイルの値を使う
+                            if (values.putIfAbsent(name, v) != null && !values.get(name).equals(v)) {
+                                List<String> list = alternatives.computeIfAbsent(name, k -> new ArrayList<>());
+                                if (!list.contains(v)) {
+                                    list.add(v);
+                                }
+                            }
+                            if (!differs.contains(name)) {
+                                differs.add(name);
+                            }
+                        } else if (!v.equals(loaded.getProperty(name))) {
                             List<String> list = alternatives.computeIfAbsent(name, k -> new ArrayList<>());
                             if (!list.contains(v)) {
                                 list.add(v);
@@ -137,7 +148,7 @@ final class ConfigProperties {
                                 .collect(java.util.stream.Collectors.joining("、"))
                         + "）。どれを使うかは実行するときのクラスパスで決まるので、先頭のファイルの値を使いました"
                         + (differs.isEmpty() ? "（ほかのファイルとの値の違いはありません）。"
-                                : "。値が違う " + String.join("、", differs)
+                                : "。値が違うか、先頭のファイルに無い " + String.join("、", differs)
                                         + " は、ほかのファイルの値を入れた SQL のテーブルと列も、検索と表に含めます。"));
             }
         }
@@ -176,7 +187,9 @@ final class ConfigProperties {
                 loaded = loadYaml(file);
                 all = new LinkedHashMap<>(yamlValues);
                 // 1 つのファイルの中で値が違う（--- で区切ったプロファイルごとの値）か、読まない書き方（{ } など）で書いた
-                for (String key : yamlUnread) {
+                for (String unread : yamlUnread) {
+                    // 「<<: *base」（ほかのマップを取り込むキー）は、取り込む先のキーの値を読まなかったことにする
+                    String key = unread.endsWith(".<<") ? unread.substring(0, unread.length() - 3) : unread;
                     mybatisPlus.unreadYamlKey(key, root.relativize(file).toString());
                     if (!bootstrap && !yamlValues.containsKey(key) && isSpringKey(key)) {
                         warn.accept(root.relativize(file) + ": " + key + " を読まない書き方（{ }、[ ]、|、アンカーなど）で"

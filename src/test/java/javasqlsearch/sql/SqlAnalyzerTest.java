@@ -272,6 +272,20 @@ class SqlAnalyzerTest {
     }
 
     @Test
+    void sameTableInSeveralIntoIsNotRead() {
+        // 条件で同じテーブルに振り分ける INSERT ALL。INTO を何回書いても、そのテーブルは読まない
+        SqlAnalysis a = analyze("INSERT ALL WHEN v > 1 THEN INTO t (x) VALUES (v) WHEN v > 2 THEN INTO t (x) VALUES (v) "
+                + "SELECT v FROM src", "INSERT");
+        assertTrue(a.parsed() && !a.heuristic(), a.error());
+        assertEquals("t(C), src(R)", a.tablesLabel());
+        // 副問い合わせで読めば、読むテーブルにもする
+        SqlAnalysis read = analyze("INSERT ALL INTO t (x) VALUES (v) INTO t (x) VALUES (v) "
+                + "SELECT v FROM src WHERE v NOT IN (SELECT x FROM t)", "INSERT");
+        assertEquals("t(CR), src(R)", read.tablesLabel());
+        assertEquals("a(D)", analyze("DROP TABLE a, a", "DELETE").tablesLabel());
+    }
+
+    @Test
     void sameWithNameInSiblingSubqueriesIsUndetermined() {
         SqlAnalysis a = analyze("SELECT x.id FROM (WITH t AS (SELECT id FROM a_t) SELECT t.id FROM t) x "
                 + "JOIN (WITH t AS (SELECT id FROM b_t) SELECT t.id FROM t WHERE t.id > 0) y ON x.id = y.id", "SELECT");

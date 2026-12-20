@@ -59,6 +59,24 @@ final class SqlBuilderRenderer {
     }
 
     /**
+     * ビルダーを入れた変数の名前として読む式の名前。sql、this.sql、(SQL) sql、(sql) の sql。ほかの式は null
+     */
+    private static String builderName(Expression e) {
+        while (e instanceof com.github.javaparser.ast.expr.EnclosedExpr || e instanceof com.github.javaparser.ast.expr.CastExpr) {
+            e = e instanceof com.github.javaparser.ast.expr.EnclosedExpr en ? en.getInner()
+                    : ((com.github.javaparser.ast.expr.CastExpr) e).getExpression();
+        }
+        if (e instanceof com.github.javaparser.ast.expr.NameExpr n) {
+            return n.getNameAsString();
+        }
+        if (e instanceof com.github.javaparser.ast.expr.FieldAccessExpr f
+                && f.getScope() instanceof com.github.javaparser.ast.expr.ThisExpr) {
+            return f.getNameAsString();
+        }
+        return null;
+    }
+
+    /**
      * SQL ビルダーの呼び出しを、書いた順に並べる。ビルダーを引数に渡したメソッド
      * （{@code addConditions(sql, p)} のような、共通の条件を足すメソッド）と、ビルダーを返すメソッド
      * （{@code SqlParts.base("users").WHERE(...)} の {@code base}）の中の呼び出しも、呼んだ位置に入れる。
@@ -82,8 +100,17 @@ final class SqlBuilderRenderer {
             while (root instanceof MethodCallExpr mc && mc.getScope().isPresent()) {
                 root = mc.getScope().get();
             }
-            if (root instanceof com.github.javaparser.ast.expr.NameExpr n) {
-                builderVars.add(n.getNameAsString());
+            String name = builderName(root);
+            if (name != null) {
+                builderVars.add(name);
+            }
+        }
+        // SQL sql = new SQL().SELECT(...) のように、ビルダーを作って入れた変数
+        for (com.github.javaparser.ast.body.VariableDeclarator v
+                : scope.findAll(com.github.javaparser.ast.body.VariableDeclarator.class)) {
+            if (isBuilderType(v.getTypeAsString())
+                    || v.getInitializer().map(i -> i.toString().startsWith("new SQL(")).orElse(false)) {
+                builderVars.add(v.getNameAsString());
             }
         }
         for (MethodCallExpr call : scope.findAll(MethodCallExpr.class, m -> !METHODS.contains(m.getNameAsString())
@@ -94,7 +121,7 @@ final class SqlBuilderRenderer {
             // ログに書くだけの呼び出し（log.debug(sql)）は除く
             boolean logging = call.getScope().map(x -> LOGGER.matcher(x.toString()).matches()).orElse(false);
             boolean passesBuilderVar = !logging && call.getArguments().stream().anyMatch(a ->
-                    a instanceof com.github.javaparser.ast.expr.NameExpr n && builderVars.contains(n.getNameAsString()));
+                    builderVars.contains(builderName(a)));
             if (depth >= 3) {
                 // 補助メソッドをたどる深さの上限。ビルダーを渡した呼び出しの中で足した句は入らない
                 if (passesBuilderVar) {
@@ -160,7 +187,7 @@ final class SqlBuilderRenderer {
             return false;
         }
         for (int i = 0; i < call.getArguments().size(); i++) {
-            if (call.getArgument(i) instanceof NameExpr && isBuilderType(md.getParameter(i).getType().asString())) {
+            if (builderName(call.getArgument(i)) != null && isBuilderType(md.getParameter(i).getType().asString())) {
                 return true;
             }
         }

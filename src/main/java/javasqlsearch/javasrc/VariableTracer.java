@@ -102,8 +102,9 @@ public final class VariableTracer {
         this.types = new ExprEvaluator(sources);
     }
 
-    /** 条件付きの SQL に残した bind のコメント（BIND 名前 = 式）と、if の始まりと終わり */
-    private static final Pattern BIND = Pattern.compile("/\\*BIND (\\S+) = (.*?)\\*/|/\\*(IF) .*?\\*/|/\\*(END IF)\\*/");
+    /** 条件付きの SQL に残した bind のコメント（BIND 名前 = 式）と、if と choose の始まりと終わり、choose の分岐の始まり */
+    private static final Pattern BIND = Pattern.compile(
+            "/\\*BIND (\\S+) = (.*?)\\*/|/\\*(IF|WHEN) .*?\\*/|/\\*(END IF|CHOOSE|OTHERWISE|END CHOOSE)\\*/");
     /** 条件付きの SQL に残した foreach のコメントと、その終わり */
     private static final Pattern FOREACH = Pattern.compile("/\\*FOREACH([^*]*)\\*/|/\\*END FOREACH\\*/");
     private static final Pattern FOREACH_ATTR = Pattern.compile("(collection|item|index)=\"([^\"]*)\"");
@@ -116,10 +117,25 @@ public final class VariableTracer {
      * 文の中の bind と foreach で作る名前。MyBatis は ${...} の名前を、mapper の引数より先にこれらの名前で探す。
      *
      * @param binds   bind の名前と value の式。同じ名前の bind が choose の分岐ごとにあれば、そのすべての式
-     * @param partial if の中にだけある bind の名前。if が偽なら bind されず、同じ名前の引数の値になる
+     * @param partial 条件によっては bind されない名前（if の中や、choose の一部の分岐にだけある bind）。bind されなければ、
+     *                同じ名前の引数の値になる
      * @param loops   foreach の item と index の名前と、foreach の collection（item か index か）
      */
     private record LocalNames(Map<String, List<String>> binds, Set<String> partial, Map<String, String> loops) {
+    }
+
+    /**
+     * bind を集めるときの、開いている if か choose。branches は必ず bind する名前の集まりで、if と文の全体は 1 つ、
+     * choose は分岐ごとに 1 つ。otherwise は choose に otherwise があったか
+     */
+    private record BindScope(boolean choose, List<Set<String>> branches, boolean[] otherwise) {
+        BindScope(boolean choose) {
+            this(choose, new ArrayList<>(List.of(new HashSet<>())), new boolean[1]);
+        }
+
+        Set<String> current() {
+            return branches.get(branches.size() - 1);
+        }
     }
 
     /**
@@ -129,26 +145,47 @@ public final class VariableTracer {
      */
     private static LocalNames localNames(String sql) {
         Map<String, List<String>> binds = new HashMap<>();
-        Set<String> unconditional = new HashSet<>();
+        // 開いている if と choose ごとの、必ず bind する名前。choose は分岐ごとに 1 つ持つ。いちばん下は文の全体
+        java.util.Deque<BindScope> scopes = new java.util.ArrayDeque<>();
+        scopes.push(new BindScope(false));
         Matcher b = BIND.matcher(sql);
-        int ifDepth = 0;
         while (b.find()) {
-            if (b.group(3) != null) {
-                ifDepth++;
-            } else if (b.group(4) != null) {
-                ifDepth = Math.max(0, ifDepth - 1);
-            } else {
+            String mark = b.group(3) != null ? b.group(3) : b.group(4);
+            if (mark == null) {
                 List<String> values = binds.computeIfAbsent(b.group(1), k -> new ArrayList<>());
                 if (!values.contains(b.group(2).strip())) {
                     values.add(b.group(2).strip());
                 }
-                if (ifDepth == 0) {
-                    unconditional.add(b.group(1));
+                scopes.peek().current().add(b.group(1));
+            } else if (mark.equals("IF") || mark.equals("CHOOSE")) {
+                scopes.push(new BindScope(mark.equals("CHOOSE")));
+            } else if (mark.equals("WHEN") || mark.equals("OTHERWISE")) {
+                if (scopes.size() > 1 && scopes.peek().choose()) {
+                    scopes.peek().branches().add(new HashSet<>());
+                    scopes.peek().otherwise()[0] |= mark.equals("OTHERWISE");
+                }
+            } else if (scopes.size() > 1) {
+                // if の中の bind は、if が偽なら bind されない。choose は otherwise があり、すべての分岐で bind する名前だけ
+                // 必ず bind する
+                BindScope closed = scopes.pop();
+                if (closed.choose() && closed.otherwise()[0]) {
+                    Set<String> every = null;
+                    // 1 つめは CHOOSE と最初の WHEN のあいだで、分岐ではない
+                    for (Set<String> branch : closed.branches().subList(1, closed.branches().size())) {
+                        if (every == null) {
+                            every = new HashSet<>(branch);
+                        } else {
+                            every.retainAll(branch);
+                        }
+                    }
+                    if (every != null) {
+                        scopes.peek().current().addAll(every);
+                    }
                 }
             }
         }
         Set<String> partial = new HashSet<>(binds.keySet());
-        partial.removeAll(unconditional);
+        partial.removeAll(scopes.getLast().current());
         Map<String, String> loops = new HashMap<>();
         Map<String, Boolean> outside = new HashMap<>();
         Matcher f = FOREACH.matcher(sql);
@@ -294,7 +331,8 @@ public final class VariableTracer {
                         relativePath, line);
             }
             // choose の分岐ごとに同じ名前の bind があれば、どれが使われるかは条件で決まるので、すべての値を候補にする。
-            // if の中にだけある bind は、if が偽なら同じ名前の引数の値になるので、引数の値も候補にする
+            // 条件によっては bind されない名前（if の中や choose の一部の分岐にだけある bind）は、bind されなければ同じ名前の
+            // 引数の値になるので、引数の値も候補にする
             List<SqlVariable.Site> sites = new ArrayList<>();
             List<String> notes = new ArrayList<>();
             String param = "";
@@ -317,11 +355,11 @@ public final class VariableTracer {
                 sites.addAll(p.sites());
                 if (p.sites().isEmpty()) {
                     sites.add(new SqlVariable.Site(relativePath, line, "<bind name=\"" + root + "\">", root,
-                            Kind.UNKNOWN, List.of(), "if が偽のときの値はたどれませんでした", "", 0));
+                            Kind.UNKNOWN, List.of(), "bind されないときの値はたどれませんでした", "", 0));
                 }
                 param = param.isEmpty() ? p.param() : param;
-                notes.add("<bind name=\"" + root + "\"> は if の中にだけあるので、if が偽のときに使う、同じ名前の引数の値も"
-                        + "候補にしました。");
+                notes.add("<bind name=\"" + root + "\"> は条件によっては bind されない（if の中か、choose の一部の分岐にだけある）"
+                        + "ので、bind されないときに使う、同じ名前の引数の値も候補にしました。");
             }
             return new SqlVariable(name, param, String.join("", notes), sites);
         }
@@ -1368,7 +1406,7 @@ public final class VariableTracer {
     /**
      * 使った場所 use より前で、ローカル変数 v に入れた値の候補。use まで必ず通る場所で最後に入れた値（宣言の値か、
      * use を囲むブロックに書いた = の値）と、そのあとで if などの中で入れた値を返す（String t = "x"; t = "y"; なら "y"、
-     * if と else で入れたなら両方）
+     * if と else で入れたなら両方）。use と同じ繰り返しの中で use よりあとに入れた値も、次の回で使うので返す
      */
     private static List<Expression> valuesBefore(VariableDeclarator v, List<AssignExpr> assigns, Node use) {
         long at = position(use);
@@ -1389,7 +1427,8 @@ public final class VariableTracer {
         }
         for (AssignExpr a : assigns) {
             long p = position(a);
-            if (p < at && p > lastAt) {
+            // use よりあとでも、use と同じ繰り返しの中なら、前の回で入れた値を use で使う
+            if (p < at && p > lastAt || p > at && Declarations.loopCarried(a, use, scopeOf(v))) {
                 out.add(a.getValue());
             }
         }

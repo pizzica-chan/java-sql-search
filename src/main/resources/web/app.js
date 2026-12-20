@@ -283,17 +283,24 @@ async function startLoad(folder) {
     $('folder').focus();
     return;
   }
+  // 読み込みを始める要求を送ったときから、重ねて始めないようにする（応答を待つあいだに Enter を続けて押しても送らない）
+  ui.loading = true;
   try {
-    await api('load', { folder }, 'POST');
-  } catch (e) {
-    toast(e.message, true);
-    return;
+    try {
+      await api('load', { folder }, 'POST');
+    } catch (e) {
+      toast(e.message, true);
+      return;
+    }
+    showLoading(true, '読み込みを始めています');
+    await pollLoad();
+  } finally {
+    ui.loading = false;
   }
-  showLoading(true, '読み込みを始めています');
-  await waitForLoad();
 }
 
 async function waitForLoad() {
+  if (ui.loading) return;
   ui.loading = true;
   try {
     await pollLoad();
@@ -358,13 +365,17 @@ async function browseFolder() {
 let searchTimer = null;
 function scheduleSearch(delay = 150) {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(runSearch, delay);
+  searchTimer = setTimeout(() => runSearch(), delay);
 }
 
-async function runSearch() {
+/**
+ * 検索して結果を表示する。履歴には、条件に誤りが無いと分かってから足す。record が true なら（Enter や履歴から戻したとき）
+ * すぐに足し、そうでなければ入力が落ち着いてから足す
+ */
+async function runSearch(record = false) {
   clearTimeout(searchTimer);
+  clearTimeout(historyTimer);
   saveHash();
-  scheduleHistory();
   renderActiveFilters();
   if (!ui.generation) {
     renderEmpty();
@@ -376,8 +387,13 @@ async function runSearch() {
   try {
     r = await api('search', searchParams());
   } catch (e) {
-    if (seq === ui.searchSeq) toast(e.message, true);
-    return;
+    if (seq !== ui.searchSeq) return;
+    if (e.status !== 422) {
+      toast(e.message, true);
+      return;
+    }
+    // 正規表現の検索を時間の上限で打ち切った。正しくない正規表現と同じように、前の結果を消して知らせる
+    r = { generation: ui.generation, error: e.message };
   }
   if (seq !== ui.searchSeq) return; // あとから送った検索の結果を優先する
   if (r.generation !== ui.generation) {
@@ -385,7 +401,7 @@ async function runSearch() {
     const s = await refreshState();
     ui.generation = s.generation || 0;
     $('folder').value = s.root || $('folder').value;
-    return runSearch();
+    return runSearch(record);
   }
   const err = $('search-error');
   if (r.error) {
@@ -409,6 +425,8 @@ async function runSearch() {
     return;
   }
   err.hidden = true;
+  if (record) recordHistory();
+  else scheduleHistory();
   ui.hits = r.hits;
   ui.total = r.total;
   renderDetailScope();
@@ -604,7 +622,9 @@ function renderTables() {
     // そのうち、候補として数えただけの文の数
     const maybe = (row.tentative && row.tentative[k]) || 0;
     return el('td', { class: 'num' }, el('button', {
-      type: 'button', class: 'count op-' + label + (maybe ? ' has-tentative' : ''), text: maybe ? `${n}?` : String(n),
+      // 確定した文の数と、候補として数えた文の数を分けて書く（9+1?。すべて候補なら 1?）
+      type: 'button', class: 'count op-' + label + (maybe ? ' has-tentative' : ''),
+      text: !maybe ? String(n) : maybe < n ? `${n - maybe}+${maybe}?` : `${n}?`,
       title: `${row.name} を${opsTitle(label)}文 ${n} 件に絞り込む（${kind}:${row.name}）`
         + (maybe ? `\nうち ${maybe} 件は${opsTitle(label)}かもしれない文です。${TENTATIVE_NOTE}` : ''),
       act: { kind: 'table', name: row.name, click: kind },
@@ -1149,9 +1169,8 @@ async function ensureSchema() {
   } catch (e) {
     return;
   }
-  // 候補を読んでいるあいだに読み込み直したら、古いフォルダの候補は使わない
-  if (generation !== ui.generation) return;
-  r.generation = generation;
+  // 候補を読んでいるあいだに読み込み直したときと、ほかのタブで読み込み直したフォルダの候補が返ったときは使わない
+  if (generation !== ui.generation || r.generation !== generation) return;
   ui.schema = r;
   $('schema-tables').replaceChildren(...r.tables.map((t) => el('option', { value: t.name })));
 }
@@ -1606,7 +1625,11 @@ async function countBuilder(seq) {
     $('b-count').textContent = `${label}: ${all.total} 件`;
     $('b-count').classList.toggle('zero', all.total === 0);
   } catch (e) {
-    if (seq === builderCountSeq) $('b-count').textContent = '';
+    // 正規表現の検索を時間の上限で打ち切ったときは、そのことを件数の代わりに出す
+    if (seq === builderCountSeq) {
+      $('b-count').textContent = e.status === 422 ? e.message : '';
+      $('b-count').classList.toggle('zero', e.status === 422);
+    }
   }
 }
 
@@ -4484,8 +4507,9 @@ const SQL_KEYWORDS = new Set((
   'DEFAULT CONFLICT DO NOTHING DUPLICATE KEY IGNORE REPLACE TOP').split(' '));
 
 // 4 番目の組はプレースホルダ。MyBatis の #{...}、JDBC と MyBatis-Plus の ?、JPA の ?1 と :name。
-// PostgreSQL の型の変換（::int）の「:」は、プレースホルダにしない
-const SQL_RE = /(\/\*[\s\S]*?(?:\*\/|$))|(--[^\n]*)|('(?:[^']|'')*'?)|(#\{[^}]*\}?|\?\d*|(?<!:):[\p{L}_][\p{L}\p{N}_]*)|(\$\{[^}]*\}?)|(&[#\w]+;)|(\d+(?:\.\d+)?)(?![\p{L}\p{N}_])|([\p{L}_][\p{L}\p{N}_$]*)|(\s+)|([\s\S])/uy;
+// PostgreSQL の型の変換（::int）の「:」と、JSON の演算子（?|、?&）の「?」は、プレースホルダにしない。
+// MySQL の # のコメント、PostgreSQL の $$ で囲んだ文字列、"名前" と `名前` は、中の ? や :name をプレースホルダにしない
+const SQL_RE = /(\/\*[\s\S]*?(?:\*\/|$))|(--[^\n]*|(?<![\p{L}\p{N}_$&])#(?!\{)[^\n]*)|('(?:[^']|'')*'?|\$\$[\s\S]*?(?:\$\$|$))|(#\{[^}]*\}?|\?(?![|&])\d*|(?<!:):[\p{L}_][\p{L}\p{N}_]*)|(\$\{[^}]*\}?)|(&[#\w]+;)|(\d+(?:\.\d+)?)(?![\p{L}\p{N}_])|([\p{L}_][\p{L}\p{N}_$]*|"(?:[^"]|"")*"?|`[^`]*`?)|(\s+)|([\s\S])/uy;
 const ANNOTATION_RE = /^\/\*(?:IF |END (?:IF|INCLUDE|CHOOSE|FOREACH)\*\/|INCLUDE |CHOOSE\*\/|WHEN |OTHERWISE\*\/|FOREACH|BIND |SELECTKEY)/;
 
 /** SQL を字句に分ける。text の start から end までを対象にする */
@@ -5058,7 +5082,7 @@ function saveSearchHistory(list) {
   }
 }
 
-/** いまの検索の条件を履歴の先頭に足す。検索欄が空のときと、条件に誤りがあるときは足さない */
+/** いまの検索の条件を履歴の先頭に足す。検索欄が空のときは足さない。条件に誤りが無いと分かってから呼ぶ（{@link runSearch}） */
 function recordHistory() {
   clearTimeout(historyTimer);
   const q = $('q').value.trim();
@@ -5100,6 +5124,8 @@ function openHistory(focus = 0) {
   const list = searchHistory();
   if (!list.length) {
     toast('検索の履歴はまだありません。検索すると、ここに残ります。');
+    // 最後の 1 件を消してメニューを閉じたときも、フォーカスを履歴のボタンに戻す
+    $('history-btn').focus();
     return;
   }
   const items = list.map((x) => {
@@ -5129,8 +5155,7 @@ function applyHistory(hash) {
   history.replaceState(null, '', location.pathname + '#' + hash);
   restoreHash();
   closeViewer();
-  runSearch();
-  recordHistory();
+  runSearch(true);
   $('q').focus();
 }
 
@@ -5248,13 +5273,13 @@ function bindEvents() {
     if (e.key === 'ArrowDown' && e.altKey) { e.preventDefault(); openHistory(); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); moveSelection(-1); }
-    else if (e.key === 'Enter') { e.preventDefault(); runSearch(); recordHistory(); }
+    else if (e.key === 'Enter') { e.preventDefault(); runSearch(true); }
     else if (e.key === 'Escape' && $('q').value) { e.preventDefault(); $('q').value = ''; runSearch(); }
   });
   for (const b of $('mode').querySelectorAll('button')) {
     b.addEventListener('click', () => { setMode(b.dataset.mode); runSearch(); });
   }
-  for (const id of ['opt-case', 'opt-word', 'opt-ids']) $(id).addEventListener('change', runSearch);
+  for (const id of ['opt-case', 'opt-word', 'opt-ids']) $(id).addEventListener('change', () => runSearch());
   for (const t of TYPES) {
     typeChip(t).addEventListener('click', (e) => {
       const chip = typeChip(t);

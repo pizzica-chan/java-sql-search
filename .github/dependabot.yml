@@ -1,4 +1,4 @@
-# 依存するライブラリ（Maven）と GitHub Actions の新しい版を、月に 1 回まとめて pull request にする
+# 依存するライブラリ（Maven）と GitHub Actions の新しいバージョンを、月に 1 回まとめて pull request にする
 version: 2
 updates:
   - package-ecosystem: maven
@@ -6,8 +6,12 @@ updates:
     schedule:
       interval: monthly
     groups:
+      # SQL と Java を読むライブラリ（JSqlParser と JavaParser）は、上げると読み取りの結果が変わることがあるので、
+      # ほかと分けて 1 つずつ pull request にする。メジャーバージョンを上げる更新も分ける
       maven:
         patterns: ['*']
+        exclude-patterns: ['com.github.jsqlparser:*', 'com.github.javaparser:*']
+        update-types: ['minor', 'patch']
     ignore:
       # テストで、展開した SQL を比べる相手。展開と警告は MyBatis 3.5 の動き（3.6 で空白の入れ方が変わる）に合わせている
       - dependency-name: org.mybatis:mybatis

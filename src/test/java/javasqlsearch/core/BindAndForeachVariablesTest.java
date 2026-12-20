@@ -38,6 +38,7 @@ class BindAndForeachVariablesTest {
                 <?xml version="1.0" encoding="UTF-8"?>
                 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
                 <mapper namespace="com.example.AMapper">
+                  <select id="loopTable">SELECT id FROM ${t}</select>
                   <select id="bindLiteral">
                     <bind name="tbl" value="'bound_t'"/>
                     SELECT id FROM ${tbl}
@@ -54,6 +55,19 @@ class BindAndForeachVariablesTest {
                     <choose>
                       <when test="old"><bind name="t" value="'archive_t'"/></when>
                       <otherwise><bind name="t" value="'users_t'"/></otherwise>
+                    </choose>
+                    SELECT id FROM ${t}
+                  </select>
+                  <select id="bindChooseNoOtherwise">
+                    <choose>
+                      <when test="old"><bind name="t" value="'archive_t'"/></when>
+                    </choose>
+                    SELECT id FROM ${t}
+                  </select>
+                  <select id="bindChooseSomeBranches">
+                    <choose>
+                      <when test="old"><bind name="t" value="'archive_t'"/></when>
+                      <otherwise>/* bind しない */</otherwise>
                     </choose>
                     SELECT id FROM ${t}
                   </select>
@@ -77,7 +91,10 @@ class BindAndForeachVariablesTest {
                     List<Object> bindParam(@Param("table") String table);
                     List<Object> bindExpr(@Param("year") int year);
                     List<Object> bindChoose(@Param("old") boolean old);
+                    List<Object> bindChooseNoOtherwise(@Param("old") boolean old, @Param("t") String t);
+                    List<Object> bindChooseSomeBranches(@Param("old") boolean old, @Param("t") String t);
                     List<Object> bindInIf(@Param("old") boolean old, @Param("t") String t);
+                    List<Object> loopTable(@Param("t") String t);
                     List<Object> loop(@Param("cols") List<String> cols, @Param("c") String c);
                 }
                 """);
@@ -91,8 +108,17 @@ class BindAndForeachVariablesTest {
                         m.bindParam("param_t");
                         m.bindExpr(2024);
                         m.bindChoose(true);
+                        m.bindChooseNoOtherwise(false, "param_t");
+                        m.bindChooseSomeBranches(false, "param_t");
                         m.bindInIf(false, "param_t");
                         m.loop(List.of("x"), "sort_col");
+                    }
+                    void g() {
+                        String t = "first_t";
+                        for (int i = 0; i < 2; i++) {
+                            m.loopTable(t);
+                            t = "second_t";
+                        }
                     }
                 }
                 """);
@@ -107,6 +133,12 @@ class BindAndForeachVariablesTest {
     private static List<String> values(SqlVariable v) {
         return v.sites().stream().filter(s -> s.kind() == SqlVariable.Kind.CONSTANT)
                 .flatMap(s -> s.values().stream()).toList();
+    }
+
+    @Test
+    void valueAssignedLaterInTheSameLoop() {
+        // 繰り返しの 2 回目は前の回の最後に入れた値を渡す
+        assertEquals(List.of("first_t", "second_t"), values(variable("loopTable", "t")));
     }
 
     @Test
@@ -139,6 +171,16 @@ class BindAndForeachVariablesTest {
         assertEquals(List.of("archive_t", "users_t"), values(v));
         assertTrue(v.note().contains("2 か所"), v.note());
         assertEquals("${t}(R), archive_t(R), users_t(R)", byId.get("bindChoose").tables());
+    }
+
+    @Test
+    void bindInSomeChooseBranchesAlsoUsesTheParameter() {
+        // otherwise が無いか、bind しない分岐があれば、bind されずに ${t} が引数 t の値になることがある
+        for (String id : List.of("bindChooseNoOtherwise", "bindChooseSomeBranches")) {
+            SqlVariable v = variable(id, "t");
+            assertEquals(List.of("archive_t", "param_t"), values(v), id);
+            assertEquals("${t}(R), archive_t(R), param_t(R)", byId.get(id).tables(), id);
+        }
     }
 
     @Test

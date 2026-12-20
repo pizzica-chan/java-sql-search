@@ -574,11 +574,17 @@ public final class MapperScanner {
             warnings.add(relative + ": DOCTYPE がありません。MyBatis は mapper XML を DTD で検証するので、"
                     + "DOCTYPE の無いファイルは読み込みでエラーになります");
         }
-        List<String> entities = usedEntities(text);
+        List<String> entities = usedEntities(text, false);
         if (!entities.isEmpty()) {
             warnings.add(relative + ": DOCTYPE で定義したエンティティ（" + String.join("、", entities.stream()
                     .map(n -> "&" + n + ";").toList()) + "）を使っています。ここでは定義した文字に置き換えて表示しますが、"
                     + "MyBatis 3.5.17 以降はこのエンティティを置き換えずに取り除くので、実行する SQL ではこの部分が空になります");
+        }
+        List<String> external = usedEntities(text, true);
+        if (!external.isEmpty()) {
+            warnings.add(relative + ": DOCTYPE でほかのファイルを指したエンティティ（" + String.join("、", external.stream()
+                    .map(n -> "&" + n + ";").toList()) + "）を使っています。このアプリはほかのファイルを読まないので、"
+                    + "この部分を空にして表示しています");
         }
         String namespace = node.attr("namespace") == null ? "" : node.attr("namespace").trim();
         if (namespace.isEmpty()) {
@@ -587,20 +593,53 @@ public final class MapperScanner {
         return new Mapper(file, relative, namespace, node, text.split("\\r\\n|\\n|\\r", -1));
     }
 
-    /** DOCTYPE の中で定義した一般のエンティティ（&lt;!ENTITY cols "id, name"&gt;） */
-    private static final Pattern ENTITY_DECLARATION = Pattern.compile("<!ENTITY\\s+([A-Za-z_][\\w.-]*)\\s");
+    /**
+     * DOCTYPE の中で定義した一般のエンティティ（&lt;!ENTITY cols "id, name"&gt;）。2 つめのグループはほかのファイルを
+     * 指すとき（SYSTEM か PUBLIC）にだけ入る
+     */
+    private static final Pattern ENTITY_DECLARATION = Pattern.compile("<!ENTITY\\s+([^\\s%][^\\s]*)\\s+(SYSTEM|PUBLIC)?");
+    /** エンティティを置き換えない所（コメントと CDATA） */
+    private static final Pattern NOT_EXPANDED = Pattern.compile("<!--.*?-->|<!\\[CDATA\\[.*?]]>", Pattern.DOTALL);
 
-    /** mapper XML の中で、DOCTYPE で定義して使っているエンティティの名前 */
-    static List<String> usedEntities(String text) {
-        int end = text.indexOf("]>");
+    /**
+     * mapper XML の中で、DOCTYPE で定義して使っているエンティティの名前。external が true ならほかのファイルを指す
+     * エンティティ、false なら値を書いたエンティティ。コメントと CDATA の中の &amp;名前; は使ったことにしない
+     */
+    static List<String> usedEntities(String text, boolean external) {
+        int start = text.indexOf("<!DOCTYPE");
+        int open = start < 0 ? -1 : text.indexOf('[', start);
+        int tag = start < 0 ? -1 : text.indexOf('>', start);
+        if (open < 0 || tag >= 0 && tag < open) {
+            return List.of();
+        }
+        // 内部サブセットの終わり。値の中の「]>」で終わりにしないように、引用符とコメントの中を飛ばす
+        int end = -1;
+        char quote = 0;
+        for (int i = open + 1; i < text.length() - 1; i++) {
+            char ch = text.charAt(i);
+            if (quote == 0 && text.startsWith("<!--", i)) {
+                int close = text.indexOf("-->", i + 4);
+                if (close < 0) {
+                    break;
+                }
+                i = close + 2;
+            } else if (quote != 0) {
+                quote = ch == quote ? 0 : quote;
+            } else if (ch == '"' || ch == '\'') {
+                quote = ch;
+            } else if (ch == ']' && text.charAt(i + 1) == '>') {
+                end = i;
+                break;
+            }
+        }
         if (end < 0) {
             return List.of();
         }
         List<String> used = new ArrayList<>();
-        Matcher m = ENTITY_DECLARATION.matcher(text.substring(0, end));
-        String body = text.substring(end);
+        Matcher m = ENTITY_DECLARATION.matcher(text.substring(open, end));
+        String body = NOT_EXPANDED.matcher(text.substring(end)).replaceAll(" ");
         while (m.find()) {
-            if (body.contains("&" + m.group(1) + ";") && !used.contains(m.group(1))) {
+            if ((m.group(2) != null) == external && body.contains("&" + m.group(1) + ";") && !used.contains(m.group(1))) {
                 used.add(m.group(1));
             }
         }
@@ -691,31 +730,56 @@ public final class MapperScanner {
         return false;
     }
 
+    /** リンクをたどった実際のパス。読めなければ、絶対パスにしただけのもの */
+    private static Path realPath(Path p) {
+        try {
+            return p.toRealPath();
+        } catch (IOException e) {
+            return p.toAbsolutePath().normalize();
+        }
+    }
+
     private static Files3 findFiles(Path root) throws IOException {
         List<Path> xml = new ArrayList<>();
         List<Path> java = new ArrayList<>();
         List<Path> properties = new ArrayList<>();
         List<Path> kotlin = new ArrayList<>();
         List<String> failed = new ArrayList<>();
-        // シンボリックリンクのフォルダとファイルもたどる。リンクが輪になっていれば visitFileFailed で警告に出す
+        // シンボリックリンクのフォルダとファイルもたどる。リンクが輪になっていれば visitFileFailed で警告に出す。
+        // リンクの先がフォルダの中のほかの場所と同じなら、同じファイルを 2 回読まないように、あとから見つけたほうを読まない
+        Map<Path, Path> realDirs = new HashMap<>();
+        Set<Path> seenDirs = new HashSet<>();
+        Set<Path> seenFiles = new HashSet<>();
         Files.walkFileTree(root, EnumSet.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE,
                 new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
                 Path name = dir.getFileName();
-                if (dir.equals(root) || name == null) {
-                    return FileVisitResult.CONTINUE;
-                }
-                if (SKIP_DIRS.contains(name.toString())
-                        || OUTPUT_DIRS.contains(name.toString()) && !insideSource(root.relativize(dir))) {
+                if (!dir.equals(root) && name != null && (SKIP_DIRS.contains(name.toString())
+                        || OUTPUT_DIRS.contains(name.toString()) && !insideSource(root.relativize(dir)))) {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
+                Path real = realPath(dir);
+                if (!seenDirs.add(real)) {
+                    failed.add(root.relativize(dir) + ": ほかの場所と同じフォルダ（シンボリックリンクの先）なので、2 回目は"
+                            + "読んでいません");
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                realDirs.put(dir, real);
                 return FileVisitResult.CONTINUE;
             }
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                 if (!attrs.isRegularFile()) {
+                    return FileVisitResult.CONTINUE;
+                }
+                Path parent = realDirs.get(file.getParent());
+                Path real = Files.isSymbolicLink(file) || parent == null ? realPath(file)
+                        : parent.resolve(file.getFileName());
+                if (!seenFiles.add(real)) {
+                    failed.add(root.relativize(file) + ": ほかの場所と同じファイル（シンボリックリンクの先）なので、2 回目は"
+                            + "読んでいません");
                     return FileVisitResult.CONTINUE;
                 }
                 String name = file.getFileName().toString().toLowerCase(Locale.ROOT);

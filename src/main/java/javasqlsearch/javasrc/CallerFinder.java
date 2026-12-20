@@ -185,8 +185,8 @@ public final class CallerFinder {
 
     /**
      * 文の id を引数で受け取って SqlSession に渡すメソッド（共通の DAO の list(String sqlId, Object p) など）。
-     * 「メソッドの名前/引数の数」から、そのメソッドを宣言したクラスの単純名と、id をどう渡すかへ。無関係な 2 つのクラスが
-     * 同じ名前と引数の数のメソッドを持つことがあるので、クラスごとに持ち、呼び出しの受け手の型で選ぶ
+     * 「メソッドの名前/引数の数」から、そのメソッドを宣言したクラスのパッケージ付きの名前と、id をどう渡すかへ。無関係な 2 つの
+     * クラスが同じ名前と引数の数のメソッドを持つことがあるので、クラスごとに持ち、呼び出しの受け手の型で選ぶ
      */
     private final Map<String, Map<String, WrapperDef>> idWrappers = new HashMap<>();
 
@@ -1018,7 +1018,7 @@ public final class CallerFinder {
                     String key = md.getNameAsString() + "/" + md.getParameters().size();
                     TypeDeclaration<?> owner = md.findAncestor(TypeDeclaration.class).orElse(null);
                     if (md.getParameters().isEmpty() || md.getBody().isEmpty() || owner == null
-                            || idWrappers.getOrDefault(key, Map.of()).containsKey(owner.getNameAsString())
+                            || idWrappers.getOrDefault(key, Map.of()).containsKey(ownerKey(owner))
                             || SESSION_METHODS.contains(md.getNameAsString())) {
                         continue;
                     }
@@ -1033,7 +1033,7 @@ public final class CallerFinder {
                         Set<String> names = new HashSet<>(supertypeNames(owner));
                         names.add(owner.getNameAsString());
                         idWrappers.computeIfAbsent(key, k -> new java.util.LinkedHashMap<>())
-                                .put(owner.getNameAsString(), new WrapperDef(owner.getNameAsString(), names, wrapper));
+                                .put(ownerKey(owner), new WrapperDef(owner.getNameAsString(), names, wrapper));
                         wrapperNames.add(md.getNameAsString());
                         callees.add(md.getNameAsString());
                         found = true;
@@ -1062,14 +1062,31 @@ public final class CallerFinder {
         }
         CompilationUnit unit = call.findCompilationUnit().orElse(null);
         Expression scope = call.getScope().orElse(null);
-        String type;
-        if (scope == null || scope instanceof ThisExpr || isSuper(scope)) {
-            type = call.findAncestor(TypeDeclaration.class).map(t -> ((TypeDeclaration<?>) t).getNameAsString())
-                    .orElse(null);
-        } else {
-            type = typeOf(scope, call);
-        }
         List<IdWrapper> all = defs.values().stream().map(WrapperDef::wrapper).distinct().toList();
+        if (scope == null || scope instanceof ThisExpr || isSuper(scope)) {
+            return wrappersFor(defs, all, unit, call.findAncestor(TypeDeclaration.class)
+                    .map(t -> ((TypeDeclaration<?>) t).getNameAsString()).orElse(null));
+        }
+        // (f ? cache : dao).list(...) のように受け手が条件で変わるときは、それぞれの型のメソッドをすべて使う
+        List<IdWrapper> out = new ArrayList<>();
+        for (Expression alt : Declarations.alternatives(scope)) {
+            for (IdWrapper w : wrappersFor(defs, all, unit, typeOf(alt, call))) {
+                if (!out.contains(w)) {
+                    out.add(w);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** メソッドを宣言したクラスのパッケージ付きの名前（入れ子のクラスは Outer.Inner）。idWrappers のキーにする */
+    private static String ownerKey(TypeDeclaration<?> owner) {
+        return owner.getFullyQualifiedName().orElse(owner.getNameAsString());
+    }
+
+    /** 受け手の型 type の呼び出しで使う、文の id を受け取るメソッド。型が決まらなければ all */
+    private List<IdWrapper> wrappersFor(Map<String, WrapperDef> defs, List<IdWrapper> all, CompilationUnit unit,
+                                        String type) {
         if (type == null || type.isEmpty() || type.equals(VAR_UNKNOWN) || unit == null) {
             return all;
         }
@@ -1290,7 +1307,7 @@ public final class CallerFinder {
         MethodDeclaration md = call.findAncestor(MethodDeclaration.class).orElse(null);
         if (md != null && md.findAncestor(TypeDeclaration.class).map(t -> idWrappers
                 .getOrDefault(md.getNameAsString() + "/" + md.getParameters().size(), Map.of())
-                .containsKey(((TypeDeclaration<?>) t).getNameAsString())).orElse(false)) {
+                .containsKey(ownerKey((TypeDeclaration<?>) t))).orElse(false)) {
             return false;
         }
         Expression arg = call.getArgument(0);

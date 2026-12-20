@@ -102,11 +102,26 @@ final class WrapperSql {
             "likeLeft", "likeRight", "in", "notIn", "between", "notBetween", "isNull", "isNotNull", "orderByAsc",
             "orderByDesc", "orderBy", "groupBy", "select", "set", "and", "or", "nested", "allEq");
 
-    /** 呼び出しの受け手が MyBatis-Plus の Wrapper らしいか（名前か、条件を足すメソッドをつないだ式から判断する） */
+    /** Wrapper の型か、Wrapper を作る式によくある語（QueryWrapper、Wrappers.lambdaQuery()、lambdaUpdate() など） */
+    private static final Pattern WRAPPER_TYPE = Pattern.compile(
+            ".*(Wrapper|lambdaQuery\\s*\\(|lambdaUpdate\\s*\\(|\\bquery\\s*\\(\\s*\\)|\\bupdate\\s*\\(\\s*\\)).*",
+            Pattern.DOTALL);
+
+    /**
+     * 呼び出しの受け手が MyBatis-Plus の Wrapper らしいか。受け手が変数で、その宣言（ローカル変数、引数、フィールド）が
+     * 見つかれば、宣言の型と初期値から判断する（var w = new QueryWrapper&lt;&gt;() の w）。見つからなければ、名前か、
+     * 条件を足すメソッドをつないだ式から判断する
+     */
     private static boolean wrapperLike(MethodCallExpr call) {
         Expression scope = call.getScope().orElse(null);
         if (scope == null) {
             return false;
+        }
+        if (scope instanceof com.github.javaparser.ast.expr.NameExpr n) {
+            String declared = declaration(call, n.getNameAsString());
+            if (declared != null) {
+                return WRAPPER_TYPE.matcher(declared).matches();
+            }
         }
         if (WRAPPER_NAME.matcher(scope.toString()).matches()) {
             return true;
@@ -117,6 +132,38 @@ final class WrapperSql {
             }
         }
         return false;
+    }
+
+    /**
+     * at から見える、名前 name の変数の宣言の型と初期値を書いた文字列（var の型は書かない）。ローカル変数は
+     * {@link Declarations#visibleLocal}、そのほかは囲むメソッドの引数と、囲むクラスのフィールド。見つからなければ null
+     */
+    private static String declaration(Node at, String name) {
+        for (Node n = at.getParentNode().orElse(null); n != null; n = n.getParentNode().orElse(null)) {
+            if (n instanceof com.github.javaparser.ast.body.CallableDeclaration<?> c) {
+                var local = Declarations.visibleLocal(c, at, name);
+                if (local.isPresent()) {
+                    var v = local.get();
+                    return (v.getType().isVarType() ? "" : v.getTypeAsString()) + " "
+                            + v.getInitializer().map(Node::toString).orElse("");
+                }
+                for (var p : c.getParameters()) {
+                    if (p.getNameAsString().equals(name)) {
+                        return p.getTypeAsString();
+                    }
+                }
+            } else if (n instanceof com.github.javaparser.ast.body.TypeDeclaration<?> t) {
+                for (var f : t.getFields()) {
+                    for (var v : f.getVariables()) {
+                        if (v.getNameAsString().equals(name)) {
+                            return v.getTypeAsString() + " " + v.getInitializer().map(Node::toString).orElse("");
+                        }
+                    }
+                }
+                return null;
+            }
+        }
+        return null;
     }
 
     /** 文字列のリテラルと、その + でつないだ式の文字列を足す。リテラルでない部分は \0 にする。リテラルがあれば true */

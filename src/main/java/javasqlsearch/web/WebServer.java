@@ -89,7 +89,9 @@ final class WebServer {
         }
         WebServer ws = new WebServer(http, state, settings, onShutdown);
         http.createContext("/", ws::handle);
-        http.setExecutor(Executors.newFixedThreadPool(4, r -> {
+        // 呼び出しの木を作り終えるのを待つ要求で、スレッドがすべて埋まらないように、要求ごとにスレッドを使う。
+        // 同時に届く要求の数は、ブラウザが 1 つの宛先に同時につなぐ数で決まる
+        http.setExecutor(Executors.newCachedThreadPool(r -> {
             Thread t = new Thread(r, "http");
             t.setDaemon(true);
             return t;

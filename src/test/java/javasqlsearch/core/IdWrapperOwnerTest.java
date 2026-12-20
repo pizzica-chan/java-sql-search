@@ -72,6 +72,79 @@ class IdWrapperOwnerTest {
                 .orElseThrow().callers().stream().map(c -> c.method()).sorted().toList();
         assertEquals(List.of("Svc.fromDao", "UserDao.run"), callers);
     }
+
+    private void mapperXml(String namespace) throws Exception {
+        write("m/" + namespace + ".xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                + "<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\" "
+                + "\"https://mybatis.org/dtd/mybatis-3-mapper.dtd\">\n"
+                + "<mapper namespace=\"m." + namespace + "\"><select id=\"find\">SELECT * FROM t</select></mapper>");
+    }
+
+    private List<String> callersOf(LoadResult r, String fullId) {
+        return r.statements().stream().filter(s -> s.fullId().equals(fullId)).findFirst()
+                .orElseThrow().callers().stream().map(c -> c.method()).distinct().sorted().toList();
+    }
+
+    @Test
+    void wrappersOfClassesWithTheSameSimpleName() throws Exception {
+        // a.CommonDao と b.CommonDao が、同じ名前と引数の数で別の namespace を付ける。どちらも読む
+        mapperXml("A");
+        mapperXml("B");
+        for (String pkg : List.of("a", "b")) {
+            write(pkg + "/CommonDao.java", "package " + pkg + ";\n"
+                    + "import org.apache.ibatis.session.SqlSession;\n"
+                    + "public class CommonDao {\n"
+                    + "    SqlSession session;\n"
+                    + "    public Object list(String id, Object p) { return session.selectList(\"m." + pkg.toUpperCase()
+                    + ".\" + id, p); }\n"
+                    + "}\n");
+        }
+        write("b/Svc.java", """
+                package b;
+                class Svc {
+                    CommonDao dao;
+                    Object run() {
+                        return dao.list("find", null);
+                    }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        assertEquals(List.of("Svc.run"), callersOf(r, "m.B.find"));
+    }
+
+    @Test
+    void conditionalReceiverUsesEveryType() throws Exception {
+        // (f ? cache : dao).list(...) は、条件演算子のどちらの型のメソッドも呼ぶことがある
+        mapperXml("M");
+        write("a/Cache.java", """
+                package a;
+                public class Cache {
+                    public Object list(String key, Object p) { return key; }
+                }
+                """);
+        write("b/CommonDao.java", """
+                package b;
+                import org.apache.ibatis.session.SqlSession;
+                public class CommonDao {
+                    SqlSession session;
+                    public Object list(String id, Object p) { return session.selectList("m.M." + id, p); }
+                }
+                """);
+        write("c/Svc.java", """
+                package c;
+                import a.Cache;
+                import b.CommonDao;
+                class Svc {
+                    Cache cache;
+                    CommonDao dao;
+                    Object run(boolean f) {
+                        return (f ? cache : dao).list("find", null);
+                    }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        assertEquals(List.of("Svc.run"), callersOf(r, "m.M.find"));
+    }
     @Test
     void emptyFormatDoesNotStopReadingOtherWrappers() throws Exception {
         write("m/M.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"

@@ -144,6 +144,115 @@ class ShadowedLocalTest {
         assertTrue(sqls.stream().anyMatch(x -> x.startsWith("INSERT INTO owners")), sqls.toString());
     }
 
+    @Test
+    void patternVariablesInSiblingBranches() throws Exception {
+        // 兄弟の分岐で、パターンの変数に同じ名前を使う
+        mapper("UserMapper");
+        mapper("OrderMapper");
+        write("s/Svc.java", """
+                package s;
+                import m.*;
+                class Svc {
+                    void run(Object o) {
+                        if (o instanceof UserMapper x) {
+                            x.find();
+                        } else if (o instanceof OrderMapper x) {
+                            x.find();
+                        }
+                    }
+                    void guard(Object o) {
+                        if (o instanceof UserMapper y) {
+                            y.find();
+                        }
+                        if (!(o instanceof OrderMapper y)) {
+                            return;
+                        }
+                        y.find();
+                    }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals(List.of("Svc.run", "Svc.guard"), callers(r, "m.UserMapper.find"));
+        assertEquals(List.of("Svc.run", "Svc.guard"), callers(r, "m.OrderMapper.find"));
+        CallGraph g = CallGraph.build(new JavaSources(dir, r.sourceFiles(), w -> { }), r.sourceFiles(), n -> { });
+        assertEquals(List.of("Svc.guard", "Svc.run"), from(g, "m.UserMapper", "find"));
+        assertEquals(List.of("Svc.guard", "Svc.run"), from(g, "m.OrderMapper", "find"));
+    }
+
+    @Test
+    void localDeclaredInEarlierSwitchCase() throws Exception {
+        // 古い形の switch 文では、case で宣言した変数を、あとの case でも使える。同じ名前を if のブロックでも宣言しているので、
+        // 使った所から見える宣言を選ぶ
+        mapper("UserMapper");
+        mapper("OrderMapper");
+        write("s/Svc.java", """
+                package s;
+                import m.*;
+                class Svc {
+                    UserMapper u;
+                    OrderMapper o;
+                    void sw(int k) {
+                        if (k < 0) {
+                            OrderMapper z = o;
+                            z.find();
+                            return;
+                        }
+                        switch (k) {
+                            case 1:
+                                UserMapper z = u;
+                                break;
+                            default:
+                                z = u;
+                                z.find();
+                        }
+                    }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals(List.of("Svc.sw"), callers(r, "m.UserMapper.find"));
+        CallGraph g = CallGraph.build(new JavaSources(dir, r.sourceFiles(), w -> { }), r.sourceFiles(), n -> { });
+        assertEquals(List.of("Svc.sw"), from(g, "m.UserMapper", "find"));
+    }
+
+    @Test
+    void laterAssignmentDoesNotChangeEarlierUse() throws Exception {
+        // 使ったあとで入れ直した値は、前の呼び出しには使わない
+        mapper("UserMapper");
+        mapper("OrderMapper");
+        write("d/Dao.java", """
+                package d;
+                import java.util.List;
+                import org.apache.ibatis.session.SqlSession;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                class Dao {
+                    SqlSession s;
+                    JdbcTemplate jdbc;
+                    void run() {
+                        String id = "m.UserMapper.find";
+                        s.selectOne(id);
+                        id = "m.OrderMapper.find";
+                        s.selectOne(id);
+                        String sql = "SELECT * FROM pets";
+                        jdbc.queryForList(sql);
+                        sql = "SELECT * FROM owners";
+                        jdbc.queryForList(sql);
+                    }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals(List.of(10), lines(r, "m.UserMapper.find"));
+        assertEquals(List.of(12), lines(r, "m.OrderMapper.find"));
+        List<String> sqls = r.statements().stream().map(SqlStatement::searchText).sorted().toList();
+        assertTrue(sqls.contains("SELECT * FROM pets"), sqls.toString());
+        assertTrue(sqls.contains("SELECT * FROM owners"), sqls.toString());
+    }
+
+    private static List<Integer> lines(LoadResult r, String fullId) {
+        SqlStatement s = r.statements().stream().filter(x -> x.fullId().equals(fullId)).findFirst()
+                .orElseThrow(() -> new AssertionError("文がありません: " + fullId));
+        return s.callers().stream().map(c -> c.line()).distinct().sorted().toList();
+    }
+
     private static List<String> from(CallGraph g, String type, String method) {
         return g.callsTo(type, method).stream().map(c -> g.method(c.from()).displayName()).distinct().sorted().toList();
     }

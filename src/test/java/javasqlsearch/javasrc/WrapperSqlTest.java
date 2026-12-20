@@ -55,4 +55,13 @@ class WrapperSqlTest {
         // Wrapper でないものの同じ名前のメソッドは見ない
         assertEquals("[]", collect("function.apply(x); Files.exists(path); list.first(y);"));
     }
+
+    @Test
+    void receiverIsJudgedByItsDeclaration() {
+        // 短い名前の変数でも、宣言の型や初期値が Wrapper なら Wrapper とみなす
+        assertEquals("[] 不明", collect("var w = new QueryWrapper<User>(); w.apply(sql);"));
+        assertEquals("[] 不明", collect("LambdaQueryWrapper<User> q = Wrappers.lambdaQuery(); q.last(tail);"));
+        // 名前に update を含んでも、宣言の型が Wrapper でなければ見ない
+        assertEquals("[]", collect("UpdateService updateService = get(); updateService.apply(x);"));
+    }
 }

@@ -127,12 +127,19 @@ final class MybatisPlusConfig {
 
     /**
      * YAML の、1 つのファイルの中で値が違うキーか、読まない書き方（{ } など）で書いたキーを受け取る。
-     * MyBatis-Plus の設定のキーなら、テーブル名の作り方は分からない
+     * MyBatis-Plus のテーブル名の作り方の設定のキーなら、テーブル名の作り方は分からない。
+     * map-underscore-to-camel-case のキーなら、列の名前の作り方は分からない
      */
     void unreadYamlKey(String key, String file) {
         String relaxed = relaxedKey(key);
-        if (relaxed.startsWith(GLOBAL_CONFIG) || GLOBAL_CONFIG.startsWith(relaxed + ".")) {
+        // ファイルの一番上の「<<: *base」は、取り込んだマップのキーがどのキーにもなりうる
+        boolean any = relaxed.equals("<<");
+        if (any || relaxed.startsWith(GLOBAL_CONFIG) || GLOBAL_CONFIG.startsWith(relaxed + ".")) {
             unknown("テーブル名の作り方の設定（" + key + "）の値が 1 つに決まらないか、読まない書き方です: " + file);
+        }
+        if ((any || relaxed.equals(UNDERSCORE) || UNDERSCORE.startsWith(relaxed + "."))
+                && columnConflict == null) {
+            columnConflict = "列の名前の作り方の設定（" + key + "）の値が 1 つに決まらないか、読まない書き方です: " + file;
         }
     }
 

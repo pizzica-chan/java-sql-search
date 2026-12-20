@@ -279,9 +279,12 @@ final class Declarations {
                 if (n instanceof CallableDeclaration || n instanceof LambdaExpr || n instanceof InitializerDeclaration) {
                     String t = cache.computeIfAbsent(n, this::locals).get(name);
                     if (DUPLICATE.equals(t)) {
-                        // 兄弟のブロックで同じ名前を宣言し直していれば、at から見える宣言の型にする
+                        // 兄弟のブロックで同じ名前を宣言し直していれば、at から見える宣言の型にする。宣言が見えなければ
+                        // パターンの変数（兄弟の if の o instanceof UserMapper m と o instanceof OrderMapper m）
                         VariableDeclarator v = visibleLocal(n, at, name).orElse(null);
-                        t = v == null ? null : variableType(v, preferCreatedType && !assigned(n, name), classTyped);
+                        com.github.javaparser.ast.expr.TypePatternExpr p = v == null ? visiblePattern(n, at, name) : null;
+                        t = v != null ? variableType(v, preferCreatedType && !assigned(n, name), classTyped)
+                                : p != null ? patternType(p) : null;
                     }
                     if (t != null) {
                         if (t.equals(VAR_UNKNOWN) && varDepth < 5) {
@@ -391,12 +394,17 @@ final class Declarations {
     }
 
     /**
-     * 宣言した変数を使える範囲。宣言を書いた文を含むブロック。for 文の初期化と拡張 for 文の変数、try の資源は、その文
+     * 宣言した変数を使える範囲。宣言を書いた文を含むブロック。switch 文の case（case 1: の形）に書いた宣言は、あとの case
+     * でも使えるので switch 文の全体。for 文の初期化と拡張 for 文の変数、try の資源は、その文
      */
     static Node scopeOf(VariableDeclarator v) {
         Node d = v.getParentNode().orElse(null);
         Node statement = d == null ? null : d.getParentNode().orElse(null);
-        return statement instanceof ExpressionStmt ? statement.getParentNode().orElse(null) : statement;
+        if (!(statement instanceof ExpressionStmt)) {
+            return statement;
+        }
+        Node block = statement.getParentNode().orElse(null);
+        return block instanceof com.github.javaparser.ast.stmt.SwitchEntry ? block.getParentNode().orElse(null) : block;
     }
 
     /**
@@ -424,6 +432,22 @@ final class Declarations {
             }
         }
         return Optional.ofNullable(best);
+    }
+
+    /**
+     * 変数を変える式 n が、そのあとに書いた use の前に動くことがあるか。n と use を同じ繰り返し（for、while、do）が囲み、
+     * その繰り返しが変数の宣言を使える範囲 scope の中にあれば、前の回で n が動いてから use が動く
+     */
+    static boolean loopCarried(Node n, Node use, Node scope) {
+        for (Node p = n.getParentNode().orElse(null); p != null && p != scope; p = p.getParentNode().orElse(null)) {
+            if ((p instanceof com.github.javaparser.ast.stmt.ForStmt || p instanceof ForEachStmt
+                    || p instanceof com.github.javaparser.ast.stmt.WhileStmt
+                    || p instanceof com.github.javaparser.ast.stmt.DoStmt)
+                    && p.isAncestorOf(use) && (scope == null || scope.isAncestorOf(p))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -480,12 +504,45 @@ final class Declarations {
                         (a, b) -> DUPLICATE);
             }
         }
-        // パターンの変数（o instanceof UserMapper m、case UserMapper m ->）
+        // パターンの変数（o instanceof UserMapper m、case UserMapper m ->）。兄弟の分岐で同じ名前を使い直すことが多いので、
+        // 同じ名前がほかにもあれば、使った所から見えるものを {@link #visiblePattern} で選ぶ
         for (com.github.javaparser.ast.expr.TypePatternExpr p
                 : body.findAll(com.github.javaparser.ast.expr.TypePatternExpr.class)) {
-            m.putIfAbsent(p.getNameAsString(), p.getType().isVarType() ? VAR_UNKNOWN : typeName(p.getType()));
+            m.merge(p.getNameAsString(), patternType(p), (a, b) -> DUPLICATE);
         }
         return m;
+    }
+
+    private String patternType(com.github.javaparser.ast.expr.TypePatternExpr p) {
+        return p.getType().isVarType() ? VAR_UNKNOWN : typeName(p.getType());
+    }
+
+    /**
+     * body の中の、名前 name のパターンの変数のうち、at から使うもの。パターンを書いた文（if 文、switch の case、
+     * 条件の式を含む文）が at を含むもののうち、いちばん内側のもの。どれも at を含まなければ（if (!(o instanceof
+     * UserMapper m)) return; のあとの m）、at より前に書いた最後のもの
+     */
+    static com.github.javaparser.ast.expr.TypePatternExpr visiblePattern(Node body, Node at, String name) {
+        Position here = at == null ? null : at.getBegin().orElse(null);
+        com.github.javaparser.ast.expr.TypePatternExpr inner = null;
+        com.github.javaparser.ast.expr.TypePatternExpr before = null;
+        for (com.github.javaparser.ast.expr.TypePatternExpr p
+                : body.findAll(com.github.javaparser.ast.expr.TypePatternExpr.class)) {
+            if (!p.getNameAsString().equals(name) || here == null
+                    || !p.getBegin().map(b -> b.isBefore(here)).orElse(false)) {
+                continue;
+            }
+            Node statement = p.findAncestor(com.github.javaparser.ast.stmt.SwitchEntry.class)
+                    .map(e -> (Node) e).orElse(null);
+            if (statement == null || !statement.isAncestorOf(at)) {
+                statement = p.findAncestor(com.github.javaparser.ast.stmt.Statement.class).orElse(null);
+            }
+            if (statement != null && statement.isAncestorOf(at)) {
+                inner = p;
+            }
+            before = p;
+        }
+        return inner != null ? inner : before;
     }
 
     /** 配列の要素（mappers[0]）の型の名前。可変長引数（UserMapper... mappers）の要素も含む。分からなければ null */

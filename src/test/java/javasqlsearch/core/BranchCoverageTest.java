@@ -59,6 +59,23 @@ class BranchCoverageTest {
         }
         // 2 × 2 の組み合わせは上限より少ないので、すべて作る
         assertEquals(4, s.analysis().variants());
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("組み合わせ")), r.warnings().toString());
+    }
+
+    @Test
+    void warnsWhenNotEveryCombinationIsParsed() throws Exception {
+        // 2 つの分岐の choose が 5 つで 32 通り。どの分岐も入るが、すべての組み合わせは構文解析しない
+        String chooses = IntStream.range(1, 6)
+                .mapToObj(i -> "<choose><when test=\"k" + i + "\"> AND x" + i + " = 1</when>"
+                        + "<otherwise> AND y" + i + " = 1</otherwise></choose>")
+                .collect(Collectors.joining());
+        LoadResult r = load("<select id=\"s\">SELECT a.id FROM a WHERE 1 = 1" + chooses + "</select>");
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("組み合わせが 32 通りある")), r.warnings().toString());
+        SqlStatement s = get(r, "s");
+        for (int i = 1; i <= 5; i++) {
+            assertTrue(s.analysis().columns().containsKey("a.x" + i), s.analysis().columns().toString());
+            assertTrue(s.analysis().columns().containsKey("a.y" + i), s.analysis().columns().toString());
+        }
     }
 
     @Test

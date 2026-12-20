@@ -104,6 +104,11 @@ public final class SqlResolver {
                     + " 通りで打ち切りました。" + choices.uncovered() + " 個の分岐（choose の when と otherwise、"
                     + "同時には真にならない if）は構文解析していないので、そこにだけ書いたテーブルと列は、テーブルの検索、CRUD 表、"
                     + "列の使われ方の表に入っていません（SQL の文字の検索では見つかります）");
+        } else if (choices.combinations() > choices.picks().size()) {
+            warn.accept(location + ": 動的 SQL の分岐の組み合わせが " + (choices.combinations() == Long.MAX_VALUE ? "とても多い"
+                    : choices.combinations() + " 通りある") + "ので、どの分岐も 1 回は入る " + choices.picks().size()
+                    + " 通りだけを構文解析しました。分岐ごとに別名やテーブルを変えていると、列のテーブルが組み合わせによって"
+                    + "変わり、構文解析しなかった組み合わせの列のテーブルは、列の使われ方の表に入っていないことがあります");
         }
         // 設定ファイルやプロファイルによって値が違う ${...} は、ほかの値を入れた SQL も、分岐の組み合わせごとに作る
         List<Map<String, String>> varsList = new ArrayList<>();
@@ -146,10 +151,11 @@ public final class SqlResolver {
     }
 
     /**
-     * @param picks     構文解析に使う分岐の選び方
-     * @param uncovered どの選び方にも入らなかった分岐の数
+     * @param picks        構文解析に使う分岐の選び方
+     * @param uncovered    どの選び方にも入らなかった分岐の数
+     * @param combinations 分岐の組み合わせの数。long に入らなければ Long.MAX_VALUE
      */
-    private record Choices(List<Pick> picks, int uncovered) {
+    private record Choices(List<Pick> picks, int uncovered, long combinations) {
     }
 
     /**
@@ -202,15 +208,10 @@ public final class SqlResolver {
         }
         render.accept(start);
         // 組み合わせが少なければ、すべての組み合わせを作る。作った SQL で入れ子の choose が見つかれば、もう一度数える
+        long total = 1;
         for (int known = -1; known != sizes.size(); ) {
             known = sizes.size();
-            long total = 1;
-            for (int n : sizes.values()) {
-                total *= n;
-            }
-            for (List<IfConditions.Value> values : exclusive.values()) {
-                total *= values.size();
-            }
+            total = combinations(sizes, exclusive);
             if (total > MAX_COMBINATIONS) {
                 break;
             }
@@ -268,7 +269,22 @@ public final class SqlResolver {
         for (Map.Entry<String, List<IfConditions.Value>> e : exclusive.entrySet()) {
             uncovered += e.getValue().size() - coveredValues.getOrDefault(e.getKey(), Set.of()).size();
         }
-        return new Choices(picks, uncovered);
+        // 1 つずつ選ぶあいだに入れ子の choose が見つかれば、組み合わせの数が増える
+        return new Choices(picks, uncovered, Math.max(total, combinations(sizes, exclusive)));
+    }
+
+    /** choose の分岐の数と、同時には真にならない if の名前に当てる値の数を掛けた数。long に入らなければ Long.MAX_VALUE */
+    private static long combinations(Map<XNode, Integer> sizes, Map<String, List<IfConditions.Value>> exclusive) {
+        long total = 1;
+        List<Integer> counts = new ArrayList<>(sizes.values());
+        exclusive.values().forEach(v -> counts.add(v.size()));
+        for (int n : counts) {
+            if (n > 0 && total > Long.MAX_VALUE / n) {
+                return Long.MAX_VALUE;
+            }
+            total *= Math.max(1, n);
+        }
+        return total;
     }
 
     /** アノテーションに書いた、&lt;script&gt; でない SQL の ${...} を置き換える。 */

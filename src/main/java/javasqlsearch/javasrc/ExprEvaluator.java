@@ -315,7 +315,7 @@ final class ExprEvaluator {
         if (ctx.method() != null) {
             Optional<VariableDeclarator> local = findLocal(name, ctx.method(), e);
             if (local.isPresent()) {
-                return localValue(local.get(), ctx);
+                return localValue(local.get(), ctx, e);
             }
             boolean isParameter = ctx.method().getParameters().stream()
                     .anyMatch(p -> p.getNameAsString().equals(name));
@@ -425,7 +425,7 @@ final class ExprEvaluator {
                     && (APPEND_METHODS.contains(name) || name.equals("insert") || SAME_VALUE_METHODS.contains(name))) {
                 Optional<VariableDeclarator> local = findLocal(rootName.getNameAsString(), ctx.method(), rootName);
                 if (local.isPresent()) {
-                    return localValue(local.get(), ctx);
+                    return localValue(local.get(), ctx, m);
                 }
             }
             String s = scope.get().toString();
@@ -777,9 +777,10 @@ final class ExprEvaluator {
 
     /**
      * ローカル変数の値。初期値に、そのあとの += と append を書いた順に足していく。
-     * if の中の += も足すので、すべての条件が成り立ったときの値になる。
+     * if の中の += も足すので、すべての条件が成り立ったときの値になる。use（変数を使った式）よりあとに書いた代入は、
+     * use と同じ繰り返しの中で前の回に動くもの（{@link Declarations#loopCarried}）のほかは読まない
      */
-    private String localValue(VariableDeclarator v, Ctx ctx) {
+    private String localValue(VariableDeclarator v, Ctx ctx, Node use) {
         if (!visiting.add(v)) {
             guessed = true;
             return "${" + v.getNameAsString() + "}";
@@ -797,7 +798,8 @@ final class ExprEvaluator {
             Node scope = Declarations.scopeOf(v);
             List<Node> mutations = new ArrayList<>();
             for (Node n : ctx.method().findAll(Node.class, n -> isMutationOf(n, name))) {
-                if (position(n) > declared && (scope == null || scope.isAncestorOf(n))) {
+                if (position(n) > declared && (scope == null || scope.isAncestorOf(n))
+                        && (position(n) <= position(use) || Declarations.loopCarried(n, use, scope))) {
                     mutations.add(n);
                 }
             }

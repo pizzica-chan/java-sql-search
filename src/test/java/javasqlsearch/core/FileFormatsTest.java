@@ -62,6 +62,27 @@ class FileFormatsTest {
     }
 
     @Test
+    void linkIntoTheSameTreeIsReadOnce() throws Exception {
+        // リンクの先が、読み込むフォルダの中のほかの場所と同じなら、同じ文を 2 回数えない
+        Path root = Files.createDirectories(dir.resolve("root"));
+        Path real = Files.createDirectories(root.resolve("real"));
+        Files.writeString(real.resolve("M.xml"), MAPPER.replace("UTF-16", "UTF-8"), StandardCharsets.UTF_8);
+        try {
+            Files.createSymbolicLink(root.resolve("linked"), real);
+        } catch (Exception e) {
+            boolean windows = System.getProperty("os.name").startsWith("Windows");
+            assumeTrue(windows, "シンボリックリンクを作れません: " + e);
+            Process p = new ProcessBuilder("cmd", "/c", "mklink", "/J", root.resolve("linked").toString(), real.toString())
+                    .redirectErrorStream(true).start();
+            p.getInputStream().readAllBytes();
+            assumeTrue(p.waitFor() == 0, "ジャンクションを作れません");
+        }
+        LoadResult r = MapperScanner.load(root, null, false);
+        assertEquals(1, r.statements().size(), r.warnings().toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("2 回目は読んでいません")), r.warnings().toString());
+    }
+
+    @Test
     void brokenConfigAndSpringXmlAreWarned() throws Exception {
         Files.writeString(dir.resolve("mybatis-config.xml"), "<?xml version=\"1.0\"?>\n<configuration><properties>"
                 + "<property name=\"t\" value=\"x\"/></configuration>", StandardCharsets.UTF_8);

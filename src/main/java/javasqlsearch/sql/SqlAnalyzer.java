@@ -1,9 +1,11 @@
 package javasqlsearch.sql;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -404,6 +406,20 @@ public final class SqlAnalyzer {
     }
 
     /**
+     * tableRefs のうち、名前が name で、同じテーブルに何回も書く所（writes）に当たる Table の数から 1 を引いた数。
+     * 書き込み先の 2 つめからの数で、読んだ回数から除く
+     */
+    private static int extraWrites(List<Table> tableRefs, Set<Table> writes, String name) {
+        int n = 0;
+        for (Table t : tableRefs) {
+            if (writes.contains(t) && key(t.getFullyQualifiedName()).equals(key(name))) {
+                n++;
+            }
+        }
+        return Math.max(0, n - 1);
+    }
+
+    /**
      * 文ごとにテーブルと操作、列、関数を集める。certain には、候補として足しただけではない（確定した）操作を入れる
      */
     private static void collect(Parsed parsed, Map<String, Set<Op>> tables, Map<String, Set<Op>> certain,
@@ -438,6 +454,8 @@ public final class SqlAnalyzer {
 
             Map<String, Set<Op>> writes = new LinkedHashMap<>();
             Set<String> tentative = new HashSet<>();
+            // 1 つの文で同じテーブルに何回も書く所（INSERT ALL の INTO、DROP TABLE a, a）。2 つめからは読んだ回数に数えない
+            Set<Table> repeatedWrites = Collections.newSetFromMap(new IdentityHashMap<>());
             if (st instanceof Insert ins) {
                 addOp(writes, ins.getTable(), Op.C, aliases);
                 // Oracle の INSERT ALL INTO a ... INTO b ... と INSERT FIRST WHEN ...。getTable は最初の INTO だけ
@@ -445,6 +463,9 @@ public final class SqlAnalyzer {
                     for (var branch : ins.getOracleMultiInsertBranches()) {
                         for (var clause : branch.getClauses()) {
                             addOp(writes, clause.getTable(), Op.C, aliases);
+                            if (clause.getTable() != null) {
+                                repeatedWrites.add(clause.getTable());
+                            }
                         }
                     }
                 }
@@ -512,6 +533,7 @@ public final class SqlAnalyzer {
                 if (dropType.endsWith("TABLE") || dropType.endsWith("VIEW")) {
                     for (Table t : dropped) {
                         addOp(writes, t, Op.D, aliases);
+                        repeatedWrites.add(t);
                     }
                 } else {
                     // DROP INDEX や DROP SEQUENCE の名前は、テーブルではない
@@ -549,7 +571,7 @@ public final class SqlAnalyzer {
                         sure.addAll(w);
                     }
                     // 書き込む表を、副問い合わせなどで読んでもいるとき
-                    if (occurrences.getOrDefault(key(name), 0) > 1) {
+                    if (occurrences.getOrDefault(key(name), 0) - extraWrites(c.tableRefs, repeatedWrites, name) > 1) {
                         ops.add(Op.R);
                         sure.add(Op.R);
                     }

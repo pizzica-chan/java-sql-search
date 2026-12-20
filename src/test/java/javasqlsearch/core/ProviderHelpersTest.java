@@ -70,6 +70,18 @@ class ProviderHelpersTest {
                     public String builderFromHelper() {
                         return Conditions.base("bf_t").WHERE("x = 1").toString();
                     }
+                    private final SQL field = new SQL();
+                    public String fieldHelper() {
+                        this.field.SELECT("*").FROM("fh_t");
+                        softDelete(this.field);
+                        return field.toString();
+                    }
+                    private Object other;
+                    public String castToOther() {
+                        Object sql = new SQL().SELECT("*").FROM("co_t");
+                        ((Helpers) other).addWhere((SQL) sql);
+                        return sql.toString();
+                    }
                 }
                 """);
         write("q/m/ItemMapper.java", """
@@ -86,6 +98,8 @@ class ProviderHelpersTest {
                     @SelectProvider(type = ItemProvider.class, method = "builderHelper") List<Object> builderHelper();
                     @SelectProvider(type = ItemProvider.class, method = "builderFromHelper")
                     List<Object> builderFromHelper();
+                    @SelectProvider(type = ItemProvider.class, method = "fieldHelper") List<Object> fieldHelper();
+                    @SelectProvider(type = ItemProvider.class, method = "castToOther") List<Object> castToOther();
                 }
                 """);
         write("q/m/Raw.xml", """
@@ -133,6 +147,15 @@ class ProviderHelpersTest {
         // 親クラスのメソッドから呼ぶ table() も、Java と同じく Provider のクラスで上書きしたものを使う
         assertEquals("SELECT * FROM items", get("q.m.ItemMapper.inheritedList").plainSql());
         assertEquals("SELECT id FROM items WHERE x = 1", get("q.m.ItemMapper.overridden").plainSql());
+    }
+
+    @Test
+    void builderPassedAsFieldOrCast() {
+        // this.field を補助メソッドに渡しても、その中で足した句を入れる
+        assertEquals("SELECT *\nFROM fh_t\nWHERE (deleted = 0)", get("q.m.ItemMapper.fieldHelper").plainSql());
+        // 中を読めないメソッドにキャストして渡したら、足した句が入っていないことを注記に出す
+        assertTrue(get("q.m.ItemMapper.castToOther").notes().stream().anyMatch(n -> n.contains("値が決まらない部分")),
+                get("q.m.ItemMapper.castToOther").notes().toString());
     }
 
     @Test
