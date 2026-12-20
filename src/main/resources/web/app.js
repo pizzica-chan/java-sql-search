@@ -228,11 +228,26 @@ async function refreshState() {
   const count = s.warnings || 0;
   $('warnings-btn').hidden = count === 0;
   $('warnings-count').textContent = count;
+  const notes = s.notes || 0;
+  $('notes-btn').hidden = notes === 0;
+  $('notes-count').textContent = notes;
+  setLoaded(!!s.generation);
   if (s.generation) {
+    // 件数は左のステータスに出すので、ここには読み込んだフォルダとファイルの数を出す
     const files = `mapper XML ${s.mapperFiles} ファイル` + (s.javaFiles ? `・Java ${s.javaFiles} ファイル` : '');
-    $('loaded-at').textContent = `${files}・文 ${s.statements} 件 ／ ${s.loadedAt} に読み込み`;
+    $('loaded-at').textContent = `${folderName(s.root)}（${files}）／ ${s.loadedAt} に読み込み`;
+    $('loaded-at').title = s.root;
   }
   return s;
+}
+
+/**
+ * 読み込む前は、検索の欄と一覧のタブを押せなくし、フォルダの欄を目立たせる。
+ * 読み込んだあとは、すべて押せるようにする
+ */
+function setLoaded(loaded) {
+  document.body.classList.toggle('unloaded', !loaded);
+  for (const id of ['q', 'builder-btn', 'export-btn']) $(id).disabled = !loaded;
 }
 
 async function startLoad(folder) {
@@ -273,7 +288,8 @@ async function waitForLoad() {
       ui.generation = s.generation;
       ui.selectedIdx = null;
       await runSearch();
-      if (s.warnings) toast(`読み込みました。警告が ${s.warnings} 件あります（右上の「警告」で確認できます）`);
+      // お知らせは対応の要らない説明なので、トーストでは知らせない
+      if (s.warnings) toast(`読み込みました。確認が必要な警告が ${s.warnings} 件あります（右上の「警告」で確認できます）`);
       return;
     }
     $('loading-text').textContent = s.progress || '読み込み中…';
@@ -358,6 +374,7 @@ async function runSearch() {
   err.hidden = true;
   ui.hits = r.hits;
   ui.total = r.total;
+  renderDetailScope();
   for (const t of TYPES) {
     typeChip(t).querySelector('.count').textContent = r.typeCounts ? r.typeCounts[t] : '';
   }
@@ -371,14 +388,69 @@ async function runSearch() {
 }
 
 /**
+ * 「名前:値」の形の語で、名前が絞り込みの条件の名前ではなく、条件の名前の打ち間違いに見える（tabel:users）ときの、
+ * 検索欄の下の案内。ただの検索語として探していることと、近い条件の名前に直すボタンを出す。無ければ null。
+ * SQL の中の「a::int」のような語で案内を出さないように、2 字までの違いで近い条件の名前があるときだけ出す
+ */
+function unknownKindHint(q) {
+  for (const term of splitTerms(q.trim())) {
+    const m = /^(-?)([A-Za-z]{3,}):(.+)$/.exec(term);
+    if (!m || isFilterTerm(term)) continue;
+    const kind = m[2].toLowerCase();
+    let best = null;
+    let bestDist = 3;
+    for (const k of FILTER_KINDS) {
+      const d = editDistance(kind, k);
+      if (d < bestDist) {
+        best = k;
+        bestDist = d;
+      }
+    }
+    if (!best) continue;
+    const fixed = `${m[1]}${best}:${m[3]}`;
+    return [
+      el('span', { text: `「${m[2]}:」は絞り込みの条件の名前ではないので、${term} をただの語として探しています。` }),
+      el('button', {
+        type: 'button', class: 'linkish', text: `${fixed} にする`,
+        onclick: () => {
+          $('q').value = splitTerms($('q').value.trim()).map((t) => (t === term ? fixed : t)).join(' ');
+          runSearch();
+        },
+      }),
+    ];
+  }
+  return null;
+}
+
+/** 2 つの語の編集距離（1 字の挿入、削除、置き換え、隣どうしの入れ替えを 1 と数える） */
+function editDistance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+
+/**
  * 検索語がテーブルの名前と同じで、ほかのテーブルの名前にも含まれる（sys_user と sys_user_role）ときに、
  * table: の条件でそのテーブルだけに絞り込めることを、検索欄の下に出す。検索語は名前の一部にも一致するので、
- * 似た名前のテーブルを使う文も一覧に入る
+ * 似た名前のテーブルを使う文も一覧に入る。条件の名前の打ち間違い（unknownKindHint）があれば、そちらを先に出す
  */
 async function renderTableHint(q) {
   const box = $('search-hint');
   box.hidden = true;
-  if (currentMode() === 'regex' || $('opt-word').checked) return;
+  if (currentMode() === 'regex') return;
+  const typo = unknownKindHint(q);
+  if (typo) {
+    box.replaceChildren(...typo);
+    box.hidden = false;
+    return;
+  }
+  if ($('opt-word').checked) return;
   await ensureSchema();
   if (!ui.schema || q !== ui.searchQ) return;
   const names = ui.schema.tables.map((t) => t.name);
@@ -431,6 +503,24 @@ function setListView(view) {
     $('results').hidden = ui.hits.length === 0;
     $('results-empty').hidden = ui.hits.length > 0;
   }
+  renderDetailScope();
+}
+
+// 集計の表の呼び名。詳細の欄の上に、表と詳細の欄の対象の違いを書くのに使う
+const LIST_VIEW_NAMES = { tables: 'CRUD 表', columns: '列の使われ方の表', impact: '影響範囲' };
+
+/**
+ * 集計の表（CRUD 表、列の使われ方の表、影響範囲）を開いているときに、詳細の欄の上に、表は一致した文の全体の集計で、
+ * 詳細の欄は SQL の一覧で選んだ 1 文だけのものだと書く。表を見ながら、詳細の文の集計だと読み違えないようにする
+ */
+function renderDetailScope() {
+  const box = $('detail-scope');
+  const name = LIST_VIEW_NAMES[ui.listView];
+  const selected = ui.detail && ui.selectedIdx !== null;
+  box.hidden = !name || !selected || !ui.generation;
+  if (box.hidden) return;
+  box.replaceChildren(el('span', { text: `${name}は、検索に一致した ${ui.total} 件が対象です。この欄の SQL は、SQL の一覧で選んだ 1 文（` }),
+    el('span', { class: 'mono', text: ui.detail.fullId }), el('span', { text: '）だけのものです。' }));
 }
 
 async function loadTables() {
@@ -481,7 +571,7 @@ function renderTables() {
     }));
   };
   $('crud-body').replaceChildren(...rows.map((row) => el('tr', {},
-    el('td', { class: 'name' }, el('button', {
+    el('td', { class: 'name' }, dynamicNameTag(row.name), el('button', {
       type: 'button', class: 'tname-btn mono', text: row.name, title: `${row.name} を使う文に絞り込む（table:${row.name}）`,
       act: { kind: 'table', name: row.name, click: 'table' },
       onclick: () => addFilter('table', row.name),
@@ -491,6 +581,19 @@ function renderTables() {
   if (!rows.length) {
     $('crud-body').replaceChildren(el('tr', {}, el('td', { colspan: '6', class: 'none', text: 'テーブルはありません。' })));
   }
+}
+
+/**
+ * CRUD 表と列の使われ方の表で、${...} で受け取る名前（${table}）の前に付ける印。実在のテーブルや列と
+ * 読み違えないようにする。${...} を含まない名前では null
+ */
+function dynamicNameTag(name) {
+  if (!name.includes('${')) return null;
+  return el('span', {
+    class: 'dyn-tag', text: '変数',
+    'data-tip': '${...} で受け取る名前で、実際のテーブルや列の名前ではありません。'
+      + '呼び出し元が渡す値の分かった文は、その値の名前の行にも数えています。',
+  });
 }
 
 // ---------------------------------------------------------------- 列の使われ方の表
@@ -531,12 +634,15 @@ function renderColumns() {
       el('button', { type: 'button', class: 'linkish', text: 'その文を見る', onclick: () => addFilter('parse', 'ng') }));
   }
   summary.append(...gapNotes('columns', r.gaps));
+  // 列の名前の読み方は、表の上を短くするために、表の下の注記に書く
+  const notes = ['副問い合わせの中の列は外側の句にも数えます。'];
   if (r.rows.some((row) => row.name.startsWith('?.'))) {
-    summary.append(el('br'), '「?.列」は、どのテーブルの列かが決まらない列です（FROM と JOIN にテーブルなどを 2 つ以上書いた SELECT で、テーブルを付けずに書いた列など）。');
+    notes.push('「?.列」は、どのテーブルの列かが決まらない列です（FROM と JOIN にテーブルなどを 2 つ以上書いた SELECT で、テーブルを付けずに書いた列など）。');
   }
   if (r.rows.some((row) => row.name.endsWith('.*'))) {
-    summary.append(el('br'), '「テーブル.*」は SELECT * や列を書かない INSERT で、テーブルのすべての列を読み書きすることを表します。');
+    notes.push('「テーブル.*」は SELECT * や列を書かない INSERT で、テーブルのすべての列を読み書きすることを表します。');
   }
+  $('colview-note').replaceChildren(...notes.flatMap((n, i) => (i ? [el('br'), n] : [n])));
   const f = $('colview-filter').value.trim().toLowerCase();
   const { key, desc } = ui.colSort;
   const rows = r.rows.filter((row) => !f || row.name.toLowerCase().includes(f));
@@ -565,7 +671,7 @@ function renderColumns() {
     }));
   };
   $('colview-body').replaceChildren(...rows.map((row) => el('tr', {},
-    el('td', { class: 'name' }, el('button', {
+    el('td', { class: 'name' }, dynamicNameTag(row.name), el('button', {
       type: 'button', class: 'tname-btn mono', text: row.name,
       title: row.name.endsWith('.*')
         ? `${row.name.slice(0, -2)} のどれかの列を使う文に絞り込む（col:${row.name}）`
@@ -1047,8 +1153,46 @@ const CLAUSE_NAMES = Object.fromEntries(CLAUSES.filter(([, , kind]) => kind)
 const OP_PHRASES = { table: 'を使う', select: 'を読む', insert: 'に行を作る', update: 'を更新する', delete: 'から行を削除する' };
 
 /**
+ * テーブルと列のほかの絞り込みの条件（source: など）の、画面の文言。条件の名前の一覧は SYNTAX.otherKinds で、
+ * ここには書いた文言だけを使う。values は選んで決める値（値、「条件を組み立てる」の短い名前、説明）、
+ * aliases は同じ意味の別の書き方。values の無い条件は、値を入力欄に書く
+ */
+const OTHER_KINDS = {
+  source: {
+    label: '文の書き方', multi: true, aliases: { anno: 'annotation', mybatisplus: 'mp' },
+    values: [
+      ['mybatis', 'MyBatis のすべて', 'MyBatis で実行する文'],
+      ['xml', 'mapper XML', 'MyBatis の mapper XML の文'],
+      ['annotation', 'アノテーション', 'MyBatis のアノテーションの文'],
+      ['provider', 'Provider', 'MyBatis の Provider の文'],
+      ['mp', 'MyBatis-Plus', 'MyBatis-Plus が作る文'],
+      ['jpa', 'JPA', 'JPA のクエリ'],
+      ['datajdbc', 'Spring Data JDBC', 'Spring Data JDBC のリポジトリの文'],
+      ['r2dbc', 'Spring Data R2DBC', 'Spring Data R2DBC のリポジトリの文'],
+      ['jdbc', 'JDBC', 'JDBC と JdbcTemplate に渡した SQL'],
+      ['java', 'Java のすべて', 'Java に書いた文'],
+    ],
+  },
+  parse: { label: '構文解析', values: [['ok', 'できた', '構文解析できた文'], ['ng', 'できなかった', '構文解析できなかった文']] },
+  called: { label: '呼び出し元', values: [['yes', '見つかった', '呼び出し元が見つかった文'], ['no', '見つからない', '呼び出し元が見つからない文']] },
+  db: { label: 'databaseId', text: 'databaseId', placeholder: '例: mysql。none で databaseId の無い文' },
+  file: { label: 'ファイル', text: 'ファイルかフォルダのパス', placeholder: '例: com/example/UserMapper.xml、com/example、*User*' },
+};
+
+/** 条件の名前の文言。OTHER_KINDS に無い名前は、名前をそのまま使い、値を入力欄に書く */
+function otherKind(kind) {
+  return OTHER_KINDS[kind] || { label: kind, text: kind, placeholder: '' };
+}
+
+/** 選んで決める値を、別の書き方（anno など）を直した小文字の値にする */
+function canonicalValue(k, value) {
+  const v = value.toLowerCase();
+  return (k.aliases && k.aliases[v]) || v;
+}
+
+/**
  * 検索欄の 1 つの語を、「条件を組み立てる」の 1 行の条件にする。
- * テーブルと列の条件でなければ（検索語や source: など）、null
+ * 条件でない語（検索語）と、1 行で表せない条件（col:users.id|orders.name など）は、null
  */
 function parseCondition(term) {
   const negate = term.startsWith('-') && term.length > 1;
@@ -1058,7 +1202,8 @@ function parseCondition(term) {
   const kind = t.slice(0, colon).toLowerCase();
   const value = t.slice(colon + 1).replace(/^"(.*)"$/, '$1');
   if (!value) return null;
-  if (SYNTAX.tableKinds.includes(kind)) return { target: 'table', table: value, col: '', clauses: [], op: kind, negate };
+  if (SYNTAX.otherKinds.includes(kind)) return parseOtherCondition(kind, value, negate);
+  if (SYNTAX.tableKinds.includes(kind)) return { ...newCondition(), target: 'table', table: value, op: kind, negate };
   let clauses;
   const at = kind.indexOf('@');
   if (at >= 0) {
@@ -1075,7 +1220,21 @@ function parseCondition(term) {
   }
   const names = splitTableColumn(value);
   if (!names) return null;
-  return { target: 'col', ...names, clauses, op: 'table', negate };
+  return { ...newCondition(), target: 'col', ...names, clauses, negate };
+}
+
+/**
+ * テーブルと列のほかの条件（source: など）を 1 行の条件にする。選んで決める条件で、選べない値か、
+ * 1 つしか選べない条件に | で 2 つ以上の値を書いたときは、null
+ */
+function parseOtherCondition(kind, value, negate) {
+  const base = { ...newCondition(), target: 'other', kind, negate };
+  const k = otherKind(kind);
+  if (!k.values) return { ...base, value };
+  const parts = [...new Set(value.split('|').map((v) => v.trim()).filter((v) => v).map((v) => canonicalValue(k, v)))];
+  if (parts.length === 0 || parts.some((v) => !k.values.some(([x]) => x === v))) return null;
+  if (!k.multi && parts.length > 1) return null;
+  return { ...base, value: parts.join('|') };
 }
 
 /** 句を指定する列の条件の名前（cond、groupby など）が表す句を、「条件を組み立てる」の句の名前で返す。条件の名前でなければ null */
@@ -1143,7 +1302,11 @@ function conditionToken(c) {
   const table = c.table.trim();
   let kind;
   let value;
-  if (c.target === 'table') {
+  if (c.target === 'other') {
+    kind = c.kind;
+    value = c.value.trim();
+    if (!value) return null;
+  } else if (c.target === 'table') {
     if (!table) return null;
     kind = c.op;
     value = table;
@@ -1157,7 +1320,22 @@ function conditionToken(c) {
   return `${c.negate ? '-' : ''}${kind}:${/\s/.test(value) ? `"${value}"` : value}`;
 }
 
-/** 1 行の条件の説明（例: 「users テーブルを更新する」）。条件が無ければ空 */
+/** 「条件を組み立てる」の 1 行の条件の説明。filled は条件を書き終えたか（書き終えていなければ、text は入力の案内） */
+function conditionText(c) {
+  if (c.target === 'other') {
+    const token = conditionToken(c);
+    if (token) return { text: describeFilter(token), filled: true };
+    const k = otherKind(c.kind);
+    return { text: k.values ? '当てはまるものを選んでください。' : `${k.text}を入れてください。`, filled: false };
+  }
+  const desc = describeCondition(c);
+  if (!desc) {
+    return { text: c.target === 'table' ? 'テーブルの名前を入れてください。' : 'テーブルか列の名前を入れてください。', filled: false };
+  }
+  return { text: c.negate ? `${desc}文を除く` : `${desc}文`, filled: true };
+}
+
+/** テーブルか列の 1 行の条件の説明（例: 「users テーブルを更新する」）。条件が無ければ空 */
 function describeCondition(c) {
   // users|accounts は「users か accounts」と読む
   const table = c.table.trim().split('|').join(' か ');
@@ -1174,7 +1352,7 @@ function describeCondition(c) {
 
 /** 読み込んだ文に出てこないテーブルや列を入れたときの知らせ。なければ空 */
 function conditionSchemaHint(c) {
-  if (!ui.schema) return '';
+  if (!ui.schema || c.target === 'other') return '';
   const tableIn = c.table.trim();
   const colIn = c.target === 'col' ? c.col.trim() : '';
   // ワイルドカードや | を含む名前は、候補と比べない
@@ -1192,7 +1370,12 @@ function conditionSchemaHint(c) {
 }
 
 function newCondition() {
-  return { target: 'col', table: '', col: '', clauses: [], op: 'table', negate: false };
+  return { target: 'col', table: '', col: '', clauses: [], op: 'table', kind: SYNTAX.otherKinds[0], value: '', negate: false };
+}
+
+/** 条件の行の最初の入力欄にフォーカスを移す */
+function focusBuilderRow(li, c) {
+  li.querySelector(c.target === 'other' ? '.b-kind' : '.b-table').focus();
 }
 
 /** ダイアログを開いたときの検索欄を、組み立てる条件と、そのまま残す語に分ける */
@@ -1224,9 +1407,14 @@ function builderRow(c, i) {
       c.target = b.dataset.target;
       renderBuilderRows();
       updateBuilder();
-      $('b-rows').children[i].querySelector('.b-table').focus();
+      focusBuilderRow($('b-rows').children[i], c);
     });
   }
+  q('.b-grid').hidden = c.target === 'other';
+  q('.b-other').hidden = c.target !== 'other';
+  q('.b-values').hidden = true;
+  q('.b-text-field').hidden = true;
+  if (c.target === 'other') fillOtherFields(li, c, i);
   q('.b-col-field').hidden = c.target !== 'col';
   q('.b-clauses').hidden = c.target !== 'col';
   q('.b-ops').hidden = c.target !== 'table';
@@ -1259,6 +1447,47 @@ function builderRow(c, i) {
   return li;
 }
 
+/**
+ * 「そのほか」の行の、条件の種類と値の入力欄を作る。値を選んで決める条件（source: など）は値を並べ、
+ * そのほか（db: と file:）は入力欄に書く。種類を変えると値を空にする
+ */
+function fillOtherFields(li, c, i) {
+  const q = (sel) => li.querySelector(sel);
+  const kindSelect = q('.b-kind');
+  kindSelect.replaceChildren(...SYNTAX.otherKinds.map((kind) =>
+    el('option', { value: kind, text: `${otherKind(kind).label}（${kind}:）` })));
+  kindSelect.value = c.kind;
+  kindSelect.addEventListener('change', () => {
+    c.kind = kindSelect.value;
+    c.value = '';
+    renderBuilderRows();
+    updateBuilder();
+    focusBuilderRow($('b-rows').children[i], c);
+  });
+  const k = otherKind(c.kind);
+  if (!k.values) {
+    q('.b-text-field').hidden = false;
+    q('.b-text-label').textContent = k.text;
+    q('.b-text').placeholder = k.placeholder;
+    q('.b-text').value = c.value;
+    q('.b-text').addEventListener('input', (e) => { c.value = e.target.value; updateBuilder(); });
+    return;
+  }
+  const chosen = c.value.split('|');
+  const box = q('.b-values');
+  box.hidden = false;
+  box.replaceChildren(el('span', { class: 'b-set-label', text: k.multi ? 'どれか（2 つ以上選べる）' : '値' }),
+    ...k.values.map(([value, label, desc]) => {
+      const input = el('input', { type: k.multi ? 'checkbox' : 'radio', name: `b-val-${i}`, value });
+      input.checked = chosen.includes(value);
+      input.addEventListener('change', () => {
+        c.value = [...box.querySelectorAll('input:checked')].map((x) => x.value).join('|');
+        updateBuilder();
+      });
+      return el('label', { class: 'check', title: desc }, input, label);
+    }));
+}
+
 /** 組み立てた条件から、検索欄に入れる文字列を作る */
 function builderQuery() {
   const tokens = ui.builder.conditions.map(conditionToken).filter((t) => t);
@@ -1273,11 +1502,10 @@ function updateBuilder() {
   ui.builder.conditions.forEach((c, i) => {
     const li = rows[i];
     if (!li) return;
-    const desc = describeCondition(c);
-    li.querySelector('.b-desc').textContent = !desc ? (c.target === 'table' ? 'テーブルの名前を入れてください。' : 'テーブルか列の名前を入れてください。')
-      : c.negate ? `${desc}文を除く` : `${desc}文`;
-    li.querySelector('.b-row-result').classList.toggle('empty-cond', !desc);
-    li.querySelector('.b-row-hint').textContent = desc ? conditionSchemaHint(c) : '';
+    const { text, filled } = conditionText(c);
+    li.querySelector('.b-desc').textContent = text;
+    li.querySelector('.b-row-result').classList.toggle('empty-cond', !filled);
+    li.querySelector('.b-row-hint').textContent = filled ? conditionSchemaHint(c) : '';
     li.querySelector('.b-row-count').textContent = '';
   });
   const kept = ui.builder.kept;
@@ -1334,7 +1562,7 @@ function openBuilder() {
   ensureSchema().then(updateBuilder);
   $('builder-dialog').showModal();
   const rows = $('b-rows').children;
-  rows[rows.length - 1].querySelector('.b-table').focus();
+  focusBuilderRow(rows[rows.length - 1], ui.builder.conditions[rows.length - 1]);
 }
 
 function addBuilderRow() {
@@ -1343,7 +1571,7 @@ function addBuilderRow() {
   updateBuilder();
   const rows = $('b-rows').children;
   rows[rows.length - 1].scrollIntoView({ block: 'nearest' });
-  rows[rows.length - 1].querySelector('.b-table').focus();
+  focusBuilderRow(rows[rows.length - 1], ui.builder.conditions[rows.length - 1]);
 }
 
 function applyBuilder() {
@@ -1368,7 +1596,7 @@ function renderActiveFilters() {
     const c = parseCondition(term);
     let text;
     if (c) {
-      text = `${describeCondition(c)}文${c.negate ? 'を除く' : ''}`;
+      text = conditionText(c).text;
     } else if (isFilterTerm(term)) {
       text = describeFilter(term);
     } else {
@@ -1403,16 +1631,22 @@ function describeFilter(term) {
   const colon = t.indexOf(':');
   const kind = t.slice(0, colon).toLowerCase();
   const value = t.slice(colon + 1).replace(/^"(.*)"$/, '$1');
-  const v = value.toLowerCase();
-  const fixed = {
-    source: { mybatis: 'MyBatis で実行する文', xml: 'MyBatis の mapper XML の文', annotation: 'MyBatis のアノテーションの文', anno: 'MyBatis のアノテーションの文', provider: 'MyBatis の Provider の文', jpa: 'JPA のクエリ', datajdbc: 'Spring Data JDBC のリポジトリの文', r2dbc: 'Spring Data R2DBC のリポジトリの文', jdbc: 'JDBC と JdbcTemplate に渡した SQL', mybatisplus: 'MyBatis-Plus が作る文', mp: 'MyBatis-Plus が作る文', java: 'Java に書いた文' },
-    parse: { ok: '構文解析できた文', ng: '構文解析できなかった文' },
-    called: { yes: '呼び出し元が見つかった文', no: '呼び出し元が見つからない文' },
-  };
-  let text = fixed[kind] && fixed[kind][v];
-  if (!text && kind === 'db') text = v === 'none' ? 'databaseId の無い文' : `databaseId が ${value} の文`;
-  if (!text && kind === 'file') text = `${value} のファイルの文`;
-  if (!text) return term;
+  // | で区切った値は、値ごとの説明を「か、」でつなぐ
+  const parts = value.split('|').map((x) => x.trim()).filter((x) => x);
+  const k = OTHER_KINDS[kind];
+  let texts;
+  if (k && k.values) {
+    texts = parts.map((p) => {
+      const found = k.values.find(([x]) => x === canonicalValue(k, p));
+      return found && found[2];
+    });
+  } else if (kind === 'db') {
+    texts = parts.map((p) => (p.toLowerCase() === 'none' ? 'databaseId の無い文' : `databaseId が ${p} の文`));
+  } else if (kind === 'file') {
+    texts = parts.map((p) => `${p} のファイルの文`);
+  }
+  if (!texts || texts.length === 0 || texts.some((x) => !x)) return term;
+  const text = texts.join('か、');
   return negate ? `${text}を除く` : text;
 }
 
@@ -1804,8 +2038,8 @@ function renderEmpty() {
   const box = el('div', {},
     el('h3', { text: 'はじめに' }),
     el('ol', {},
-      el('li', { text: '上の欄に、mapper XML や mapper の Java のソースがあるフォルダのパスを入れるか、「参照…」で選ぶ' }),
-      el('li', { text: '「読み込み」を押す。フォルダの下にある mapper XML と、アノテーションで SQL を書いた Java のソースをすべて読み込む' }),
+      el('li', { text: '上の欄に、プロジェクトのフォルダのパスを入れるか、「参照…」で選ぶ' }),
+      el('li', { text: '「読み込み」を押す。フォルダの下にある MyBatis の mapper XML と mapper の Java のソースに加えて、MyBatis-Plus、Spring Data JPA と JDBC、JdbcTemplate で実行する SQL も読み込む' }),
       el('li', { text: '検索欄に SQL の語を入れる。「テーブル（CRUD）」でテーブルごとの操作の数を、「列の使われ方」で列を WHERE や JOIN などのどこで使うかを見られる' }),
       el('li', { text: '一覧で文を選ぶと、詳細の欄に SQL と呼び出し元を表示する。「影響範囲」では一致した文から API などの入口まで、「呼び出しの流れ」では選んだ文の呼び出し元のコードをさかのぼれる' })));
   if (recent.length) {
@@ -1905,6 +2139,7 @@ function showDetail(d) {
   $('flow-tab').disabled = !d;
   if (!d && ui.pane === 'flow') switchPane('sql');
   markCurrentFile();
+  renderDetailScope();
   if (!d) return;
   const badge = $('d-type');
   badge.textContent = d.type;
@@ -2255,7 +2490,7 @@ function renderFileTree() {
   tree.replaceChildren(...rows);
   const hitFiles = ui.files.filter((f) => f.hits > 0).length;
   const sqlFiles = ui.files.filter((f) => f.total > 0).length;
-  $('files-summary').textContent = ui.generation ? `${hitFiles} / ${sqlFiles}` : '';
+  $('files-summary').textContent = ui.generation ? `一致 ${hitFiles} / SQL あり ${sqlFiles}` : '';
   $('files-summary').dataset.tip = ui.generation
     ? `検索に一致した文のあるファイル ${hitFiles} 個 / SQL を書いたファイル ${sqlFiles} 個（読み込んだファイルは全部で ${ui.files.length} 個）` : '';
   markCurrentFile();
@@ -3408,7 +3643,7 @@ function closeViewer() {
 function setLayout(vertical) {
   document.body.classList.toggle('layout-v', vertical);
   localStorage.setItem('layout', vertical ? 'v' : 'h');
-  $('layout-btn').textContent = vertical ? '左右に並べる' : '上下に並べる';
+  $('layout-btn').textContent = vertical ? '一覧と詳細を左右に並べる' : '一覧と詳細を上下に並べる';
   $('splitter').setAttribute('aria-orientation', vertical ? 'horizontal' : 'vertical');
 }
 
@@ -3423,7 +3658,7 @@ function initViewer() {
     hideTip();
     closeMenu();
     $('splitter').after($('detail-pane'));
-    $('viewer-toggle').textContent = '大きく表示';
+    $('viewer-toggle').textContent = '詳細を大きく表示';
     $('viewer-toggle').dataset.tip = '詳細の欄（右の欄のタブ）を、画面の手前に大きく表示します。閉じるときは「閉じる」か Esc を押します。';
   });
 }
@@ -3936,16 +4171,17 @@ function updateActHint(node) {
   $('act-hint').textContent = actHintAt(node);
 }
 
-/** 一覧と詳細の上の案内。隠したら、「検索の書き方」の画面からまた表示するまで隠す */
+/** 一覧と詳細の上の案内を隠すか。隠したら、「設定」か「検索の書き方」の画面からまた表示するまで隠す */
+function setGuidesHidden(hide) {
+  document.body.classList.toggle('hide-guides', hide);
+  localStorage.setItem('hideGuides', hide ? '1' : '0');
+}
+
 function initGuides() {
-  const set = (hide) => {
-    document.body.classList.toggle('hide-guides', hide);
-    localStorage.setItem('hideGuides', hide ? '1' : '0');
-  };
   document.body.classList.toggle('hide-guides', localStorage.getItem('hideGuides') === '1');
-  for (const b of document.querySelectorAll('.guide-hide')) b.addEventListener('click', () => set(true));
+  for (const b of document.querySelectorAll('.guide-hide')) b.addEventListener('click', () => setGuidesHidden(true));
   $('guides-show').addEventListener('click', () => {
-    set(false);
+    setGuidesHidden(false);
     toast('画面の案内を表示しました');
   });
 }
@@ -4028,7 +4264,7 @@ function hideTip() {
 
 function initTips() {
   document.body.append(tipEl);
-  // マウスのときだけ出す。タッチやペンでは出さない
+  // マウスを乗せたときに出す。タッチやペンでは出さない
   document.addEventListener('pointerover', (e) => {
     if (e.pointerType !== 'mouse') return;
     const t = e.target.closest('[data-tip], [title]');
@@ -4041,6 +4277,17 @@ function initTips() {
   document.addEventListener('pointerout', (e) => {
     if (tipTarget && !(e.relatedTarget && tipTarget.contains(e.relatedTarget))) hideTip();
   });
+  // キーボードでフォーカスを移したときにも出す（マウスで押したときのフォーカスでは出さない）
+  document.addEventListener('focusin', (e) => {
+    if (!(e.target instanceof Element) || !e.target.matches(':focus-visible')) return;
+    const t = e.target.closest('[data-tip], [title]');
+    if (t === tipTarget) return;
+    hideTip();
+    if (!t || !tipText(t)) return;
+    tipTarget = t;
+    tipTimer = setTimeout(() => { if (tipTarget === t) showTip(t); }, 450);
+  });
+  document.addEventListener('focusout', () => hideTip());
   document.addEventListener('pointerdown', hideTip, true);
   document.addEventListener('scroll', hideTip, true);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideTip(); }, true);
@@ -4571,7 +4818,11 @@ function timestamp() {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
 }
 
-async function showWarnings() {
+/**
+ * 読み込みの警告とお知らせの画面を開く。警告（確かめることのあるもの）とお知らせ（対応の要らない説明）を分けて並べる。
+ * focus が 'notes' なら、お知らせの見出しまで動かして開く
+ */
+async function showWarnings(focus) {
   let r;
   try {
     r = await api('warnings');
@@ -4579,28 +4830,77 @@ async function showWarnings() {
     toast(e.message, true);
     return;
   }
+  const notes = r.notes || [];
   const dlg = $('warnings-dialog');
+  const section = (title, list, f, cls) => {
+    const items = list.filter((w) => !f || w.toLowerCase().includes(f));
+    if (!list.length) return [];
+    return [el('h3', { class: 'warnings-title ' + cls, text: `${title}（${items.length} 件${f ? ` / ${list.length} 件` : ''}）` }),
+      el('ul', { class: 'warnings-list' }, ...items.map(warningItem))];
+  };
   const render = () => {
     const f = $('warnings-filter').value.trim().toLowerCase();
-    const items = r.warnings.filter((w) => !f || w.toLowerCase().includes(f));
-    $('warnings-list').replaceChildren(...items.map((w) => el('li', { text: w })));
+    $('warnings-list').replaceChildren(...section('確かめることのある警告', r.warnings, f, 'warn'),
+      ...section('お知らせ（対応は要りません）', notes, f, 'notes'));
   };
   $('warnings-filter').value = '';
   $('warnings-filter').oninput = render;
-  $('warnings-copy').onclick = () => copyText(r.warnings.join('\n'), '警告');
+  $('warnings-copy').onclick = () => copyText([
+    ...(r.warnings.length ? ['警告', ...r.warnings] : []),
+    ...(notes.length ? ['お知らせ', ...notes] : []),
+  ].join('\n'), '警告とお知らせ');
   render();
   dlg.showModal();
+  const target = focus === 'notes' ? dlg.querySelector('.warnings-title.notes') : null;
+  $('warnings-list').scrollTop = target ? target.offsetTop - $('warnings-list').offsetTop : 0;
+}
+
+/**
+ * 警告の 1 件を、1 文目を見出しにし、2 文目からを箇条書きにした項目にする。
+ * 先頭のファイルの場所（mapper/UserMapper.xml:12: …）は見出しの前に等幅の字で出す
+ */
+function warningItem(w) {
+  const m = /^([^\s:（。]+\.[A-Za-z]+(?::\d+)?): ([\s\S]*)$/.exec(w);
+  const sentences = splitSentences(m ? m[2] : w);
+  const head = el('div', { class: 'warning-head' },
+    m ? el('span', { class: 'warning-loc', text: m[1] }) : null, sentences[0] || '');
+  const rest = sentences.slice(1);
+  return el('li', {}, head,
+    rest.length ? el('ul', { class: 'warning-body' }, ...rest.map((s) => el('li', { text: s }))) : null);
+}
+
+/** 「。」で文に分ける。括弧（（）と「」）の中の「。」では分けない。分けた文の末尾には「。」を付ける */
+function splitSentences(text) {
+  const out = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '（' || c === '「') depth++;
+    else if ((c === '）' || c === '」') && depth > 0) depth--;
+    else if (c === '。' && depth === 0) {
+      const s = text.slice(start, i + 1).trim();
+      if (s !== '。') out.push(s);
+      start = i + 1;
+    }
+  }
+  const last = text.slice(start).trim();
+  if (last) out.push(last.endsWith('。') ? last : last + '。');
+  return out;
 }
 
 function showSettings() {
   $('editor-command').value = (ui.appState && ui.appState.editorCommand) || '';
   $('trace-variables').checked = !ui.appState || ui.appState.traceVariables !== false;
+  $('show-guides').checked = !document.body.classList.contains('hide-guides');
   $('settings-dialog').showModal();
   $('editor-command').focus();
 }
 
 async function saveSettings(ev) {
   ev.preventDefault();
+  // 案内を表示するかはこの画面（ブラウザ）に保存するので、サーバーには送らない
+  setGuidesHidden(!$('show-guides').checked);
   try {
     const before = !ui.appState || ui.appState.traceVariables !== false;
     ui.appState = await api('settings', {
@@ -4673,7 +4973,7 @@ function restoreHash() {
 function setResultsWide(wide) {
   document.body.classList.toggle('results-wide', wide);
   const b = $('results-widen');
-  b.textContent = wide ? '元の幅に戻す' : '広げる';
+  b.textContent = wide ? '一覧を元の幅に戻す' : '一覧を広げる';
   b.setAttribute('aria-pressed', String(wide));
   b.dataset.tip = wide ? '一覧の欄を広げる前の幅に戻します。'
     : '一覧の欄を広げて、影響範囲の経路や表を折り返さずに読めるようにします。詳細の欄は狭くなります。';
@@ -4743,9 +5043,17 @@ function initSplitter() {
 function bindEvents() {
   $('folder-form').addEventListener('submit', (e) => { e.preventDefault(); startLoad($('folder').value); });
   $('browse').addEventListener('click', browseFolder);
-  $('warnings-btn').addEventListener('click', showWarnings);
+  $('warnings-btn').addEventListener('click', () => showWarnings());
+  $('notes-btn').addEventListener('click', () => showWarnings('notes'));
   $('settings-btn').addEventListener('click', showSettings);
-  $('help-btn').addEventListener('click', () => $('help-dialog').showModal());
+  $('help-btn').addEventListener('click', () => {
+    // showModal は中の最初のボタン（下のほうの「画面の案内を表示する」）にフォーカスを置き、そこまで動かして開くので、
+    // 見出しにフォーカスを置き、先頭から見せる
+    const dlg = $('help-dialog');
+    dlg.showModal();
+    dlg.querySelector('h2').focus();
+    dlg.scrollTop = 0;
+  });
   $('quit-btn').addEventListener('click', quit);
   $('export-btn').addEventListener('click', exportCsv);
   $('settings-form').addEventListener('submit', saveSettings);
@@ -4812,7 +5120,6 @@ function bindEvents() {
     if (t) copyText(t.text, ui.view === 'sql' ? 'SQL ' : 'ソース');
   });
 
-  // 「広げる」のボタンもタブの並びにあるので、data-list のあるボタンだけをタブにする
   for (const b of $('list-view').querySelectorAll('button[data-list]')) {
     b.addEventListener('click', () => {
       setListView(b.dataset.list);
@@ -4893,11 +5200,8 @@ async function init() {
   // 長い SQL の行を横にたどらなくてよいように、はじめは折り返す
   $('opt-wrap').checked = localStorage.getItem('wrap') !== '0';
   const savedView = localStorage.getItem('listView');
-  ui.listView = LIST_VIEWS.includes(savedView) ? savedView : 'statements';
-  for (const b of $('list-view').querySelectorAll('button[data-list]')) {
-    b.setAttribute('aria-selected', String(b.dataset.list === ui.listView));
-  }
-  $('sort-label').hidden = ui.listView !== 'statements';
+  // 読み込む前も、タブの選択と一覧の上の案内の文を、選んでいた表に合わせる
+  setListView(LIST_VIEWS.includes(savedView) ? savedView : 'statements');
   $('impact-tests').checked = localStorage.getItem('impactTests') === '1';
   bindEvents();
   initSplitter();
@@ -4939,7 +5243,8 @@ async function init() {
   } else {
     renderEmpty();
   }
-  $('q').focus();
+  // 読み込む前は、最初にすることのフォルダの欄にフォーカスを置く
+  (ui.generation ? $('q') : $('folder')).focus();
 }
 
 init();

@@ -206,7 +206,9 @@ kbd {
 }
 .chip .count { font-weight: 400; margin-left: 2px; }
 .chip[aria-pressed="true"] { color: var(--type-color); border-color: var(--type-color); background: var(--panel); }
-.chip[aria-pressed="false"] { text-decoration: line-through; opacity: .6; }
+/* 一覧に出すかどうかを、色の濃さのほかに印（✓）と取り消し線でも分かるようにする */
+.chip[aria-pressed="true"]::before { content: "✓ "; }
+.chip[aria-pressed="false"] { text-decoration: line-through; opacity: .6; border-style: dashed; }
 .t-SELECT { --type-color: var(--t-select); }
 .t-INSERT { --type-color: var(--t-insert); }
 .t-UPDATE { --type-color: var(--t-update); }
@@ -280,6 +282,10 @@ body.layout-v .detail { min-width: 0; min-height: 160px; }
 .ft-row:hover .ft-filter, .ft-row:focus-within .ft-filter { display: inline-flex; }
 .ft-row:hover .ft-filter + .ft-count, .ft-row:focus-within .ft-filter + .ft-count { display: none; }
 .ft-empty { padding: 12px; color: var(--muted); white-space: normal; }
+/* ファイルの一覧の凡例。行と同じ印を使う */
+.files-legend { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--muted); font-size: 11px; }
+.files-legend .legend-item { display: inline-flex; align-items: center; gap: 4px; padding: 0; cursor: default; }
+.files-legend .legend-item:hover { background: transparent; }
 .detail { flex: 1; min-width: 320px; display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
 .splitter { width: 5px; cursor: col-resize; background: var(--border); flex: none; }
 .splitter:hover, .splitter.dragging { background: var(--accent); }
@@ -363,7 +369,21 @@ body.layout-v .detail { min-width: 0; min-height: 160px; }
 .crud-head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); }
 .crud-head .note { flex: 1; min-width: 200px; margin: 0; }
 .crud-head input { width: 180px; }
-.crud-scroll { flex: 1; min-height: 0; overflow: auto; }
+.crud-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 横に動かせるときは、隠れている側の端に影を出す（表の背景が透けるので、セルには背景を付けない） */
+.crud-scroll {
+  flex: 1; min-height: 0; overflow: auto;
+  background:
+    linear-gradient(to left, var(--panel) 30%, transparent) right / 24px 100% no-repeat local,
+    linear-gradient(to right, var(--panel) 30%, transparent) left / 24px 100% no-repeat local,
+    radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, .18), transparent) right / 10px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 0 50%, rgba(0, 0, 0, .18), transparent) left / 10px 100% no-repeat scroll;
+}
+/* ${...} で受け取る名前（${table}）の印 */
+.dyn-tag {
+  display: inline-block; margin-right: 4px; padding: 0 4px; border-radius: 3px; font-size: 10px; line-height: 1.5;
+  color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); vertical-align: 1px;
+}
 .crud-table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .crud-table th {
   position: sticky; top: 0; z-index: 1; background: var(--panel-2);
@@ -700,18 +720,51 @@ button.linkish { border: 0; background: transparent; color: var(--accent); paddi
 .field-check { margin-top: 14px; }
 .field input { font-family: var(--mono); font-weight: 400; }
 .presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.warnings-box { position: relative; max-height: 55vh; overflow: auto; margin-top: 10px; }
+.warnings-title { font-size: 13px; margin: 12px 0 6px; }
+.warnings-title:first-child { margin-top: 0; }
+.warnings-title.warn { color: var(--warn); }
+.warnings-title.notes { color: var(--muted); }
 .warnings-list {
-  list-style: none; padding: 0; margin: 10px 0 0; max-height: 55vh; overflow: auto;
-  font-size: 12px; border: 1px solid var(--border); border-radius: 6px;
+  list-style: none; padding: 0; margin: 0;
+  font-size: 13px; line-height: 1.6; border: 1px solid var(--border); border-radius: 6px;
 }
-.warnings-list li { padding: 5px 10px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
-.warnings-list li:last-child { border-bottom: 0; }
-#warnings-filter { width: 100%; }
+.warnings-list > li { padding: 8px 12px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.warnings-list > li:last-child { border-bottom: 0; }
+.warning-head { font-weight: 600; }
+.warning-loc { font-family: var(--mono); font-weight: 400; color: var(--muted); margin-right: 8px; }
+.warning-body { margin: 4px 0 0; padding-left: 20px; color: var(--text); }
+.warning-body li { margin: 2px 0; }
+#warnings-filter { width: 100%; margin-top: 10px; }
+.warnings-kinds { margin: 4px 0; padding-left: 20px; }
 .help-table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .help-table td { border-bottom: 1px solid var(--border); padding: 6px 8px; vertical-align: top; }
 .help-table td:first-child { white-space: nowrap; }
+.help-table .help-group th {
+  text-align: left; font-size: 12px; font-weight: 600; color: var(--muted);
+  padding: 14px 8px 4px; border-bottom: 1px solid var(--border);
+}
+.help-table tr:first-child.help-group th { padding-top: 4px; }
 
 .ended { display: flex; align-items: center; justify-content: center; height: 100vh; color: var(--muted); font-size: 16px; }
+
+/* 読み込む前は、検索の欄と一覧のタブを押せなくし、フォルダの欄を目立たせる */
+body.unloaded .searchbar, body.unloaded #list-view, body.unloaded #pane-tabs { opacity: .45; pointer-events: none; }
+body.unloaded .folder input { box-shadow: 0 0 0 2px var(--accent); }
+
+/* 集計の表を開いているときに、詳細の欄の対象が選んだ 1 文だけだと書く帯 */
+.detail-scope {
+  flex: none; padding: 5px 12px; font-size: 12px; line-height: 1.6; color: var(--text);
+  background: var(--panel-2); border-bottom: 1px solid var(--border); overflow-wrap: anywhere;
+}
+.detail-scope .mono { font-size: 12px; }
+
+/* ノート PC の 125% 表示（幅 1100px ほど）でも、一覧のタブが 1 段に入るようにする */
+@media (max-width: 1280px) {
+  .files { width: var(--files-w, 200px); }
+  .view-tabs button { padding: 8px 8px 6px; font-size: 13px; }
+  .options { gap: 6px 8px; }
+}
 
 @media (max-width: 900px) {
   .main, .work { flex-direction: column; }
@@ -724,9 +777,10 @@ button.linkish { border: 0; background: transparent; color: var(--accent); paddi
 }
 
 /* 列の使われ方の表 */
-.col-table th { font-size: 11px; padding: 4px 5px; }
-.col-table td { padding: 2px 5px; }
-.col-table td.name { width: auto; min-width: 11em; max-width: 22em; }
+.col-table th { font-size: 11px; padding: 4px 3px; }
+.col-table td { padding: 2px 3px; }
+.col-table td.name { width: auto; min-width: 9em; max-width: 22em; }
+.col-table button.count { min-width: 2em; padding: 0 4px; }
 /* 横に動かしても列の名前が見えるようにする */
 .col-table th.name, .col-table td.name { position: sticky; left: 0; background: var(--panel); }
 .col-table th.name { z-index: 2; background: var(--panel-2); }
@@ -806,7 +860,8 @@ button.count.clause { --type-color: var(--accent); }
 .b-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 8px; }
 .b-set { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 13px; margin-bottom: 6px; }
 .b-set-label { color: var(--muted); font-size: 12px; margin-right: 2px; }
-.b-set[hidden], .field[hidden] { display: none; }
+.b-set[hidden], .field[hidden], .b-grid[hidden] { display: none; }
+.b-text-field { margin-bottom: 8px; }
 .b-row-result { margin: 4px 0 0; font-weight: 600; }
 .b-row-result.empty-cond { color: var(--muted); font-weight: 400; }
 .b-row-count { font-weight: 400; color: var(--muted); margin-left: 4px; }

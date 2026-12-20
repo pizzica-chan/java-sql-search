@@ -131,6 +131,9 @@ final class Cli {
         for (String w : result.warnings()) {
             System.err.println("警告: " + w);
         }
+        for (String n : result.notes()) {
+            System.err.println("お知らせ: " + n);
+        }
         int hits = 0;
         for (SqlStatement s : result.statements()) {
             if (!query.matches(s)) {

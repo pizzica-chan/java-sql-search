@@ -173,9 +173,9 @@ class MybatisPlusServiceTest {
         // build() は lambdaQuery() で組み立てるだけで、どの文を実行するかは呼んだ側で決まる
         assertEquals(List.of("IUserService.lambdaQuery"),
                 result.unresolvedCalls().stream().map(UnresolvedCall::label).toList());
-        assertTrue(result.warnings().stream().anyMatch(w -> w.startsWith(
+        assertTrue(result.notes().stream().anyMatch(w -> w.startsWith(
                 "MyBatis-Plus のサービスの型（IService、ServiceImpl）を継承した型が 3 個あります")),
-                result.warnings().toString());
+                result.notes().toString());
         assertTrue(result.warnings().stream().anyMatch(w -> w.startsWith(
                 "SQL の見つからない mapper の呼び出し: IUserService の lambdaQuery を呼んでいます")),
                 result.warnings().toString());

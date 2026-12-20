@@ -104,6 +104,8 @@ public final class MapperScanner {
     public static LoadResult load(Path root, Consumer<String> progress, boolean traceVariables) throws IOException {
         Consumer<String> report = progress == null ? s -> { } : progress;
         List<String> warnings = Collections.synchronizedList(new ArrayList<>());
+        // 読み込みのお知らせ。対応の要らない説明（SQL を推定した文など）で、画面では警告と分けて出す
+        List<String> notes = new ArrayList<>();
         Files3 files = findFiles(root);
         warnings.addAll(files.failed());
         if (!files.kotlin().isEmpty()) {
@@ -163,7 +165,7 @@ public final class MapperScanner {
         resolved.addAll(mybatisPlus);
         Map<String, Set<String>> made = new HashMap<>();
         mybatisPlus.forEach(r -> made.computeIfAbsent(r.namespace(), k -> new HashSet<>()).add(r.id()));
-        LibraryReport.warn(library, made, warnings);
+        LibraryReport.warn(library, made, warnings, notes);
         String configServer = config.mybatisPlusConfigServerWarning();
         if (configServer != null && library.unknownReason() == null && !mybatisPlus.isEmpty()) {
             warnings.add(configServer);
@@ -191,7 +193,7 @@ public final class MapperScanner {
         finder.unresolvedCalls().keySet().removeIf(k -> jpaReader.implementedMethods().contains(k)
                 || jpaReader.noSqlMethod(k));
         Map<String, Set<String>> serviceMappers = finder.serviceMappers();
-        LibraryReport.warnServices(library, made, serviceMappers, warnings);
+        LibraryReport.warnServices(library, made, serviceMappers, warnings, notes);
         List<UnresolvedCall> unresolved = LibraryReport.unresolvedCalls(finder.unresolvedCalls(), library, warnings);
         LibraryReport.undeterminedIds(finder.undeterminedIdCalls(), warnings);
         LibraryReport.untypedCalls(finder.untypedCalls(), warnings);
@@ -232,7 +234,7 @@ public final class MapperScanner {
 
         report.accept("読み込み完了");
         return new LoadResult(root, statements, mappers.size(), javaReader.mapperFileCount() + jpaReader.fileCount() + jdbcReader.fileCount(),
-                new ArrayList<>(warnings), List.copyOf(files.java()), List.copyOf(xmlBeans), files.all(), unresolved,
+                new ArrayList<>(warnings), List.copyOf(notes), List.copyOf(files.java()), List.copyOf(xmlBeans), files.all(), unresolved,
                 library.exampleClasses().size(), files.kotlin().size(),
                 LibraryReport.libraryTypes(library, made, serviceMappers));
     }

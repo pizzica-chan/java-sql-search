@@ -77,17 +77,24 @@ final class LibraryReport {
         return new LibraryType(m.mapper(), m.library().label(), tables, Set.copyOf(generated));
     }
 
-    /** ライブラリの型を継承した mapper とサービスのクラスと、MyBatis Generator の Example のクラスがあれば、読めない部分があることを警告する */
-    static void warn(LibraryMappers.Result library, Map<String, Set<String>> made, List<String> warnings) {
+    /**
+     * ライブラリの型を継承した mapper とサービスのクラスと、MyBatis Generator の Example のクラスがあれば、読めない部分があることを
+     * 警告する。MyBatis-Plus の BaseMapper から受け継ぐメソッドの SQL を推定したことは、対応の要らない説明なのでお知らせに書く。
+     * ただし、推定した SQL に入らないテーブル（Wrapper に書いた SQL のテーブル、実行するときに変えるテーブル名、
+     * 推定できなかったテーブル）があるときは、調べ漏れにつながるので警告に書く
+     */
+    static void warn(LibraryMappers.Result library, Map<String, Set<String>> made, List<String> warnings,
+                     List<String> notes) {
         List<LibraryMappers.LibraryMapper> inferred = library.mappers().stream()
                 .filter(m -> m.entity() != null && made.containsKey(m.mapper())).toList();
         if (!inferred.isEmpty()) {
-            warnings.add("MyBatis-Plus の BaseMapper を継承した mapper が " + inferred.size() + " 個あります（"
-                    + typeNames(inferred, library) + "）。受け継ぐメソッド（selectById など）の文は、エンティティの"
+            String gaps = wrapperNote(library) + dynamicNote(library);
+            (gaps.isEmpty() ? notes : warnings).add("MyBatis-Plus の BaseMapper を継承した mapper が " + inferred.size()
+                    + " 個あります（" + typeNames(inferred, library) + "）。受け継ぐメソッド（selectById など）の文は、エンティティの"
                     + "テーブルと列から MyBatis-Plus が実行する SQL を推定して、呼び出している所のあるものだけを一覧と "
                     + "CRUD 表に入れました。Wrapper や Map で渡す条件の列は入っていません。推定したテーブルと列が実際と"
                     + "違うときは、@TableName、@TableField と application.yml などの設定を見直してください"
-                    + wrapperNote(library) + dynamicNote(library));
+                    + gaps);
         }
         List<LibraryMappers.LibraryMapper> rest = library.mappers().stream()
                 .filter(m -> m.entity() == null || !made.containsKey(m.mapper())).toList();
@@ -113,15 +120,16 @@ final class LibraryReport {
 
     /**
      * ライブラリのサービスの型（MyBatis-Plus の IService、ServiceImpl）を継承したクラスとインターフェースがあれば、
-     * 受け継ぐメソッドの呼び出しをどう扱ったかを警告に書く。実装のクラスの mapper の文をすべて推定したものは、
-     * 受け継ぐメソッドを呼んだ所をその文の呼び出し元にした。そうでないものは、呼び出し元、影響範囲、CRUD 表に出ない
+     * 受け継ぐメソッドの呼び出しをどう扱ったかを書く。実装のクラスの mapper の文をすべて推定したものは、
+     * 受け継ぐメソッドを呼んだ所をその文の呼び出し元にしたので、そのことをお知らせに書く。そうでないものは、呼び出し元、
+     * 影響範囲、CRUD 表に出ないので、警告に書く
      */
     static void warnServices(LibraryMappers.Result library, Map<String, Set<String>> made,
-                             Map<String, Set<String>> serviceMappers, List<String> warnings) {
+                             Map<String, Set<String>> serviceMappers, List<String> warnings, List<String> notes) {
         List<LibraryMappers.LibraryMapper> covered = library.services().stream()
                 .filter(m -> covered(m, made, serviceMappers)).toList();
         if (!covered.isEmpty()) {
-            warnings.add("MyBatis-Plus のサービスの型（IService、ServiceImpl）を継承した型が " + covered.size() + " 個あります（"
+            notes.add("MyBatis-Plus のサービスの型（IService、ServiceImpl）を継承した型が " + covered.size() + " 個あります（"
                     + typeNames(covered, library) + "）。受け継ぐメソッド（getById、list、save など）を呼んだ所は、"
                     + "実装のクラスの型引数の mapper の文（selectById、selectList、insert など）の呼び出し元にしました。"
                     + "lambdaQuery() や query() で条件を組み立てて list() などで実行する所も、その文の呼び出し元にしました。"

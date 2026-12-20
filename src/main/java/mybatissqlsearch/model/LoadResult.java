@@ -11,7 +11,8 @@ import java.util.regex.Pattern;
  * @param statements  展開した文
  * @param mapperFiles mapper として読めた XML の数
  * @param javaFiles   SQL を読めた Java のソースの数（MyBatis のアノテーションと Provider、JPA のリポジトリなど）
- * @param warnings    読み込み中の警告（解析できない XML、見つからない include など）
+ * @param warnings    読み込み中の警告（解析できない XML、見つからない include など）。確かめて、直すことのあるもの
+ * @param notes       読み込みのお知らせ（ソースに無い SQL を推定して文にしたことなど）。対応の要らない説明
  * @param sourceFiles フォルダの下の Java のソース（影響範囲を調べるときに、呼び出しの木を作るのに使う）
  * @param xmlBeans    Spring の XML の設定ファイルで登録した Bean（呼び出しの木で、注入する Bean を選ぶのに使う）
  * @param allFiles    フォルダの下で読んだファイル（XML、Java のソース、properties）。ファイルの一覧に出す
@@ -21,7 +22,7 @@ import java.util.regex.Pattern;
  * @param libraryTypes    継承するだけで文を作るライブラリ（MyBatis-Plus など）の型を継承した mapper とサービスのクラス
  */
 public record LoadResult(Path root, List<SqlStatement> statements, int mapperFiles, int javaFiles,
-                         List<String> warnings, List<Path> sourceFiles, List<XmlBean> xmlBeans,
+                         List<String> warnings, List<String> notes, List<Path> sourceFiles, List<XmlBean> xmlBeans,
                          List<Path> allFiles, List<UnresolvedCall> unresolvedCalls,
                          int exampleClasses, int kotlinFiles, List<LibraryType> libraryTypes) {
 

@@ -108,13 +108,15 @@ class SamplesTest {
         assertEquals(14, statements().stream().filter(s -> s.namespace().contains(".member.")).count());
         assertEquals(15, statements().stream().filter(s -> s.namespace().contains(".library.")).count());
         assertEquals(6, statements().stream().filter(s -> s.namespace().contains(".event.")).count());
-        // 図書館の LoanMapper が MyBatis-Plus の BaseMapper を、LoanService が ServiceImpl を継承することだけを警告に出す
-        assertEquals(2, result.warnings().size(), result.warnings()::toString);
-        assertTrue(result.warnings().get(0).startsWith(
-                "MyBatis-Plus の BaseMapper を継承した mapper が 1 個あります（LoanMapper: loans）"), result.warnings()::toString);
-        assertTrue(result.warnings().get(1).startsWith(
+        // 警告は出ない。図書館の LoanMapper が MyBatis-Plus の BaseMapper を、LoanService が ServiceImpl を継承することを
+        // お知らせに出す
+        assertEquals(List.of(), result.warnings());
+        assertEquals(2, result.notes().size(), result.notes()::toString);
+        assertTrue(result.notes().get(0).startsWith(
+                "MyBatis-Plus の BaseMapper を継承した mapper が 1 個あります（LoanMapper: loans）"), result.notes()::toString);
+        assertTrue(result.notes().get(1).startsWith(
                 "MyBatis-Plus のサービスの型（IService、ServiceImpl）を継承した型が 1 個あります（LoanService: loans）"),
-                result.warnings()::toString);
+                result.notes()::toString);
     }
 
     /** 図書館の文の、namespace の単純名と id ごとの呼び出し元 */

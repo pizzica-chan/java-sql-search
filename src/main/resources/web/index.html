@@ -15,14 +15,15 @@
   <div class="brand"><img src="/favicon.svg" alt="" width="22" height="22">MyBatis SQL Search</div>
   <form id="folder-form" class="folder" autocomplete="off">
     <input id="folder" list="recent-folders" spellcheck="false"
-           placeholder="mapper XML や mapper の Java のソースがあるフォルダのパス（例: C:\work\app）">
+           placeholder="プロジェクトのフォルダのパス（MyBatis の mapper、JPA、JDBC の SQL を読みます。例: C:\work\app）">
     <datalist id="recent-folders"></datalist>
     <button type="button" id="browse" data-tip="フォルダを選ぶ画面を開きます。">参照…</button>
-    <button type="submit" id="load" class="primary" data-tip="指定したフォルダの下の mapper XML と Java のソースを読み込みます。読み込んだあとにファイルを変えたら、もう一度押してください。">読み込み</button>
+    <button type="submit" id="load" class="primary" data-tip="指定したフォルダの下の mapper XML、Java のソース、設定ファイルを読み込みます。読み込んだあとにファイルを変えたら、もう一度押してください。">読み込み</button>
   </form>
   <div class="top-actions">
     <button type="button" id="warnings-btn" class="ghost warn" hidden data-tip="読み込んだときに見つかった、解析できなかったファイル、MyBatis で実行するとエラーになる書き方、このツールが読まないソースや SQL の見つからない mapper の呼び出しの一覧を表示します。">警告 <span id="warnings-count"></span></button>
-    <button type="button" id="layout-btn" class="ghost" data-tip="SQL の一覧と詳細（右の欄のタブ）を、左右に並べるか、上下に並べるかを切り替えます。">上下に並べる</button>
+    <button type="button" id="notes-btn" class="ghost" hidden data-tip="読み込んだときのお知らせ（ソースに無い SQL を推定して一覧に入れたことの説明など）の一覧を表示します。対応は要りません。">お知らせ <span id="notes-count"></span></button>
+    <button type="button" id="layout-btn" class="ghost" data-tip="SQL の一覧と詳細（右の欄のタブ）を、左右に並べるか、上下に並べるかを切り替えます。">一覧と詳細を上下に並べる</button>
     <button type="button" id="settings-btn" class="ghost" data-tip="「ファイルを開く」で使うエディタのコマンドを指定します。">設定</button>
     <button type="button" id="quit-btn" class="ghost" data-tip="このアプリを終了します。">終了</button>
   </div>
@@ -30,7 +31,7 @@
 
 <section class="searchbar">
   <div class="search-row">
-    <button type="button" id="builder-btn" data-tip="テーブルや列の条件を 1 つずつ選んで並べ、それをすべて満たす文を探します。検索欄にある条件は開いたときに読み込んで直せます。">条件を組み立てる</button>
+    <button type="button" id="builder-btn" data-tip="テーブル、列、文の書き方などの条件を 1 つずつ選んで並べ、それをすべて満たす文を探します。検索欄にある条件は開いたときに読み込んで直せます。">条件を組み立てる</button>
     <button type="button" id="help-btn" class="ghost" data-tip="検索欄に書ける語と、絞り込みの条件（table: や cond: など）の一覧を表示します。">検索の書き方</button>
     <div class="search-wrap">
       <svg class="search-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><line x1="12.6" y1="12.6" x2="17" y2="17"/></svg>
@@ -51,7 +52,7 @@
     <label class="check" data-tip="語の一部には一致させません。users で探したとき、app_users や user_roles には一致しなくなります。"><input type="checkbox" id="opt-word">単語単位</label>
     <label class="check" data-tip="SQL に加えて、namespace.id とファイルのパスも検索します。"><input type="checkbox" id="opt-ids">ID・ファイル名も検索</label>
     <span class="opt-sep" aria-hidden="true"></span>
-    <span class="opt-label">文の種類</span>
+    <span class="opt-label">文の種類（数は一致した文）</span>
     <div class="chips" id="types" aria-label="文の種類" data-tip="押すたびに、その種類の文を一覧に出すかどうかを切り替えます。数は検索に一致したその種類の文の数です。">
       <button type="button" class="chip t-SELECT" data-type="SELECT">SELECT <span class="count"></span></button>
       <button type="button" class="chip t-INSERT" data-type="INSERT">INSERT <span class="count"></span></button>
@@ -78,6 +79,11 @@
         <button type="button" id="files-expand" class="icon-btn" data-tip="フォルダをすべて開きます。">すべて開く</button>
         <button type="button" id="files-collapse" class="icon-btn" data-tip="フォルダをすべて閉じます。">すべて閉じる</button>
       </div>
+      <div class="files-legend">
+        <span class="ft-row sql legend-item"><span class="ft-icon ft-java">J</span>SQL のあるファイル</span>
+        <span class="ft-row nosql legend-item"><span class="ft-icon">J</span>SQL の無いファイル</span>
+        <span class="legend-item">右の数: 一致した文の数</span>
+      </div>
     </div>
     <ul id="file-tree" class="file-tree" role="tree" aria-label="読み込んだファイル"></ul>
   </aside>
@@ -90,12 +96,10 @@
       <button type="button" role="tab" data-list="statements" title="検索に一致した文の一覧">SQL の一覧</button>
       <button type="button" role="tab" data-list="tables" title="検索に一致した文がテーブルごとにどの操作をしているかの表">テーブル（CRUD）</button>
       <button type="button" role="tab" data-list="columns" title="検索に一致した文が列ごとにどの句（WHERE や JOIN など）でその列を使っているかの表">列の使われ方</button>
-      <button type="button" role="tab" data-list="impact" data-tip-title="影響範囲" data-tip="検索に一致した文を呼び出している Java のメソッドを、API やスケジュールなどの入口までさかのぼります。テーブルや列を変えるときに、影響する画面や処理を調べるのに使います。" data-tip-ex="update:users">影響範囲</button>
-      <button type="button" id="results-widen" class="small viewer-toggle" aria-pressed="false">広げる</button>
-    </div>
+      <button type="button" role="tab" data-list="impact" data-tip-title="影響範囲" data-tip="検索に一致した文を呼び出している Java のメソッドを、API やスケジュールなどの入口までさかのぼります。テーブルや列を変えるときに、影響する画面や処理を調べるのに使います。" data-tip-ex="update:users">影響範囲</button>    </div>
     <div id="list-guide" class="guide">
       <span id="list-guide-text" class="guide-text"></span>
-      <button type="button" class="guide-hide icon-btn" data-tip="この案内を隠します。案内は「検索の書き方」の画面から、また表示できます。">隠す</button>
+      <button type="button" class="guide-hide icon-btn" data-tip="この案内を隠します。案内は「設定」か「検索の書き方」の画面から、また表示できます。">隠す</button>
     </div>
     <div class="pane-head">
       <button type="button" id="files-toggle" class="small" hidden data-tip="左端にファイルの一覧を表示します。">ファイル一覧</button>
@@ -108,6 +112,7 @@
         </select>
       </label>
       <button type="button" id="export-btn" class="small" title="検索に一致した文を CSV ファイルに出力します">CSV に出力</button>
+      <button type="button" id="results-widen" class="small" aria-pressed="false">一覧を広げる</button>
     </div>
     <div id="results-gap" class="note results-gap" hidden></div>
     <ol id="results" class="result-list" tabindex="0" aria-label="検索結果"></ol>
@@ -135,9 +140,11 @@
     <div id="colview" class="crud" hidden>
       <div class="crud-head">
         <div id="colview-summary" class="note"></div>
-        <input id="colview-table" list="schema-tables" type="search" placeholder="テーブル（例: users）" spellcheck="false"
-               title="入れたテーブルの列だけを表示します">
-        <input id="colview-filter" type="search" placeholder="列名で絞り込み" spellcheck="false">
+        <div class="crud-filters">
+          <input id="colview-table" list="schema-tables" type="search" placeholder="テーブル（例: users）" spellcheck="false"
+                 title="入れたテーブルの列だけを表示します">
+          <input id="colview-filter" type="search" placeholder="列名で絞り込み" spellcheck="false">
+        </div>
       </div>
       <div class="crud-scroll">
         <table class="crud-table col-table">
@@ -158,7 +165,7 @@
           <tbody id="colview-body"></tbody>
         </table>
       </div>
-      <p class="note crud-note">副問い合わせの中の列は外側の句にも数えます。</p>
+      <p id="colview-note" class="note crud-note">副問い合わせの中の列は外側の句にも数えます。</p>
     </div>
     <div id="impact" class="crud impact" hidden>
       <div class="crud-head">
@@ -187,20 +194,21 @@
       <button type="button" role="tab" data-pane="flow" id="flow-tab" aria-selected="false" disabled data-tip="一覧で選んだ文を呼び出しているメソッドのコードを、呼び出し元をさかのぼりながら、上から順に並べます。">呼び出しの流れ</button>
       <span class="pane-sep" aria-hidden="true"></span>
       <button type="button" role="tab" data-pane="source" id="source-tab" aria-selected="false" disabled data-tip="押したメソッドや呼び出し元のファイルを表示します。一覧で選ぶ文を変えても、表示するファイルは変わりません。"><span class="source-tab-label">ソース</span><span id="source-tab-name" class="source-tab-name mono"></span></button>
-      <button type="button" id="viewer-toggle" class="small viewer-toggle" data-tip="詳細の欄（右の欄のタブ）を、画面の手前に大きく表示します。閉じるときは「閉じる」か Esc を押します。">大きく表示</button>
+      <button type="button" id="viewer-toggle" class="small viewer-toggle" data-tip="詳細の欄（右の欄のタブ）を、画面の手前に大きく表示します。閉じるときは「閉じる」か Esc を押します。">詳細を大きく表示</button>
     </div>
+    <div id="detail-scope" class="detail-scope" hidden></div>
     <div id="sql-pane" class="pane-body">
     <div id="detail-empty" class="empty">一覧で文を選ぶと、展開した SQL をここに表示します。</div>
     <div id="detail-body" class="detail-body" hidden>
       <div id="sql-guide" class="guide">
-        <span class="guide-text">札を押すとその条件で絞り込み、呼び出し元を押すと「ソース」のタブにその行を表示します。右クリックで、ほかの操作も選べます。</span>
-        <button type="button" class="guide-hide icon-btn" data-tip="この案内を隠します。案内は「検索の書き方」の画面から、また表示できます。">隠す</button>
+        <span class="guide-text">テーブルや列の名前、文の書き方（「MyBatis XML」など）を押すとその条件で絞り込み、呼び出し元を押すと「ソース」のタブにその行を表示します。右クリックで、ほかの操作も選べます。</span>
+        <button type="button" class="guide-hide icon-btn" data-tip="この案内を隠します。案内は「設定」か「検索の書き方」の画面から、また表示できます。">隠す</button>
       </div>
       <div class="detail-head">
         <div class="detail-title">
           <span id="d-type" class="badge"></span>
           <span id="d-id" class="mono d-id"></span>
-          <button type="button" id="copy-id" class="icon-btn" title="namespace.id をコピー">コピー</button>
+          <button type="button" id="copy-id" class="icon-btn" title="namespace.id をコピー">ID をコピー</button>
           <div class="detail-actions">
             <button type="button" id="open-btn" class="primary" title="文を書いたファイルを開きます（一覧で Enter かダブルクリックでも開けます。エディタは設定で指定できます）">ファイルを開く</button>
             <button type="button" id="reveal-btn" title="文を書いたファイルを、エクスプローラーで選んだ状態で表示します">エクスプローラー</button>
@@ -281,10 +289,20 @@
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <dialog id="warnings-dialog" class="dialog wide">
-  <h2>読み込み時の警告</h2>
-  <p class="note">解析できなかったファイル、参照先が見つからない include のように MyBatis で実行するとエラーになる書き方、このツールが読まないもの（Kotlin のソース、ライブラリが作る文など）と SQL の見つからない mapper の呼び出しの一覧です。読まないものや SQL の見つからない呼び出しがあると、検索、呼び出し元、影響範囲、CRUD 表に、その分が出ません。</p>
+  <h2>読み込み時の警告とお知らせ</h2>
+  <div class="note">
+    警告は、読み込んだときに見つかった、次のものの一覧です。確かめて、必要ならソースや設定を直してください。
+    <ul class="warnings-kinds">
+      <li>解析できなかったファイル</li>
+      <li>参照先が見つからない include のように、MyBatis で実行するとエラーになる書き方</li>
+      <li>このツールが読まないもの（Kotlin のソース、ライブラリが作る文など）</li>
+      <li>SQL の見つからない mapper の呼び出し</li>
+    </ul>
+    読まないものや SQL の見つからない呼び出しがあると、検索、呼び出し元、影響範囲、CRUD 表に、その分が出ません。
+    お知らせは、ソースに無い SQL を推定して一覧に入れたことなどの説明です。対応は要りません。
+  </div>
   <input id="warnings-filter" type="search" placeholder="絞り込み" spellcheck="false">
-  <ul id="warnings-list" class="warnings-list mono"></ul>
+  <div id="warnings-list" class="warnings-box"></div>
   <div class="dialog-actions">
     <button type="button" id="warnings-copy">すべてコピー</button>
     <button type="button" class="primary" data-close>閉じる</button>
@@ -307,6 +325,7 @@
     </div>
     <label class="check field-check"><input type="checkbox" id="trace-variables">SQL に残った <code>${...}</code> の値を、呼び出し元からたどる</label>
     <p class="note">mapper のメソッドの呼び出し元が渡している値を調べて、文の一覧と詳細の欄に表示します。引数をそのまま渡している呼び出し元は、影響範囲と同じ呼び出しの木を作ってさかのぼります。この木はすべての Java のソースを解析して作るので、大きなプロジェクトでは時間とメモリを使います。変えた設定は次に読み込んだときから使います。</p>
+    <label class="check field-check"><input type="checkbox" id="show-guides">一覧と詳細の上に、操作の案内を表示する</label>
     <div class="dialog-actions">
       <button type="button" data-close>キャンセル</button>
       <button type="submit" class="primary" id="settings-save">保存</button>
@@ -339,6 +358,7 @@
       <div class="segmented b-target" role="radiogroup" aria-label="何で絞り込むか">
         <button type="button" data-target="col" role="radio">列</button>
         <button type="button" data-target="table" role="radio">テーブル</button>
+        <button type="button" data-target="other" role="radio" title="文の書き方、構文解析、呼び出し元、databaseId、ファイル">そのほか</button>
       </div>
       <span class="spacer"></span>
       <label class="check" data-tip="この条件に合う文を、結果から除きます。" data-tip-ex="-update:users"><input type="checkbox" class="b-negate">合う文を除く</label>
@@ -371,6 +391,14 @@
       <label class="check" title="テーブルの行を更新する文。MERGE の WHEN MATCHED THEN UPDATE と、ON DUPLICATE KEY UPDATE などを書いた INSERT も含む"><input type="radio" value="update">UPDATE</label>
       <label class="check" title="テーブルの行を削除する文。TRUNCATE と、MERGE の DELETE も含む"><input type="radio" value="delete">DELETE</label>
     </div>
+    <div class="b-set b-other">
+      <span class="b-set-label">種類</span>
+      <select class="b-kind" aria-label="条件の種類"></select>
+    </div>
+    <div class="b-set b-values"></div>
+    <label class="field b-text-field"><span class="b-text-label"></span>
+      <input class="b-text" spellcheck="false">
+    </label>
     <p class="b-row-result"><span class="b-desc"></span><span class="b-row-count"></span></p>
     <p class="b-row-hint"></p>
   </li>
@@ -381,7 +409,7 @@
 </dialog>
 
 <dialog id="help-dialog" class="dialog">
-  <h2>検索の書き方</h2>
+  <h2 tabindex="-1">検索の書き方</h2>
   <table class="help-table">
     <tr><td><code>users email</code></td><td><code>users</code> と <code>email</code> の両方を含む文</td></tr>
     <tr><td><code>"order by u.id"</code></td><td>空白を含む語句を含む文</td></tr>
@@ -391,20 +419,49 @@
   <h3 class="help-h">絞り込みの条件</h3>
   <p class="note">SQL を構文解析した結果で絞り込みます。検索語と組み合わせられ、先頭に <code>-</code> を付けると条件に合わない文を探します。名前の中の <code>*</code> と <code>?</code> はワイルドカードで、<code>|</code> は「または」の区切りです。条件を 2 つ以上書くと、すべての条件に合う文だけを残します。正規表現の検索では使えません。「条件を組み立てる」で、選んで作ることもできます。</p>
   <table class="help-table">
+    <tr class="help-group"><th colspan="2">テーブル</th></tr>
     <tr><td><code>table:users</code></td><td>テーブル <code>users</code> を使う文（<code>sales.users</code> のようにスキーマを付けた名前も含む）</td></tr>
-    <tr><td><code>select:users</code><br><code>insert:users</code><br><code>update:users</code><br><code>delete:users</code></td><td><code>users</code> を読む・行を作る・更新する・削除する文。副問い合わせで読む文も <code>select:</code> に含む</td></tr>
-    <tr><td><code>col:email</code><br><code>col:users.email</code><br><code>col:users.*</code></td><td>列 <code>email</code> を参照する文。<code>users.*</code> は <code>users</code> のどれかの列。<code>users.email</code> のようにテーブルを書くと、<code>SELECT *</code> や列を書かない <code>INSERT</code> で <code>users</code> のすべての列を読み書きする文も含む</td></tr>
-    <tr><td><code>where:users.email</code><br><code>join:orders.user_id</code></td><td>WHERE に <code>users.email</code> を書いた文、JOIN の ON や USING に <code>orders.user_id</code> を書いた文</td></tr>
+    <tr><td><code>select:users</code></td><td><code>users</code> を読む文。副問い合わせで読む文も含む</td></tr>
+    <tr><td><code>insert:users</code></td><td><code>users</code> に行を作る文</td></tr>
+    <tr><td><code>update:users</code></td><td><code>users</code> の行を更新する文</td></tr>
+    <tr><td><code>delete:users</code></td><td><code>users</code> の行を削除する文</td></tr>
+    <tr><td><code>table:users|accounts</code></td><td><code>users</code> か <code>accounts</code> を使う文。<code>|</code> はほかの条件でも使える</td></tr>
+    <tr class="help-group"><th colspan="2">列</th></tr>
+    <tr><td><code>col:email</code></td><td>列 <code>email</code> を参照する文</td></tr>
+    <tr><td><code>col:users.email</code></td><td>テーブル <code>users</code> の列 <code>email</code> を参照する文。<code>SELECT *</code> や列を書かない <code>INSERT</code> で <code>users</code> のすべての列を読み書きする文も含む</td></tr>
+    <tr><td><code>col:users.*</code></td><td><code>users</code> のどれかの列を参照する文</td></tr>
+    <tr class="help-group"><th colspan="2">列を書いた句</th></tr>
+    <tr><td><code>where:users.email</code></td><td>WHERE に <code>users.email</code> を書いた文</td></tr>
+    <tr><td><code>join:orders.user_id</code></td><td>JOIN の ON や USING に <code>orders.user_id</code> を書いた文</td></tr>
     <tr><td><code>cond:users.email</code></td><td>WHERE・JOIN・HAVING のどれかに <code>users.email</code> を書いた文</td></tr>
-    <tr><td><code>selcol:</code> <code>group:</code> <code>having:</code><br><code>order:</code> <code>set:</code> <code>value:</code></td><td>SELECT の列の並び、GROUP BY、HAVING、ORDER BY、値を書き込む列（UPDATE の SET の左辺、INSERT の列の並び）、書き込む値の式に列を書いた文</td></tr>
+    <tr><td><code>selcol:users.email</code></td><td>SELECT の列の並びに <code>users.email</code> を書いた文</td></tr>
+    <tr><td><code>group:users.email</code></td><td>GROUP BY に <code>users.email</code> を書いた文</td></tr>
+    <tr><td><code>having:users.email</code></td><td>HAVING に <code>users.email</code> を書いた文</td></tr>
+    <tr><td><code>order:users.email</code></td><td>ORDER BY に <code>users.email</code> を書いた文</td></tr>
+    <tr><td><code>set:users.email</code></td><td><code>users.email</code> に値を書き込む文（UPDATE の SET の左辺、INSERT の列の並びに書いた文）</td></tr>
+    <tr><td><code>value:users.email</code></td><td>書き込む値の式に <code>users.email</code> を書いた文</td></tr>
     <tr><td><code>col@where,order:users.id</code></td><td>WHERE か ORDER BY に <code>users.id</code> を書いた文。<code>@</code> のあとに句の名前を <code>,</code> で区切って並べる</td></tr>
-    <tr><td><code>table:users|accounts</code></td><td><code>users</code> か <code>accounts</code> を使う文</td></tr>
-    <tr><td><code>source:mybatis</code><br><code>-source:mybatis</code></td><td>MyBatis で実行する文（mapper XML、アノテーション、Provider の文と MyBatis-Plus が作る文）、MyBatis でない文（JPA や JDBC など）。一覧の「MyBatis XML」や「JPA」などの札を押しても、その書き方の文に絞り込めます</td></tr>
-    <tr><td><code>source:xml</code><br><code>source:annotation</code><br><code>source:provider</code><br><code>source:mp</code><br><code>source:jpa</code><br><code>source:datajdbc</code><br><code>source:r2dbc</code><br><code>source:jdbc</code><br><code>source:java</code></td><td>MyBatis の mapper XML の文、<code>@Select</code> などのアノテーションの文、<code>@SelectProvider</code> などの文、MyBatis-Plus が作る文、JPA のクエリ、Spring Data JDBC と Spring Data R2DBC のリポジトリの文、JDBC と JdbcTemplate に渡した SQL、Java に書いたすべての文</td></tr>
-    <tr><td><code>db:mysql</code><br><code>db:none</code></td><td><code>databaseId</code> が <code>mysql</code> の文、<code>databaseId</code> の無い文</td></tr>
+    <tr class="help-group"><th colspan="2">文の書き方（一覧の「MyBatis XML」や「JPA」などの札を押しても、その書き方の文に絞り込めます）</th></tr>
+    <tr><td><code>source:mybatis</code></td><td>MyBatis で実行する文（mapper XML、アノテーション、Provider の文と MyBatis-Plus が作る文）</td></tr>
+    <tr><td><code>-source:mybatis</code></td><td>MyBatis でない文（JPA や JDBC など）</td></tr>
+    <tr><td><code>source:xml</code></td><td>MyBatis の mapper XML の文</td></tr>
+    <tr><td><code>source:annotation</code></td><td><code>@Select</code> などのアノテーションの文</td></tr>
+    <tr><td><code>source:provider</code></td><td><code>@SelectProvider</code> などの Provider の文</td></tr>
+    <tr><td><code>source:mp</code></td><td>MyBatis-Plus が作る文</td></tr>
+    <tr><td><code>source:jpa</code></td><td>JPA のクエリ</td></tr>
+    <tr><td><code>source:datajdbc</code></td><td>Spring Data JDBC のリポジトリの文</td></tr>
+    <tr><td><code>source:r2dbc</code></td><td>Spring Data R2DBC のリポジトリの文</td></tr>
+    <tr><td><code>source:jdbc</code></td><td>JDBC と JdbcTemplate に渡した SQL</td></tr>
+    <tr><td><code>source:java</code></td><td>Java に書いたすべての文</td></tr>
+    <tr class="help-group"><th colspan="2">そのほか</th></tr>
+    <tr><td><code>db:mysql</code></td><td><code>databaseId</code> が <code>mysql</code> の文</td></tr>
+    <tr><td><code>db:none</code></td><td><code>databaseId</code> の無い文</td></tr>
+    <tr><td><code>parse:ok</code></td><td>構文解析できた文</td></tr>
     <tr><td><code>parse:ng</code></td><td>構文解析できなかった文（テーブルは FROM などの直後の名前から推定）</td></tr>
-    <tr><td><code>called:no</code><br><code>called:yes</code></td><td>Java のコードに呼び出し元が見つからない文、見つかった文</td></tr>
-    <tr><td><code>file:com/example/UserMapper.xml</code><br><code>file:com/example</code></td><td>そのファイルの文、そのフォルダの下のファイルの文。読み込んだフォルダからのパスで書く。<code>file:*User*</code> のように <code>*</code> も使える</td></tr>
+    <tr><td><code>called:no</code></td><td>Java のコードに呼び出し元が見つからない文</td></tr>
+    <tr><td><code>called:yes</code></td><td>Java のコードに呼び出し元が見つかった文</td></tr>
+    <tr><td><code>file:com/example/UserMapper.xml</code></td><td>そのファイルの文。読み込んだフォルダからのパスで書く</td></tr>
+    <tr><td><code>file:com/example</code></td><td>そのフォルダの下のファイルの文。<code>file:*User*</code> のように <code>*</code> も使える</td></tr>
   </table>
   <p class="note">SQL の中の改行や連続する空白は 1 つの空白として扱うので、改行をまたぐ語句も見つかります。検索は条件のコメントを除いた SQL に対して行います。</p>
   <p class="note"><button type="button" id="guides-show" class="small">画面の案内を表示する</button> 「隠す」で隠した、一覧と詳細の上の操作の案内を、また表示します。</p>

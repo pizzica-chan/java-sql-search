@@ -261,10 +261,10 @@ class MybatisPlusMethodsTest {
     void warningsAndGaps() {
         // SQL を推定した呼び出しは、SQL の見つからない呼び出しにしない
         assertEquals(List.of(), result.unresolvedCalls().stream().map(UnresolvedCall::label).toList());
-        assertTrue(result.warnings().stream().anyMatch(w -> w.startsWith(
+        assertTrue(result.notes().stream().anyMatch(w -> w.startsWith(
                 "MyBatis-Plus の BaseMapper を継承した mapper が 3 個あります（ItemMapper: item、PurchaseMapper: purchase、"
                 + "UserMapper: t_user）")),
-                result.warnings().toString());
+                result.notes().toString());
         assertTrue(result.warnings().stream().noneMatch(w -> w.startsWith("MyBatis-Plus の型を継承した mapper")),
                 result.warnings().toString());
         // Wrapper に SQL を書いていないので、mapper のメソッドはどれも画面の注記に数えない。ItemService が受け継ぐ

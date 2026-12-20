@@ -213,10 +213,10 @@ class MybatisPlusCommonMapperTest {
     void commonMapperIsNotAMapperOfItsOwn() {
         // BaseMapperPlus と CrudMapper はエンティティが型変数なので、テーブル不明の mapper にしない。
         // UserMapper は MPJBaseMapper も継承しているので、selectJoinList は SQL の見つからない呼び出しにする
-        assertTrue(result.warnings().stream().anyMatch(w -> w.startsWith(
+        assertTrue(result.notes().stream().anyMatch(w -> w.startsWith(
                 "MyBatis-Plus の BaseMapper を継承した mapper が 3 個あります（UserMapper: t_user、ShipMapper: ship、"
                         + "ItemMapper: item）")),
-                result.warnings().toString());
+                result.notes().toString());
         assertTrue(result.warnings().stream().anyMatch(w -> w.startsWith(
                 "MyBatis-Plus-Join の型を継承した mapper が 2 個あります（UserMapper、ShipMapper）")), result.warnings().toString());
         assertTrue(result.warnings().stream().noneMatch(w -> w.startsWith("MyBatis-Plus の型を継承した mapper")),

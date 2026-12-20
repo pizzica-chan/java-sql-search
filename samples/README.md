@@ -15,7 +15,7 @@
 ## 読み込み
 
 1. `build.bat` でビルドし、`target\dist\start.bat` でアプリを起動する
-2. フォルダの欄にこのリポジトリの `samples` フォルダを入れて「読み込み」を押す。102 件の文を読み込む（`StarMapper` と `DerivedMapper` で 25 件、ショップで 42 件、会員で 14 件、図書館で 15 件、イベントで 6 件）。警告は、図書館の `LoanMapper` が MyBatis-Plus の `BaseMapper` を継承していることと、`LoanService` が `ServiceImpl` を継承していることの 2 つだけが出る
+2. フォルダの欄にこのリポジトリの `samples` フォルダを入れて「読み込み」を押す。102 件の文を読み込む（`StarMapper` と `DerivedMapper` で 25 件、ショップで 42 件、会員で 14 件、図書館で 15 件、イベントで 6 件）。警告は出ない。右上の「お知らせ」に、図書館の `LoanMapper` が MyBatis-Plus の `BaseMapper` を継承していることと、`LoanService` が `ServiceImpl` を継承していることの 2 つが出る
 
 ## 列の使われ方の表
 
