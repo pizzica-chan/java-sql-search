@@ -440,6 +440,14 @@ public final class SqlAnalyzer {
             Set<String> tentative = new HashSet<>();
             if (st instanceof Insert ins) {
                 addOp(writes, ins.getTable(), Op.C, aliases);
+                // Oracle の INSERT ALL INTO a ... INTO b ... と INSERT FIRST WHEN ...。getTable は最初の INTO だけ
+                if (ins.getOracleMultiInsertBranches() != null) {
+                    for (var branch : ins.getOracleMultiInsertBranches()) {
+                        for (var clause : branch.getClauses()) {
+                            addOp(writes, clause.getTable(), Op.C, aliases);
+                        }
+                    }
+                }
                 // MySQL の ON DUPLICATE KEY UPDATE と PostgreSQL の ON CONFLICT ... DO UPDATE は、行があれば更新する
                 if (ins.isUseDuplicate() || ins.getConflictAction() != null && ins.getConflictAction()
                         .getConflictActionType() == net.sf.jsqlparser.statement.insert.ConflictActionType.DO_UPDATE) {
@@ -498,12 +506,19 @@ public final class SqlAnalyzer {
                 addOp(writes, ci.getTable(), Op.U, aliases);
             } else if (st instanceof Drop drop && drop.getName() != null) {
                 String dropType = drop.getType() == null ? "" : drop.getType().toUpperCase(Locale.ROOT);
+                // DROP TABLE a, b のように並べた名前（getName は最初の名前だけ）
+                List<Table> dropped = drop.getNames() != null && !drop.getNames().isEmpty()
+                        ? drop.getNames() : List.of(drop.getName());
                 if (dropType.endsWith("TABLE") || dropType.endsWith("VIEW")) {
-                    addOp(writes, drop.getName(), Op.D, aliases);
+                    for (Table t : dropped) {
+                        addOp(writes, t, Op.D, aliases);
+                    }
                 } else {
                     // DROP INDEX や DROP SEQUENCE の名前は、テーブルではない
                     names = new LinkedHashSet<>(names);
-                    names.remove(drop.getName().getFullyQualifiedName());
+                    for (Table t : dropped) {
+                        names.remove(t.getFullyQualifiedName());
+                    }
                 }
             } else if (st instanceof PlainSelect ps && ps.getIntoTables() != null) {
                 // SQL Server と PostgreSQL の SELECT ... INTO new_table FROM ... は、テーブルを作って行を入れる。

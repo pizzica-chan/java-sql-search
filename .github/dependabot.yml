@@ -8,6 +8,10 @@ updates:
     groups:
       maven:
         patterns: ['*']
+    ignore:
+      # テストで、展開した SQL を比べる相手。展開と警告は MyBatis 3.5 の動き（3.6 で空白の入れ方が変わった）に合わせている
+      - dependency-name: org.mybatis:mybatis
+        versions: ['>= 3.6']
   - package-ecosystem: github-actions
     directory: /
     schedule:

@@ -64,7 +64,9 @@ class SqlAnalyzerTest {
         assertEquals(EnumSet.of(Clause.WHERE), mysql.columns().get("orders.amount"));
         SqlAnalysis both = analyze("DELETE FROM users.*, orders USING users JOIN orders ON orders.uid = users.id",
                 "DELETE");
-        assertEquals("users(D), orders(RD)", both.tablesLabel());
+        // users と同じく、消す表は FROM や JOIN に書いても読む表にしない（JSqlParser 5.3 は JOIN の表を 2 回数えたので、
+        // orders だけが RD になっていた）
+        assertEquals("users(D), orders(D)", both.tablesLabel());
         SqlAnalysis postgres = analyze("DELETE FROM users u USING orders o WHERE o.uid = u.id", "DELETE");
         assertEquals("users(D), orders(R)", postgres.tablesLabel());
     }
@@ -251,6 +253,22 @@ class SqlAnalyzerTest {
         // 中の列の並びに無い名前は、どのテーブルの列かが決まらない
         assertTrue(analyze("SELECT id FROM (SELECT id FROM users) t WHERE name = 'a'", "SELECT")
                 .columns().containsKey("?.name"));
+    }
+
+    @Test
+    void oracleMultiInsertWritesEveryTarget() {
+        // JSqlParser 5.4 から構文解析できる。INTO ごとのテーブルと列に値を入れ、WHEN と VALUES の列は最後の SELECT の列
+        SqlAnalysis a = analyze("INSERT FIRST WHEN v > 1 THEN INTO a_t (x) VALUES (v) ELSE INTO b_t (y) VALUES (v) "
+                + "SELECT v FROM src", "INSERT");
+        assertTrue(a.parsed() && !a.heuristic(), a.error());
+        assertEquals("a_t(C), b_t(C), src(R)", a.tablesLabel());
+        assertEquals(EnumSet.of(Clause.SET), a.columns().get("a_t.x"));
+        assertEquals(EnumSet.of(Clause.SET), a.columns().get("b_t.y"));
+        assertTrue(a.columns().get("src.v").containsAll(EnumSet.of(Clause.WHERE, Clause.VALUE)), a.columns().toString());
+        // DROP TABLE a, b も構文解析できる
+        SqlAnalysis drop = analyze("DROP TABLE IF EXISTS a, b", "DELETE");
+        assertTrue(drop.parsed(), drop.error());
+        assertEquals("a(D), b(D)", drop.tablesLabel());
     }
 
     @Test

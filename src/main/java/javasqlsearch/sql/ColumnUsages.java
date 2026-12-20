@@ -246,6 +246,31 @@ final class ColumnUsages {
             nodes.add(tag(orderBy(del.getOrderByElements()), Clause.ORDER));
             nodes.add(returning(del.getReturningClause()));
             scope.resolve(nodes);
+        } else if (st instanceof Insert ins && ins.isOracleMultiInsert()
+                && ins.getOracleMultiInsertBranches() != null) {
+            // Oracle の INSERT ALL INTO a (x) VALUES (v) INTO b ... SELECT v FROM src と INSERT FIRST WHEN ...。
+            // INTO ごとに、そのテーブルの列に値を入れる。VALUES と WHEN の列は、最後の SELECT の項目
+            for (var branch : ins.getOracleMultiInsertBranches()) {
+                Scope source = new Scope();
+                source.add(ins.getSelect());
+                List<Object> read = new ArrayList<>();
+                read.add(tag(branch.getWhenExpression(), Clause.WHERE));
+                for (var clause : branch.getClauses()) {
+                    Scope target = new Scope();
+                    target.add(clause.getTable());
+                    List<Object> nodes = new ArrayList<>();
+                    nodes.add(tag(clause.getColumns(), Clause.SET));
+                    if ((clause.getColumns() == null || clause.getColumns().isEmpty()) && clause.getTable() != null
+                            && clause.getTable().getName() != null) {
+                        nodes.add(tag(List.of(allColumns(clause.getTable())), Clause.SET));
+                    }
+                    target.resolve(nodes);
+                    if (clause.getSelect() instanceof Values values) {
+                        read.add(tag(values.getExpressions(), Clause.VALUE));
+                    }
+                }
+                source.resolve(read);
+            }
         } else if (st instanceof Insert ins) {
             Scope scope = new Scope();
             scope.add(ins.getTable());
