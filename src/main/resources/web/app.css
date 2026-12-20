@@ -246,7 +246,8 @@ body.layout-v .detail { min-width: 0; min-height: 160px; }
   background: var(--panel);
 }
 .files-head { justify-content: flex-start; flex-wrap: nowrap; }
-.files-head .summary { min-width: 0; }
+/* ファイルの一覧のチェックボックスの横の、当てはまるファイルの数 */
+.check-count { color: var(--muted); margin-left: 2px; }
 .files-head .pane-title { font-weight: 600; color: var(--text); }
 .files-head #files-hide { margin-left: auto; }
 .files-folders { display: flex; gap: 4px; }
@@ -283,7 +284,7 @@ body.layout-v .detail { min-width: 0; min-height: 160px; }
 .ft-row:hover .ft-filter + .ft-count, .ft-row:focus-within .ft-filter + .ft-count { display: none; }
 .ft-empty { padding: 12px; color: var(--muted); white-space: normal; }
 /* ファイルの一覧の凡例。行と同じ印を使う */
-.files-legend { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--muted); font-size: 11px; }
+.files-legend { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); font-size: 11px; }
 .files-legend .legend-item { display: inline-flex; align-items: center; gap: 4px; padding: 0; cursor: default; }
 .files-legend .legend-item:hover { background: transparent; }
 .detail { flex: 1; min-width: 320px; display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
@@ -754,10 +755,10 @@ body.unloaded .folder input { box-shadow: 0 0 0 2px var(--accent); }
 
 /* 集計の表を開いているときに、詳細の欄の対象が選んだ 1 文だけだと書く帯 */
 .detail-scope {
-  flex: none; padding: 5px 12px; font-size: 12px; line-height: 1.6; color: var(--text);
-  background: var(--panel-2); border-bottom: 1px solid var(--border); overflow-wrap: anywhere;
+  flex: none; padding: 3px 12px; font-size: 12px; line-height: 1.6; color: var(--text);
+  background: var(--panel-2); border-bottom: 1px solid var(--border);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.detail-scope .mono { font-size: 12px; }
 
 /* ノート PC の 125% 表示（幅 1100px ほど）でも、一覧のタブが 1 段に入るようにする */
 @media (max-width: 1280px) {

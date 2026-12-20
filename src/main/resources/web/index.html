@@ -68,21 +68,20 @@
   <aside class="files" id="files-pane" aria-label="ファイル">
     <div class="pane-head files-head">
       <span class="pane-title">ファイル</span>
-      <span id="files-summary" class="summary"></span>
       <button type="button" id="files-hide" class="icon-btn" data-tip="ファイルの一覧を隠します。一覧の上の「ファイル一覧」で、また表示します。">隠す</button>
     </div>
     <div class="files-tools">
       <input id="files-filter" type="search" placeholder="ファイル名で絞り込み" spellcheck="false" autocomplete="off">
-      <label class="check" data-tip="SQL を書いたファイル（色の付いた印のファイル）だけを表示します。"><input type="checkbox" id="files-sql-only">SQL のあるファイルだけ</label>
-      <label class="check" data-tip="検索に一致した文があるファイルだけを表示します。"><input type="checkbox" id="files-hits-only">一致のあるファイルだけ</label>
+      <label class="check" data-tip="SQL を書いたファイル（色の付いた印のファイル）だけを表示します。"><input type="checkbox" id="files-sql-only">SQL のあるファイルだけ<span id="files-sql-count" class="check-count"></span></label>
+      <label class="check" data-tip="検索に一致した文があるファイルだけを表示します。"><input type="checkbox" id="files-hits-only">一致のあるファイルだけ<span id="files-hit-count" class="check-count"></span></label>
       <div class="files-folders">
         <button type="button" id="files-expand" class="icon-btn" data-tip="フォルダをすべて開きます。">すべて開く</button>
         <button type="button" id="files-collapse" class="icon-btn" data-tip="フォルダをすべて閉じます。">すべて閉じる</button>
       </div>
       <div class="files-legend">
-        <span class="ft-row sql legend-item"><span class="ft-icon ft-java">J</span>SQL のあるファイル</span>
-        <span class="ft-row nosql legend-item"><span class="ft-icon">J</span>SQL の無いファイル</span>
-        <span class="legend-item">右の数: 一致した文の数</span>
+        <span class="ft-row sql legend-item"><span class="ft-icon ft-java">J</span>SQL あり</span>
+        <span class="ft-row nosql legend-item"><span class="ft-icon">J</span>SQL なし</span>
+        <span class="legend-item" data-tip="フォルダとファイルの右の数は、検索に一致した文の数です。">数: 一致した文</span>
       </div>
     </div>
     <ul id="file-tree" class="file-tree" role="tree" aria-label="読み込んだファイル"></ul>
@@ -228,7 +227,7 @@
           <button type="button" role="tab" data-view="raw" id="raw-tab" data-tip="文を書いた XML の要素です。Java の文ではメソッドのソースを表示します。">元の XML</button>
           <button type="button" role="tab" data-view="file" data-tip="文を書いたファイルの全体です。ファイルの中のほかの文の位置も表示し、押すとその文を選びます。">ファイル全体</button>
         </div>
-        <label class="check" id="annotate-label" title="if や choose などの条件を /*IF ...*/ のコメントで表示します"><input type="checkbox" id="opt-annotate" checked>条件をコメントで表示</label>
+        <label class="check" id="annotate-label" data-tip="if や choose などの条件を /*IF ...*/ のコメントで表示します。"><input type="checkbox" id="opt-annotate" checked>条件をコメントで表示</label>
         <label class="check" data-tip="長い行を、枠の幅で折り返して表示します。"><input type="checkbox" id="opt-wrap">折り返す</label>
         <span class="spacer"></span>
         <div class="match-nav" id="match-nav" hidden>

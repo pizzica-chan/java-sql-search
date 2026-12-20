@@ -519,8 +519,9 @@ function renderDetailScope() {
   const selected = ui.detail && ui.selectedIdx !== null;
   box.hidden = !name || !selected || !ui.generation;
   if (box.hidden) return;
-  box.replaceChildren(el('span', { text: `${name}は、検索に一致した ${ui.total} 件が対象です。この欄の SQL は、SQL の一覧で選んだ 1 文（` }),
-    el('span', { class: 'mono', text: ui.detail.fullId }), el('span', { text: '）だけのものです。' }));
+  // 案内の帯と重なって詳細が狭くならないように 1 行にし、入りきらない分はマウスを乗せると読めるようにする
+  box.textContent = `この欄は、SQL の一覧で選んだ 1 文だけの詳細です（${name}は一致した ${ui.total} 件が対象）`;
+  box.title = `${name}は、検索に一致した ${ui.total} 件の文を数えています。この欄の SQL は、SQL の一覧で選んだ 1 文（${ui.detail.fullId}）だけのものです。`;
 }
 
 async function loadTables() {
@@ -2490,9 +2491,9 @@ function renderFileTree() {
   tree.replaceChildren(...rows);
   const hitFiles = ui.files.filter((f) => f.hits > 0).length;
   const sqlFiles = ui.files.filter((f) => f.total > 0).length;
-  $('files-summary').textContent = ui.generation ? `一致 ${hitFiles} / SQL あり ${sqlFiles}` : '';
-  $('files-summary').dataset.tip = ui.generation
-    ? `検索に一致した文のあるファイル ${hitFiles} 個 / SQL を書いたファイル ${sqlFiles} 個（読み込んだファイルは全部で ${ui.files.length} 個）` : '';
+  // ファイルの数は、そのファイルだけを表示するチェックボックスの横に出す
+  $('files-sql-count').textContent = ui.generation ? `（${sqlFiles}）` : '';
+  $('files-hit-count').textContent = ui.generation ? `（${hitFiles}）` : '';
   markCurrentFile();
   const focused = focusedKey && [...tree.querySelectorAll('.ft-row')].find((li) => li.dataset.key === focusedKey);
   if (focused) {
