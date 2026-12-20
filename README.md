@@ -29,6 +29,7 @@
 | `<foreach>` | 中身を 1 回分だけ展開し、`open` と `close` を付ける |
 | `<bind>`、`<selectKey>` | 条件のコメントとして表示する。`<selectKey>` の SQL も検索の対象にし、そのテーブルと列を文のテーブルと列に含める |
 | `<![CDATA[ ]]>`、`&lt;` などの文字参照 | 元の文字に戻す |
+| DOCTYPE で定義したエンティティ（`<!ENTITY cols "id, name">` の `&cols;`） | 定義した文字に置き換え、警告する。MyBatis 3.5.17 以降は置き換えずに取り除くので、実行する SQL ではこの部分が空になる |
 | `databaseId` | 同じ id の文を databaseId ごとに別の文として読む。include の参照先も、MyBatis と同じく、文と同じ databaseId の `<sql>`、databaseId の無い `<sql>` の順に選ぶ |
 | `lang` 属性、`statementType="CALLABLE"` | 文の注意として表示する。JDBC の書き方の `{call proc(?)}` と `{? = call fn(?)}` も構文解析する。プロシージャの中で使うテーブルは分からない |
 | ストアドプロシージャと、FROM や JOIN に書いた関数（`CALL p(?)`、`EXEC p ?`、`TABLE(f(?))`、`FROM f(?)`） | 呼んでいるプロシージャと関数の名前を、文の注意として表示する。その中で使うテーブルと列は分からない。配列や JSON、連番を行にする組み込みの関数（`unnest`、`json_table`、`generate_series` など）は、ほかのテーブルを読まないので表示しない |

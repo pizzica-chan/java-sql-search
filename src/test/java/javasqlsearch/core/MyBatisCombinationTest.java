@@ -214,7 +214,12 @@ class MyBatisCombinationTest {
         }
         LoadResult r = MapperScanner.load(dir, null);
         List<String> diffs = new ArrayList<>();
-        for (String id : List.of("e1", "e2", "e3", "e4", "e5", "e6", "e7")) {
+        // e1 の &cols; は、MyBatis 3.5.17 から置き換えずに取り除く（SELECT FROM t）。ここでは置き換えて表示し、警告に出す
+        assertEquals("SELECT FROM t", normalize(configuration.getMappedStatement("m.E.e1").getBoundSql(params).getSql()));
+        assertEquals("SELECT id,name FROM t", ourPlain(r, "m.E.e1"));
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("（&cols;）") && w.contains("MyBatis 3.5.17 以降")),
+                r.warnings().toString());
+        for (String id : List.of("e2", "e3", "e4", "e5", "e6", "e7")) {
             String expected = normalize(configuration.getMappedStatement("m.E." + id).getBoundSql(params).getSql());
             String ours = ourPlain(r, "m.E." + id);
             if (!expected.equals(ours)) {

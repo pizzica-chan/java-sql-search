@@ -574,11 +574,37 @@ public final class MapperScanner {
             warnings.add(relative + ": DOCTYPE がありません。MyBatis は mapper XML を DTD で検証するので、"
                     + "DOCTYPE の無いファイルは読み込みでエラーになります");
         }
+        List<String> entities = usedEntities(text);
+        if (!entities.isEmpty()) {
+            warnings.add(relative + ": DOCTYPE で定義したエンティティ（" + String.join("、", entities.stream()
+                    .map(n -> "&" + n + ";").toList()) + "）を使っています。ここでは定義した文字に置き換えて表示しますが、"
+                    + "MyBatis 3.5.17 以降はこのエンティティを置き換えずに取り除くので、実行する SQL ではこの部分が空になります");
+        }
         String namespace = node.attr("namespace") == null ? "" : node.attr("namespace").trim();
         if (namespace.isEmpty()) {
             warnings.add(relative + ": mapper の namespace がありません。MyBatis では読み込みでエラーになります");
         }
         return new Mapper(file, relative, namespace, node, text.split("\\r\\n|\\n|\\r", -1));
+    }
+
+    /** DOCTYPE の中で定義した一般のエンティティ（&lt;!ENTITY cols "id, name"&gt;） */
+    private static final Pattern ENTITY_DECLARATION = Pattern.compile("<!ENTITY\\s+([A-Za-z_][\\w.-]*)\\s");
+
+    /** mapper XML の中で、DOCTYPE で定義して使っているエンティティの名前 */
+    static List<String> usedEntities(String text) {
+        int end = text.indexOf("]>");
+        if (end < 0) {
+            return List.of();
+        }
+        List<String> used = new ArrayList<>();
+        Matcher m = ENTITY_DECLARATION.matcher(text.substring(0, end));
+        String body = text.substring(end);
+        while (m.find()) {
+            if (body.contains("&" + m.group(1) + ";") && !used.contains(m.group(1))) {
+                used.add(m.group(1));
+            }
+        }
+        return used;
     }
 
     private static Map<String, List<SqlResolver.Fragment>> collectFragments(List<Mapper> mappers,
