@@ -94,18 +94,20 @@ public final class LibraryMappers {
             if (text.contains("class GeneratedCriteria")) {
                 examples.add(sources.relative(file));
             }
-            // Wrapper を継承した自前のクラス（MyQuery extends QueryWrapper）だけを使うファイルは、ライブラリの名前を書かない
-            if (!Library.mentionedIn(text) && !WrapperSql.mayAddSql(text)) {
+            // Wrapper を継承した自前のクラス（MyQuery extends QueryWrapper）だけを使うファイルは、ライブラリの名前を書かない。
+            // そのファイルでは受け手の宣言で Wrapper と分かる呼び出しだけを見る
+            boolean mentioned = Library.mentionedIn(text);
+            if (!mentioned && !WrapperSql.mayAddSql(text)) {
                 continue;
             }
-            if (namingInCode == null && MybatisPlusTables.setsNamingInCode(text)) {
+            if (mentioned && namingInCode == null && MybatisPlusTables.setsNamingInCode(text)) {
                 namingInCode = "Java のコードでテーブル名の作り方を設定しています: " + sources.relative(file);
             }
-            String rewriter = MybatisPlusTables.sqlRewriter(text);
+            String rewriter = mentioned ? MybatisPlusTables.sqlRewriter(text) : null;
             if (rewriter != null) {
                 rewriters.add(sources.relative(file) + "（" + rewriter + "）");
             }
-            if (dynamicTables == null && MybatisPlusTables.dynamicTableNames(text)) {
+            if (mentioned && dynamicTables == null && MybatisPlusTables.dynamicTableNames(text)) {
                 dynamicTables = "動的なテーブル名（DynamicTableNameInnerInterceptor など）を使っています: "
                         + sources.relative(file);
             }
@@ -118,11 +120,13 @@ public final class LibraryMappers {
             if (unit.isEmpty()) {
                 continue;
             }
-            Integer line = WrapperSql.collect(unit.get(), wrapperTables, sources);
+            Integer line = WrapperSql.collect(unit.get(), wrapperTables, sources, !mentioned);
             if (line != null && wrapperUnknown == null) {
                 wrapperUnknown = "Wrapper に渡した SQL のテーブルが分かりません: " + sources.relative(file) + ":" + line;
             }
-            findTypes(unit.get(), sources.relative(file), found);
+            if (mentioned) {
+                findTypes(unit.get(), sources.relative(file), found);
+            }
         }
         found = withSubtypes(sources, javaFiles, found);
         TableNaming effective = naming.unknown() || namingInCode == null ? naming : naming.asUnknown(namingInCode);

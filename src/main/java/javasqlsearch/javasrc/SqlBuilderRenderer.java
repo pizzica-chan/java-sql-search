@@ -122,7 +122,9 @@ final class SqlBuilderRenderer {
             boolean logging = call.getScope().map(x -> LOGGER.matcher(x.toString()).matches()).orElse(false);
             // Objects.requireNonNull(sql) のように、渡してもビルダーに句を足さない呼び出しは除く。呼んだ所から見える
             // 同じ名前の変数がビルダーでない型なら、別の変数（無関係な分岐の String sql など）なので除く
-            boolean passesBuilderVar = !logging && !NOT_CHANGING.contains(call.getNameAsString())
+            String target = call.getScope().map(Node::toString).orElse("");
+            String key = target.isEmpty() ? call.getNameAsString() : target + "." + call.getNameAsString();
+            boolean passesBuilderVar = !logging && !NOT_CHANGING.contains(key)
                     && call.getArguments().stream().anyMatch(a -> builderVars.contains(builderName(a))
                             && !declaredAsOtherType(scope, call, builderName(a)));
             if (depth >= 3) {
@@ -197,9 +199,11 @@ final class SqlBuilderRenderer {
         return false;
     }
 
-    /** ビルダーを渡しても、句を足さないメソッド */
-    private static final java.util.Set<String> NOT_CHANGING = java.util.Set.of("requireNonNull", "equals", "hashCode",
-            "valueOf", "isNull", "nonNull", "println", "print", "format", "toString", "assertNotNull");
+    /** ビルダーを渡しても句を足さない、型の名前で呼ぶメソッド。自前の helper.format(sql) は句を足すことがあるので含めない */
+    private static final java.util.Set<String> NOT_CHANGING = java.util.Set.of("Objects.requireNonNull",
+            "Objects.equals", "Objects.hashCode", "Objects.isNull", "Objects.nonNull", "String.valueOf",
+            "String.format", "System.out.println", "System.out.print", "System.err.println",
+            "Assert.notNull", "Assertions.assertNotNull", "assertNotNull", "requireNonNull");
 
     /** ビルダーを入れられない型 */
     private static final java.util.Set<String> NOT_BUILDER_TYPES = java.util.Set.of("String", "CharSequence",

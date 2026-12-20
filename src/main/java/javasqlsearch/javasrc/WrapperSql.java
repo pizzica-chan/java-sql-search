@@ -55,11 +55,20 @@ final class WrapperSql {
      * クラス（MyQuery extends QueryWrapper）の変数も Wrapper とみなすもの。sources が null ならたどらない
      */
     static Integer collect(CompilationUnit unit, Set<String> tables, JavaSources sources) {
+        return collect(unit, tables, sources, false);
+    }
+
+    /**
+     * declaredOnly なら、受け手の宣言で Wrapper と分かる呼び出しだけを見る。MyBatis-Plus の名前を書かないファイル
+     * （自前の Wrapper の子クラスだけを使うファイル）で使う
+     */
+    static Integer collect(CompilationUnit unit, Set<String> tables, JavaSources sources, boolean declaredOnly) {
         Integer unknown = null;
         for (MethodCallExpr call : unit.findAll(MethodCallExpr.class)) {
             String name = call.getNameAsString();
             boolean subquery = SUBQUERY_METHODS.contains(name);
-            if (!subquery && !SQL_METHODS.contains(name) || call.getArguments().isEmpty()) {
+            if (!subquery && !SQL_METHODS.contains(name) || call.getArguments().isEmpty()
+                    || declaredOnly && !wrapperLike(call, sources, true)) {
                 continue;
             }
             // SQL の断片は 1 つの引数だけに書く。apply(sql, 値...) の 2 つめからは SQL の中の {0} に入れる値なので読まない
@@ -67,7 +76,7 @@ final class WrapperSql {
             StringBuilder sql = new StringBuilder();
             boolean literal = appendSql(sqlArg, sql);
             boolean known = sqlTables(sql.toString(), tables);
-            if (!literal && (subquery || wrapperLike(call, sources))) {
+            if (!literal && (subquery || wrapperLike(call, sources, declaredOnly))) {
                 // 変数や定数、メソッドの戻り値で SQL を渡した（wrapper.apply(sql)、inSql("id", sql)、wrapper.exists(sql)）。
                 // function.apply(x) や Files.exists(path) のような、Wrapper でないものの同じ名前のメソッドは除く
                 known = false;
@@ -137,11 +146,12 @@ final class WrapperSql {
 
     /**
      * 呼び出しの受け手が MyBatis-Plus の Wrapper らしいか。受け手が変数か this.フィールドで、その宣言（ローカル変数、
-     * 引数、フィールド）の型か初期値で決まれば、それで判断する（var w = new QueryWrapper&lt;&gt;() の w）。宣言の型が
-     * Wrapper かどうか決まらないとき（ソースに無いクラスの型）と、宣言が見つからないときは、名前か、条件を足すメソッドを
-     * つないだ式から判断する
+     * 引数、フィールド）の型か初期値で決まれば、それで判断する（var w = new QueryWrapper&lt;&gt;() の w）。宣言が
+     * 見つからないときと、var で宣言して初期値から型が分からないときは、名前か、条件を足すメソッドをつないだ式から
+     * 判断する。declaredOnly なら名前では判断せず、宣言で Wrapper と分かるものだけにする（ライブラリの名前を書かない
+     * ファイルで、Wrapper と関係の無い query.apply(x) を Wrapper にしない）
      */
-    private static boolean wrapperLike(MethodCallExpr call, JavaSources sources) {
+    private static boolean wrapperLike(MethodCallExpr call, JavaSources sources, boolean declaredOnly) {
         Expression scope = call.getScope().orElse(null);
         if (scope == null) {
             return false;
@@ -157,6 +167,9 @@ final class WrapperSql {
                 return decided;
             }
         }
+        if (declaredOnly) {
+            return false;
+        }
         if (WRAPPER_NAME.matcher(scope.toString()).matches()) {
             return true;
         }
@@ -169,9 +182,16 @@ final class WrapperSql {
     }
 
     /**
-     * 宣言の型と初期値の文字列 declared から、その変数が Wrapper か。Wrapper の型か、Wrapper を継承したソースのクラス
-     * （MyQuery extends QueryWrapper）か、Wrapper を作る初期値なら true。ほかの型（ResponseWrapper、UpdateService
-     * など）なら false。var で宣言して、初期値から型が分からなければ null
+     * 宣言の型と初期値の文字列 declared から、その変数が Wrapper か。var で宣言して、初期値から型が分からなければ null。
+     * 次の型と初期値なら true にする。
+     * <ul>
+     *   <li>MyBatis-Plus の Wrapper の型（{@link #WRAPPER_TYPES}）と、Wrapper を作る初期値</li>
+     *   <li>Wrapper を継承したソースのクラス（MyQuery extends QueryWrapper）</li>
+     *   <li>ソースに無い型のうち、MyBatis-Plus のパッケージから import したものと、名前が Query か Update を含む
+     *       Wrapper（ほかのモジュールや jar の MyQueryWrapper）</li>
+     * </ul>
+     * ほかの型（ResponseWrapper、UpdateService など）は false にする。ソースに無い自前の子クラスで、名前が上の形に
+     * 当たらないもの（jar の中の MyQuery）は見分けられない
      */
     private static Boolean declaredWrapper(String declared, Node at, JavaSources sources) {
         if (WRAPPER_INIT.matcher(declared).matches()) {
@@ -191,8 +211,20 @@ final class WrapperSql {
             return true;
         }
         CompilationUnit unit = at.findCompilationUnit().orElse(null);
-        return sources != null && unit != null && Boolean.TRUE.equals(extendsWrapper(sources, unit, simple, 0));
+        Boolean inSource = sources == null || unit == null ? null : extendsWrapper(sources, unit, simple, 0);
+        if (inSource != null) {
+            return inSource;
+        }
+        String imported = unit == null ? null : Imports.of(unit).single(simple);
+        String full = type.contains(".") ? type : imported;
+        return full != null && MP_PACKAGE.matcher(full).find() || OUTSIDE_WRAPPER_NAME.matcher(simple).matches();
     }
+
+    /** MyBatis-Plus と MyBatis-Plus-Join のパッケージ */
+    private static final Pattern MP_PACKAGE = Pattern.compile(
+            "^(com\\.baomidou\\.mybatisplus|com\\.github\\.yulichang)\\.");
+    /** ソースに無い型で、Wrapper とみなす名前（MyQueryWrapper、CustomLambdaUpdateWrapper） */
+    private static final Pattern OUTSIDE_WRAPPER_NAME = Pattern.compile(".*(Query|Update).*Wrapper");
 
     /** ソースにあるクラス simple が Wrapper を継承するか。ソースに無ければ null */
     private static Boolean extendsWrapper(JavaSources sources, CompilationUnit unit, String simple, int depth) {

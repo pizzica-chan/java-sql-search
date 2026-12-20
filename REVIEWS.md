@@ -827,3 +827,21 @@
   - 同じファイルが 2 か所にある警告を、読まないファイル（.txt など）にも出していた。ハードリンクは 2 回読んでいた。読むファイルだけを比べ、OS がファイルの識別子を返すときはそれでも比べる（`MapperScanner`、`FileFormatsTest`）
   - 「参照…」を続けて押すと、フォルダを選ぶダイアログを 2 つ開いていた
   - 芋道、RuoYi-Vue-Plus、JeecgBoot、サンプルの文と呼び出し元の数は、直す前と同じだった
+
+## 2026-12-21 外部のレビュー（29e9340）の指摘への対応
+
+- 観点: 調べ漏れ、コメントと動きの食い違い、Windows での動き
+- 範囲: 29e9340 のレビューで出た残りの指摘
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果:
+  - ソースに無い型の Wrapper を、コメントでは名前で決めると書きながら、Wrapper ではないとしていた。jar の中の自前の Wrapper を継承したクラスを黙って見落としていた。MyBatis-Plus のパッケージの型か、名前に Query か Update を含み Wrapper で終わる型を Wrapper とし、コメントとテストの説明を直した（`WrapperSql`、`WrapperReceiverTest`、README）
+  - MyBatis-Plus の名前を書かないファイルも読むようにしたので、無関係な `query.apply(x)` で、プロジェクト全体の Wrapper のテーブルの推定をやめることがあった。そのようなファイルでは宣言の型で Wrapper と決まる呼び出しだけを読む（`LibraryMappers`、`WrapperSql`、`WrapperReceiverTest`）
+  - Windows では OS がファイルの識別子を返さないので、ハードリンクを 2 回読んでいた。大きさと更新日時が同じファイルを `Files.isSameFile` で比べる。テストは Windows でも動かす（`MapperScanner`、`FileFormatsTest`）
+  - Provider で、`java.lang.StringBuilder` のようにパッケージから書いた型の変数と、コンストラクターに渡した変数（`new Joins(sb)`）を見落としていた。句を足さない呼び出しをメソッドの名前だけで決めていたので、自前の `helper.format(sql)` でも注記を出していなかった。`Objects.requireNonNull` や `String.format` のように、型の名前と一緒に決める（`ExprEvaluator`、`SqlBuilderRenderer`、`ProviderPassedValuesTest`）
+  - 直さないもの:
+    - 文の id を受け取るメソッドの受け手の型がソースに無いときと、入れ子のクラスのときは、単純名で選ぶ。どちらもパッケージ付きの名前で比べられないことがあり、候補から外すと漏れになる。同じ名前の別のクラスの文が呼び出し元に入っても、画面で見て外せる
+    - SQL の色付けの、単独の `?` の演算子とバックスラッシュで書いた引用符。書き方だけでは決められない
+    - variants の警告。組み合わせの数で打ち切ったことを知らせるためのもので、減らすと打ち切りに気づけない
+    - 画面の操作から始めた検索（CRUD 表のセルから開く検索など）も履歴に入ること。あとで同じ検索に戻れるほうが役に立つ
+    - DOCTYPE のエンティティを、まれに書き方を読み違えること。警告を出すだけで、文の読み込みは変わらない
+    - `Declarations.visiblePattern` が、届かない分岐のパターンの変数も候補に入れること。候補が増えるだけで、漏れにはならない

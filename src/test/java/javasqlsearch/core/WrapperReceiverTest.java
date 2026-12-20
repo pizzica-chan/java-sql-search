@@ -14,8 +14,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * 変数で SQL を渡す apply(sql) の受け手が MyBatis-Plus の Wrapper かを、受け手の宣言の型で決めることを確かめる。
- * Wrapper を継承した自前のクラスと this のフィールドは Wrapper にし（テーブルを推定しない）、ソースに無い
- * ResponseWrapper のような型は、名前で決める
+ * Wrapper を継承した自前のクラス、this のフィールド、ソースに無い MyQueryWrapper のような名前の型は Wrapper にし
+ * （テーブルを推定しない）、ソースに無い ResponseWrapper のような型は Wrapper にしない。MyBatis-Plus の名前を
+ * 書かないファイルの query.apply(x) は、宣言で Wrapper と分からなければ見ない
  */
 class WrapperReceiverTest {
 
@@ -86,6 +87,44 @@ class WrapperReceiverTest {
                     public Object a(ResponseWrapper resp, String body) {
                         itemMapper.selectById(1L);
                         return resp.apply(body);
+                    }
+                }
+                """));
+    }
+
+    @Test
+    void wrapperSubclassOutsideTheSources() throws Exception {
+        // ほかのモジュールや jar にある MyQueryWrapper（ソースに無い）は、名前で Wrapper とみなす
+        assertEquals(Map.of("p.ItemMapper", "null"), tables("""
+                package p;
+                import com.example.common.MyQueryWrapper;
+                public class Svc {
+                    private ItemMapper itemMapper;
+                    public void a(MyQueryWrapper<Item> q, String sql) {
+                        q.apply(sql);
+                        itemMapper.selectList(q);
+                    }
+                }
+                """));
+    }
+
+    @Test
+    void unrelatedFileIsReadOnlyByDeclarations() throws Exception {
+        // MyBatis-Plus の名前を書かないファイルの、Wrapper と関係の無い query.apply(x) では、推定をやめない
+        write("p/Other.java", """
+                package p;
+                public class Other {
+                    Object run(String x) {
+                        return Holder.query.apply(x);
+                    }
+                }
+                """);
+        assertEquals(Map.of("p.ItemMapper", "[item]"), tables("""
+                package p;
+                public class Svc {
+                    private ItemMapper itemMapper;
+                    public Object a() {
+                        return itemMapper.selectById(1L);
                     }
                 }
                 """));

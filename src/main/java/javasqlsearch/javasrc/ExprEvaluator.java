@@ -843,32 +843,55 @@ final class ExprEvaluator {
 
     /** 中身を書き換えられる型（StringBuilder やリスト）の変数として扱う型の名前 */
     private static final java.util.regex.Pattern MUTABLE_TYPE = java.util.regex.Pattern.compile(
-            "(StringBuilder|StringBuffer|StringJoiner|List|ArrayList|LinkedList|Collection|Set|LinkedHashSet)(<.*)?");
-    /** 変数を渡しても中身を書き換えないメソッド */
-    private static final Set<String> READ_ONLY_METHODS = Set.of("append", "insert", "add", "toString", "length",
-            "isEmpty", "size", "valueOf", "requireNonNull", "equals", "hashCode", "join", "format", "println", "print",
-            "debug", "info", "warn", "error", "trace", "contains", "indexOf", "lastIndexOf", "charAt", "substring");
+            "StringBuilder|StringBuffer|StringJoiner|List|ArrayList|LinkedList|Collection|Set|LinkedHashSet");
+    /** 変数を渡しても中身を書き換えない、変数自身のメソッド（sb.append(x) は値を足す式として別に読む） */
+    private static final Set<String> OWN_METHODS = Set.of("append", "insert", "add", "toString", "length",
+            "isEmpty", "size", "contains", "indexOf", "lastIndexOf", "charAt", "substring");
+    /** 変数を渡しても中身を書き換えない、型の名前で呼ぶメソッド（Objects.requireNonNull(sb) など） */
+    private static final Set<String> READ_ONLY_STATIC = Set.of("Objects.requireNonNull", "Objects.equals",
+            "Objects.hashCode", "Objects.isNull", "Objects.nonNull", "String.valueOf", "String.join",
+            "String.format", "System.out.println", "System.out.print", "System.err.println", "requireNonNull");
+    /** ログに書くだけの呼び出しの受け手（log.debug(sb) の log） */
+    private static final java.util.regex.Pattern LOGGER = java.util.regex.Pattern.compile(
+            "(?i)(log|logger|LOG|LOGGER)");
 
     /**
-     * 中身を書き換えられる型のローカル変数 v を、use より前に、ほかのメソッドの引数に渡したか
-     * （{@code addJoin(sb)}）。そのメソッドの中で足した文字列は、この値に入らない
+     * 中身を書き換えられる型のローカル変数 v を、use より前に、ほかのメソッドかコンストラクターの引数に渡したか
+     * （{@code addJoin(sb)}、{@code new Joins(sb)}）。その中で足した文字列は、この値に入らない
      */
     private static boolean passedToOtherMethod(VariableDeclarator v, Ctx ctx, Node scope, Node use) {
         String type = v.getType().isVarType()
                 ? v.getInitializer().map(i -> i instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o
                         ? o.getType().getNameAsString() : "").orElse("")
                 : v.getTypeAsString();
-        if (!MUTABLE_TYPE.matcher(type).matches()) {
+        // java.util.List<String> のようにパッケージから書いた型も、単純名で比べる
+        String simple = type.replaceAll("<.*", "");
+        simple = simple.substring(simple.lastIndexOf('.') + 1);
+        if (!MUTABLE_TYPE.matcher(simple).matches()) {
             return false;
         }
         String name = v.getNameAsString();
         long declared = position(v);
-        for (MethodCallExpr m : ctx.method().findAll(MethodCallExpr.class)) {
-            if (READ_ONLY_METHODS.contains(m.getNameAsString()) || position(m) <= declared
-                    || position(m) > position(use) || scope != null && !scope.isAncestorOf(m)) {
+        for (Node call : ctx.method().findAll(Node.class, n -> n instanceof MethodCallExpr
+                || n instanceof com.github.javaparser.ast.expr.ObjectCreationExpr)) {
+            if (position(call) <= declared || position(call) > position(use)
+                    || scope != null && !scope.isAncestorOf(call)) {
                 continue;
             }
-            for (Expression a : m.getArguments()) {
+            List<Expression> args;
+            if (call instanceof MethodCallExpr m) {
+                String target = m.getScope().map(Node::toString).orElse("");
+                if (target.equals(name) && OWN_METHODS.contains(m.getNameAsString())
+                        || READ_ONLY_STATIC.contains(target.isEmpty() ? m.getNameAsString()
+                                : target + "." + m.getNameAsString())
+                        || LOGGER.matcher(target).matches()) {
+                    continue;
+                }
+                args = m.getArguments();
+            } else {
+                args = ((com.github.javaparser.ast.expr.ObjectCreationExpr) call).getArguments();
+            }
+            for (Expression a : args) {
                 if (a instanceof NameExpr n && n.getNameAsString().equals(name)) {
                     return true;
                 }

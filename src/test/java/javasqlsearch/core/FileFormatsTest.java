@@ -74,9 +74,7 @@ class FileFormatsTest {
         } catch (Exception e) {
             assumeTrue(false, "ハードリンクを作れません: " + e);
         }
-        // ファイルの識別子を返さない OS（Windows）では、ハードリンクを見分けられない
-        assumeTrue(Files.readAttributes(a.resolve("M.xml"),
-                java.nio.file.attribute.BasicFileAttributes.class).fileKey() != null, "ファイルの識別子がありません");
+        // ファイルの識別子を返さない OS（Windows）でも、大きさと更新日時が同じファイルを isSameFile で比べて見分ける
         LoadResult r = MapperScanner.load(root, null, false);
         assertEquals(1, r.statements().size(), r.warnings().toString());
         // 読まない .txt のファイルは、2 か所にあっても警告に出さない

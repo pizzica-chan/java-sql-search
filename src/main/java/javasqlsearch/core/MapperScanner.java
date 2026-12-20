@@ -750,6 +750,7 @@ public final class MapperScanner {
         Map<Path, Path> realDirs = new HashMap<>();
         Set<Path> seenDirs = new HashSet<>();
         Set<Object> seenFiles = new HashSet<>();
+        Map<String, List<Path>> bySizeAndTime = new HashMap<>();
         Files.walkFileTree(root, EnumSet.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE,
                 new SimpleFileVisitor<>() {
             @Override
@@ -786,9 +787,28 @@ public final class MapperScanner {
                 Path parent = realDirs.get(file.getParent());
                 Path real = Files.isSymbolicLink(file) || parent == null ? realPath(file)
                         : parent.resolve(file.getFileName());
-                // ハードリンクは実際のパスが違うので、OS が返すファイルの識別子（Unix の i ノード）でも比べる
+                // ハードリンクは実際のパスが違うので、OS が返すファイルの識別子（Unix の i ノード）でも比べる。
+                // 識別子を返さない OS（Windows）では、大きさと更新日時が同じファイルだけを isSameFile で比べる
                 Object key = attrs.fileKey() != null ? attrs.fileKey() : real;
-                if (!seenFiles.add(key)) {
+                boolean same = !seenFiles.add(key);
+                if (!same && attrs.fileKey() == null) {
+                    List<Path> candidates = bySizeAndTime.computeIfAbsent(
+                            attrs.size() + "/" + attrs.lastModifiedTime().toMillis(), k -> new ArrayList<>());
+                    for (Path other : candidates) {
+                        try {
+                            if (Files.isSameFile(other, file)) {
+                                same = true;
+                                break;
+                            }
+                        } catch (IOException e) {
+                            // 比べられなければ、別のファイルとして読む
+                        }
+                    }
+                    if (!same) {
+                        candidates.add(file);
+                    }
+                }
+                if (same) {
                     failed.add(root.relativize(file) + ": ほかの場所と同じファイル（シンボリックリンクかハードリンクの先）なので、"
                             + "2 回目は読んでいません");
                     return FileVisitResult.CONTINUE;
