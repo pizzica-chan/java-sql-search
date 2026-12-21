@@ -1599,6 +1599,12 @@ public final class VariableTracer {
             return format(m);
         }
         boolean stringType = s.equals("String") || s.equals("java.lang.String");
+        if (stringType && name.equals("join") && m.getArguments().size() == 2
+                && (m.getArgument(1) instanceof StringLiteralExpr
+                        || m.getArgument(1) instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr)) {
+            // String.join("_", "only_table") のように、可変長の引数が 1 つなら、その値のまま
+            return eval(m.getArgument(1));
+        }
         if (stringType && name.equals("join") && m.getArguments().size() >= 3) {
             // String.join(", ", a, b) の可変長の引数。Provider の SQL の評価（ExprEvaluator）と同じく値をつなぐ。
             // リストを渡す String.join(", ", list) は、ここではたどらない

@@ -88,7 +88,11 @@ public final class Launcher {
             if (openBrowser) {
                 browse(url(running, folder));
             } else {
-                System.out.println(url(running, null));
+                // 起動済みのアプリには、ブラウザを開かずにフォルダを渡せない。開けば読み込む URL を出して知らせる
+                System.out.println(url(running, folder));
+                if (folder != null) {
+                    System.err.println("アプリは起動済みなので、フォルダはまだ読み込んでいません。上の URL を開くと読み込みます。");
+                }
             }
             System.exit(0);
             return;

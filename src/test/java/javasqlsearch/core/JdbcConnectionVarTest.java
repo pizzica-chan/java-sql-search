@@ -98,4 +98,37 @@ class JdbcConnectionVarTest {
         assertEquals(1, warned.size(), r.warnings()::toString);
         assertTrue(warned.get(0).contains("合わせて 1 か所") && warned.get(0).contains("MixDao.java:6"), warned.get(0));
     }
+
+    @Test
+    void batchUpdateWithCallsAndCasts() throws Exception {
+        // メソッド呼び出し、キャスト、フィールド、条件演算子の String が混ざっても、後ろの SQL を落とさない。
+        // batchUpdate(sql, args) のように 2 つめが SQL でない形は、1 つめだけを文にする
+        Path p = dir.resolve("d/MixedDao.java");
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, """
+                package d;
+                import java.util.List;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                public class MixedDao {
+                    private JdbcTemplate jdbcTemplate;
+                    private String clear = "DELETE FROM b3";
+                    private String makeSql() { return "DELETE FROM b4"; }
+                    public void run(Object o, boolean f, List<Object[]> args) {
+                        jdbcTemplate.batchUpdate("DELETE FROM b1", makeSql(), (String) o, this.clear,
+                                f ? "DELETE FROM b5" : "DELETE FROM b6", "DELETE FROM b2");
+                        jdbcTemplate.batchUpdate("INSERT INTO c1 (x) VALUES (?)", args);
+                    }
+                }
+                """, StandardCharsets.UTF_8);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        TreeMap<String, String> tables = new TreeMap<>();
+        for (SqlStatement s : r.statements()) {
+            tables.put(s.id(), s.tables());
+        }
+        assertEquals("{run@11=c1(C), run@9-1=b1(D), run@9-2=b4(D), run@9-4=b3(D), run@9-5=b5(D), b6(D), "
+                + "run@9-6=b2(D)}", tables.toString());
+        // 値の分からない (String) o は、警告に出す
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("JDBC、JdbcTemplate")
+                && w.contains("MixedDao.java:9")), r.warnings()::toString);
+    }
 }

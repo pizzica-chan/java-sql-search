@@ -941,3 +941,18 @@
     - 構文解析できない `UPDATE ONLY` と `DELETE FROM ONLY` の推定と、推定の経路で MySQL の `#` のコメントやドル引用の中の語をテーブルとみなすこと。推定は構文解析できない文の補助で、構文解析の誤りも一緒に表示している
     - 自前の `Box<UserMapper>` の `thenApply` のラムダも mapper の型にすること。呼び出し元が増える側の誤りで、漏れにはならない
     - 0e0702a の節に書いた直さないもの（ジェネリックな型の置き換え、長い `append`、引数の数の違い、DDL の列、YAML の 1 行の書き方と `!!map`、ほかのクラスの定数で書いた文の id、深い入れ子）は、そのまま残す
+
+## 2026-12-22 外部の確認（8accbef）の残りへの対応
+
+- 観点: 前の対応の境界条件
+- 範囲: 8accbef の確認で出た残り。Issue #7 のチェックボックスは確認した側で直した項目に付けてある
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果:
+  - `batchUpdate("DELETE FROM b1", makeSql(), "DELETE FROM b2")` のように、メソッド呼び出し、キャスト、フィールド、条件演算子の String が混ざると、後ろの SQL を警告なしに落としていた。2 つめから先に SQL の文字列があり、どの引数も String でないと分からなければ、可変長の形として 1 つずつ文にする。値の分からない引数は警告に出す（`JdbcQueryReader`、`JdbcConnectionVarTest`）
+  - CompletableFuture に `exceptionallyAsync` と `exceptionallyCompose` をつないだ式の受け手を、呼び出し元に入れていなかった（`Declarations`、`FutureAndFunctionTypeTest`）
+  - 起動済みのアプリがあるときの `--no-browser` とフォルダの指定で、フォルダを読み込まず、そのことも知らせていなかった。開けば読み込む URL を出し、まだ読み込んでいないことを知らせる（`Launcher`）
+  - 読み込み直す前の世代の呼び出しの木の要求を、500 にしていた。ほかの世代の要求と同じく 409 にする（`CallGraphCache`、`WebServer`）
+  - `${...}` の値で、要素が 1 つの `String.join("_", "only_table")` を読んでいなかった（`VariableTracer`、`DollarValuesTest`）
+  - 芋道、RuoYi-Vue-Plus、JeecgBoot、サンプルの文と呼び出し元の数は、直す前と同じだった
+  - 直さないもの:
+    - `ALTER TABLE app.users RENAME TO app.members`。JSqlParser が構文解析できず、推定の経路でもテーブルを決めない。構文解析の誤りは表示している

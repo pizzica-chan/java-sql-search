@@ -28,6 +28,6 @@ class DollarValuesTest {
                 .collect(Collectors.joining(", "));
         assertEquals("c1=users, c2=logs_2024, c3=SALES|ARCHIVE, c4=SALES, c5=a|b, c6=x1|x2, c7=v7, c8=t_c8, "
                 + "c9=from_method, c13=?, c14=USERS, c15=r1|r2, c17=second, c18=?, c16=log_2024, "
-                + "c19=sales_2025", byMethod);
+                + "c19=sales_2025, c20=only_table", byMethod);
     }
 }

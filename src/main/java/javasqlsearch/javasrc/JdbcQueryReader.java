@@ -357,17 +357,20 @@ public final class JdbcQueryReader {
         if (call.getArguments().size() < 2) {
             return null;
         }
-        // batchUpdate(String... sql) の可変長の引数。batchUpdate(sql, List<Object[]>) の 2 つめは SQL ではない。
-        // 値の分からない String の変数も SQL として読み、読めなければ警告に出す
+        // batchUpdate(String... sql) の可変長の引数。batchUpdate(sql, List<Object[]>) などの 2 つめからは SQL ではない。
+        // 2 つめから先に SQL の文字列があり、どの引数も String でないと分からなければ、可変長の形とする。
+        // 値の分からない引数（makeSql() など）も SQL として読み、読めなければ警告に出す
         TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
         MethodDeclaration method = call.findAncestor(MethodDeclaration.class).orElse(null);
         CompilationUnit unit = call.findCompilationUnit().orElse(null);
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
-        boolean allSql = call.getArguments().stream().allMatch(x -> isStringArgument(x)
-                || x instanceof NameExpr && SQL_WORD.matcher(evaluator.eval(x, ctx).trim()).find());
+        List<Expression> rest = call.getArguments().subList(1, call.getArguments().size());
+        boolean sqlAfterFirst = rest.stream().anyMatch(x -> isStringArgument(x)
+                || SQL_WORD.matcher(evaluator.eval(x, ctx).trim()).find());
         evaluator.takeGuessed();
         evaluator.takeBranched();
-        return allSql ? call.getArguments() : null;
+        boolean nonString = call.getArguments().stream().anyMatch(this::isNonStringArgument);
+        return sqlAfterFirst && !nonString ? call.getArguments() : null;
     }
 
     /** 文字列のリテラルか、+ でつないだ式か、String と宣言した変数か */
@@ -380,6 +383,35 @@ public final class JdbcQueryReader {
         if (x instanceof NameExpr n) {
             Declarations.Found found = declarations.find(n, n.getNameAsString(), false);
             return found != null && (found.type().equals("String") || found.type().equals("java.lang.String"));
+        }
+        return false;
+    }
+
+    /**
+     * String でないと分かる引数か（ラムダ、new で作るオブジェクトや配列、String 以外の型と宣言した変数、
+     * String 以外の型へのキャスト）。batchUpdate(sql, setter) のような可変長でない形を見分けるのに使う
+     */
+    private boolean isNonStringArgument(Expression x) {
+        while (x instanceof com.github.javaparser.ast.expr.EnclosedExpr en) {
+            x = en.getInner();
+        }
+        if (x instanceof LambdaExpr || x instanceof com.github.javaparser.ast.expr.MethodReferenceExpr
+                || x instanceof com.github.javaparser.ast.expr.ArrayCreationExpr
+                || x instanceof com.github.javaparser.ast.expr.ArrayInitializerExpr
+                || x instanceof com.github.javaparser.ast.expr.IntegerLiteralExpr) {
+            return true;
+        }
+        if (x instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o) {
+            return !o.getType().getNameAsString().equals("String");
+        }
+        if (x instanceof com.github.javaparser.ast.expr.CastExpr c) {
+            return !c.getType().asString().matches("(java\\.lang\\.)?String");
+        }
+        if (x instanceof NameExpr n) {
+            Declarations.Found found = declarations.find(n, n.getNameAsString(), false);
+            String t = found == null ? "" : found.type();
+            return !t.isEmpty() && !t.equals(Declarations.VAR_UNKNOWN) && !t.equals("String")
+                    && !t.equals("java.lang.String");
         }
         return false;
     }

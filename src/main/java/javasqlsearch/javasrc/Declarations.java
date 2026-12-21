@@ -699,7 +699,8 @@ final class Declarations {
     private static final Set<String> SAME_ELEMENT = Set.of("stream", "parallelStream", "filter", "sorted",
             "distinct", "peek", "limit", "skip", "takeWhile", "dropWhile", "unmodifiableList",
             // CompletableFuture の、結果の型を変えないメソッド
-            "exceptionally", "whenComplete", "whenCompleteAsync", "orTimeout", "completeOnTimeout",
+            "exceptionally", "exceptionallyAsync", "exceptionallyCompose", "exceptionallyComposeAsync",
+            "whenComplete", "whenCompleteAsync", "orTimeout", "completeOnTimeout",
             "toCompletableFuture", "copy");
 
     /** 式の要素の型。分からなければ null */

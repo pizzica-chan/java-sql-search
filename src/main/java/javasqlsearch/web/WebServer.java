@@ -181,6 +181,13 @@ final class WebServer {
                 case "/api/shutdown" -> requirePost(ex, post, () -> shutdown(ex));
                 default -> sendJson(ex, 404, Map.of("error", "Not Found"));
             }
+        } catch (CallGraphCache.StaleGenerationException e) {
+            // ほかの要求の途中に読み込み直した。ほかの世代の要求と同じく 409 にして、画面に取り直してもらう
+            try {
+                sendJson(ex, 409, Map.of("error", "stale"));
+            } catch (IOException ignored) {
+                // 応答を返せないときは何もしない
+            }
         } catch (BodyTooLargeException e) {
             try {
                 sendJson(ex, 413, Map.of("error", e.getMessage()));

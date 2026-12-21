@@ -21,6 +21,13 @@ final class CallGraphCache {
                  Map<Integer, List<Map<String, Object>>> deepSummaries) {
     }
 
+    /** 読み込み直す前の世代の木を求められた。画面は 409 を受けて、いまの世代で取り直す */
+    static final class StaleGenerationException extends IllegalStateException {
+        StaleGenerationException() {
+            super("読み込み直したので、もう一度操作してください。");
+        }
+    }
+
     private volatile Entry current;
     private final Object lock = new Object();
     /** 裏で作っている世代 */
@@ -41,7 +48,7 @@ final class CallGraphCache {
             }
             if (c != null && c.generation() > snap.generation()) {
                 // 読み込み直す前の世代の要求が遅れて来た。いまの世代の木を捨てて、古い世代の木を作り直さない
-                throw new IllegalStateException("読み込み直したので、もう一度操作してください。");
+                throw new StaleGenerationException();
             }
             if (failed == snap.generation()) {
                 // 作れなかった世代の木は、要求のたびに作り直さない（作るのに時間がかかり、同じ所で失敗する）

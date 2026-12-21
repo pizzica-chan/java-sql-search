@@ -25,4 +25,5 @@ public class VSvc {
     public String overridable() { return "o"; }
     public void c16() { m.byTable(String.format("log_%d", 2024), 1); }
     public void c19() { m.byTable(String.join("_", "sales", "2025"), 1); }
+    public void c20() { m.byTable(String.join("_", "only_table"), 1); }
 }

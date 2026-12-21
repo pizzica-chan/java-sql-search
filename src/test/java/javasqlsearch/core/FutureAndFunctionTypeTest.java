@@ -52,7 +52,7 @@ class FutureAndFunctionTypeTest {
                     public void b() { future.join().two(); }
                     public void c() { future.thenAccept(m -> m.three()); }
                     public void d() { future.exceptionally(e -> null).thenAcceptBoth(other, (a, b) -> b.four()); }
-                    public void e() { future.acceptEither(other, m -> m.five()); }
+                    public void e() { future.exceptionallyCompose(x -> other).acceptEither(other, m -> m.five()); }
                 }
                 """);
         LoadResult r = MapperScanner.load(dir, null, true);
