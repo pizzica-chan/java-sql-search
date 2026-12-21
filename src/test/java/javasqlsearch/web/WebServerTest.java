@@ -353,6 +353,10 @@ class WebServerTest {
 
     @Test
     void exportCsv() throws Exception {
+        // ほかの世代（ほかのタブで読み込み直す前）の画面からの出力は 409、いまの世代なら出す
+        assertEquals(409, get("/api/export?gen=999&q=" + enc("出荷済み"), token).statusCode());
+        assertEquals(200, get("/api/export?gen=" + generation() + "&q=" + enc("出荷済み"), token).statusCode());
+        assertTrue(get("/api/warnings", token).body().contains("\"generation\":" + generation()));
         String body = get("/api/export?q=" + enc("出荷済み"), token).body();
         assertTrue(body.startsWith("\uFEFF\"種類\""), body);
         assertTrue(body.contains("\"SELECT\",\"jp.example.OrderMapper\",\"findOrders\""), body);

@@ -297,6 +297,15 @@ class SqlAnalyzerTest {
     }
 
     @Test
+    void viewIndexAndRenameStatements() {
+        // CREATE VIEW のビューは作成、MySQL の DROP INDEX ... ON t の t は更新、RENAME TABLE は前の名前の削除と新しい名前の作成
+        assertEquals("v_users(C), users(R)", analyze("CREATE VIEW v_users AS SELECT id FROM users", "UPDATE")
+                .tablesLabel());
+        assertEquals("users(U)", analyze("DROP INDEX idx_a ON users", "DELETE").tablesLabel());
+        assertEquals("a(D), b(C)", analyze("RENAME TABLE a TO b", "UPDATE").tablesLabel());
+    }
+
+    @Test
     void sameWithNameInSiblingSubqueriesIsUndetermined() {
         SqlAnalysis a = analyze("SELECT x.id FROM (WITH t AS (SELECT id FROM a_t) SELECT t.id FROM t) x "
                 + "JOIN (WITH t AS (SELECT id FROM b_t) SELECT t.id FROM t WHERE t.id > 0) y ON x.id = y.id", "SELECT");

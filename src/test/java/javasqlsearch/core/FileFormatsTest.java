@@ -115,4 +115,15 @@ class FileFormatsTest {
         assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("beans.xml:")
                 && w.contains("Spring の XML（beans）として解析できない")), r.warnings().toString());
     }
+
+    @Test
+    void mapperTagInCommentOfSpringXml() throws Exception {
+        // Spring の XML のコメントに <mapper ...> と書いても、mapper と読み違えずに bean を読む
+        Files.writeString(dir.resolve("beans.xml"), "<?xml version=\"1.0\"?>\n"
+                + "<!-- <mapper namespace=\"x\"> は別のファイル -->\n"
+                + "<beans xmlns=\"http://www.springframework.org/schema/beans\">"
+                + "<bean id=\"a\" class=\"p.A\"/></beans>", StandardCharsets.UTF_8);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        assertEquals(1, r.xmlBeans().size(), r.warnings().toString());
+    }
 }

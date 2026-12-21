@@ -596,6 +596,10 @@ final class Declarations {
         if (ELEMENT_METHODS.contains(call.getNameAsString())) {
             return elementType(scope);
         }
+        // CompletableFuture<UserMapper> の thenAccept(m -> ...) と whenComplete((m, e) -> ...) の最初の引数
+        if (FUTURE_METHODS.contains(call.getNameAsString().replaceFirst("Async$", ""))) {
+            return index == 0 ? elementType(scope) : null;
+        }
         return classArgument(call, lambda);
     }
 
@@ -678,6 +682,9 @@ final class Declarations {
     private static final Set<String> ELEMENT_METHODS = Set.of("forEach", "forEachOrdered", "removeIf", "filter",
             "map", "flatMap", "peek", "anyMatch", "allMatch", "noneMatch", "ifPresent", "ifPresentOrElse", "sorted",
             "max", "min", "takeWhile", "dropWhile", "mapToInt", "mapToLong", "mapToDouble");
+    /** CompletableFuture の、結果を最初の引数で受け取るラムダを渡すメソッド（Async を付けた名前も同じ） */
+    private static final Set<String> FUTURE_METHODS = Set.of("thenApply", "thenAccept", "thenCompose", "whenComplete",
+            "handle");
     /** 引数に渡した値を要素にする入れ物を作る、static のメソッドの型と名前 */
     private static final Set<String> FACTORY_HOLDERS = Set.of("Optional", "Stream", "List", "Set", "Arrays", "Collections");
     private static final Set<String> FACTORY_METHODS = Set.of("of", "ofNullable", "asList", "singletonList", "singleton");
@@ -713,18 +720,24 @@ final class Declarations {
     /** 入れ物から要素を 1 つ取り出すメソッド（list.get(0)、optional.orElseThrow()、provider.getObject() など） */
     private static final Set<String> ELEMENT_GETTERS = Set.of("get", "getFirst", "getLast", "getObject",
             "getIfAvailable", "getIfUnique", "orElse", "orElseGet", "orElseThrow", "next", "peek", "poll", "pop",
-            "element", "first", "last", "getOrDefault");
+            "element", "first", "last", "getOrDefault", "join", "getNow", "resultNow");
+    /** 関数型の変数を呼んで、最後の型引数の値を返すメソッド（Function&lt;String, UserMapper&gt; の apply、Callable の call） */
+    private static final Set<String> FUNCTION_CALLS = Set.of("apply", "call");
 
     /**
      * 入れ物の変数から要素を取り出す式の型。List&lt;UserMapper&gt; mappers の mappers.get(0) を UserMapper とする。
-     * Map の get と getOrDefault は値の型にする。分からなければ null
+     * Map の get と getOrDefault は値の型にする。CompletableFuture の join() は結果の型、Function&lt;String, UserMapper&gt;
+     * の apply(x) は最後の型引数にする。分からなければ null
      */
     String elementTypeName(MethodCallExpr m) {
-        if (m.getScope().isEmpty() || !ELEMENT_GETTERS.contains(m.getNameAsString())) {
+        String name = m.getNameAsString();
+        if (m.getScope().isEmpty() || !ELEMENT_GETTERS.contains(name) && !FUNCTION_CALLS.contains(name)) {
             return null;
         }
         List<Type> args = typeArguments(declaredTypeNode(m.getScope().get()));
-        String name = m.getNameAsString();
+        if (FUNCTION_CALLS.contains(name)) {
+            return args.isEmpty() ? null : typeName(args.get(args.size() - 1));
+        }
         if (args.size() == 1 && !name.equals("getOrDefault")) {
             return typeName(args.get(0));
         }

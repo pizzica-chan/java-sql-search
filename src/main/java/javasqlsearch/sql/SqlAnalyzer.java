@@ -522,6 +522,18 @@ public final class SqlAnalyzer {
             } else if (st instanceof CreateTable ct) {
                 // CREATE TABLE a AS SELECT ...（一時テーブルを作る SQL）
                 addOp(writes, ct.getTable(), Op.C, aliases);
+            } else if (st instanceof net.sf.jsqlparser.statement.create.view.CreateView cv && cv.getView() != null) {
+                // CREATE VIEW v AS SELECT ... の v は、作るビュー（CREATE TABLE と同じく作成）
+                addOp(writes, cv.getView(), Op.C, aliases);
+            } else if (st instanceof net.sf.jsqlparser.statement.alter.RenameTableStatement rename) {
+                // RENAME TABLE a TO b は、前の名前のテーブルを削除し、新しい名前のテーブルを作るものとする
+                names = new LinkedHashSet<>(names);
+                for (var pair : rename.getTableNames()) {
+                    names.add(pair.getKey().getFullyQualifiedName());
+                    names.add(pair.getValue().getFullyQualifiedName());
+                    addOp(writes, pair.getKey(), Op.D, aliases);
+                    addOp(writes, pair.getValue(), Op.C, aliases);
+                }
             } else if (st instanceof net.sf.jsqlparser.statement.alter.Alter alter && alter.getTable() != null) {
                 // ALTER TABLE は、テーブルの定義を変えるので更新にする（CREATE TABLE を作成、DROP TABLE を削除にするのと同じ）
                 names = new LinkedHashSet<>(names);
@@ -550,6 +562,14 @@ public final class SqlAnalyzer {
                     names = new LinkedHashSet<>(names);
                     for (Table t : dropped) {
                         names.remove(t.getFullyQualifiedName());
+                    }
+                    // MySQL の DROP INDEX i ON t の t は、CREATE INDEX ... ON t と同じく更新にする
+                    List<String> params = drop.getParameters();
+                    if (dropType.endsWith("INDEX") && params != null && params.size() >= 2
+                            && params.get(params.size() - 2).equalsIgnoreCase("ON")) {
+                        Table on = new Table(params.get(params.size() - 1));
+                        names.add(on.getFullyQualifiedName());
+                        addOp(writes, on, Op.U, aliases);
                     }
                 }
             } else if (st instanceof PlainSelect ps && ps.getIntoTables() != null) {

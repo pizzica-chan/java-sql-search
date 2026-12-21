@@ -4905,7 +4905,7 @@ const EXPORT_TITLE = {
 
 /** 表示している一覧（文、テーブルの CRUD 表、列の使われ方の表）に合わせて、CSV に出力する条件を作る */
 function exportParams() {
-  const p = { ...searchParams(), kind: ui.listView };
+  const p = { ...searchParams(), kind: ui.listView, gen: ui.generation };
   if (ui.listView === 'tables') {
     Object.assign(p, { filter: $('crud-filter').value.trim(), rowSort: ui.crudSort.key, desc: ui.crudSort.desc ? 1 : 0 });
   } else if (ui.listView === 'columns') {
@@ -4933,6 +4933,8 @@ async function exportCsv() {
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   } catch (e) {
     toast(e.message, true);
+    // ほかのタブで読み込み直したときは、いまのフォルダの結果に表示し直す
+    if (e.status === 409 && ui.generation) runSearch();
   }
 }
 
@@ -4954,6 +4956,8 @@ async function showWarnings(focus) {
     toast(e.message, true);
     return;
   }
+  // ほかのタブで読み込み直したあとなら、警告と一緒に一覧もいまのフォルダの結果にする
+  if (r.generation !== ui.generation) runSearch();
   const notes = r.notes || [];
   const dlg = $('warnings-dialog');
   const section = (title, list, f, cls) => {

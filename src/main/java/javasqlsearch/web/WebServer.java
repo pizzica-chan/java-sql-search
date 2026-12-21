@@ -1103,7 +1103,8 @@ final class WebServer {
     private void warnings(HttpExchange ex) throws IOException {
         AppState.Snapshot snap = state.snapshot();
         sendJson(ex, 200, Map.of("warnings", snap == null ? List.of() : snap.result().warnings(),
-                "notes", snap == null ? List.of() : snap.result().notes()));
+                "notes", snap == null ? List.of() : snap.result().notes(),
+                "generation", snap == null ? 0 : snap.generation()));
     }
 
     private void open(HttpExchange ex, Map<String, String> params) throws IOException {
@@ -1451,6 +1452,11 @@ final class WebServer {
         AppState.Snapshot snap = state.snapshot();
         if (snap == null) {
             sendJson(ex, 409, Map.of("error", "フォルダを読み込んでから出力してください。"));
+            return;
+        }
+        // ほかのタブで読み込み直したあとは、画面の結果と違うフォルダの CSV になるので出さない
+        if (params.containsKey("gen") && parseLong(params.get("gen"), -1) != snap.generation()) {
+            sendJson(ex, 409, Map.of("error", "ほかのタブで読み込み直しました。検索の結果を確かめてから、もう一度出力してください。"));
             return;
         }
         SearchQuery query;

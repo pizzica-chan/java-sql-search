@@ -70,6 +70,8 @@ public final class MapperScanner {
      */
     private static final Set<String> OUTPUT_DIRS = Set.of("target", "build", "bin", "out");
     private static final Pattern MAPPER_ROOT = Pattern.compile("<mapper[\\s>]");
+    /** XML のコメント */
+    private static final Pattern XML_COMMENT = Pattern.compile("(?s)<!--.*?(-->|$)");
     private static final Pattern CONFIG_ROOT = Pattern.compile("<configuration[\\s>]");
     private static final Pattern SQL_MAP_ROOT = Pattern.compile("<sqlMap[\\s>]");
     private static final Pattern MAPPER_DOCTYPE = Pattern.compile("<!DOCTYPE\\s+mapper[\\s>]");
@@ -531,13 +533,15 @@ public final class MapperScanner {
             return null;
         }
         String text = decode(bytes);
-        boolean isMapper = MAPPER_ROOT.matcher(text).find();
-        boolean isConfig = CONFIG_ROOT.matcher(text).find();
+        // コメントに書いた <mapper ...> で、Spring の XML を mapper と読み違えないように、コメントを除いて見分ける
+        String markup = XML_COMMENT.matcher(text).replaceAll("");
+        boolean isMapper = MAPPER_ROOT.matcher(markup).find();
+        boolean isConfig = CONFIG_ROOT.matcher(markup).find();
         if (!isMapper && !isConfig) {
-            if (SQL_MAP_ROOT.matcher(text).find()) {
+            if (SQL_MAP_ROOT.matcher(markup).find()) {
                 warnings.add(relative + ": iBATIS 2 の SQL マップ（sqlMap）なので読みません。読むのは MyBatis 3 の mapper XML です");
             }
-            if (SpringXmlBeans.BEANS_ROOT.matcher(text).find()) {
+            if (SpringXmlBeans.BEANS_ROOT.matcher(markup).find()) {
                 if (!SpringXmlBeans.parses(bytes)) {
                     warnings.add(relative + ": Spring の XML（beans）として解析できないので、この中の bean と mapper の"
                             + "設定を読んでいません");
