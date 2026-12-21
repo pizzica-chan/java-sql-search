@@ -1359,7 +1359,8 @@ function splitTableColumn(value) {
   const cols = [...new Set(pairs.map(([, c]) => c))];
   const all = new Set(parts);
   if (all.size !== tables.length * cols.length || !tables.every((t) => cols.every((c) => all.has(`${t}.${c}`)))) return null;
-  if (tables.some((t) => !t) || (cols.length > 1 && cols.includes('*'))) return null;
+  // users. のように列の名前が空のものは、欄に分けると users.*（どれかの列）に変わってしまうので分けない
+  if (tables.some((t) => !t) || cols.some((c) => !c) || (cols.length > 1 && cols.includes('*'))) return null;
   return { table: tables.join('|'), col: cols.length === 1 && cols[0] === '*' ? '' : cols.join('|') };
 }
 
@@ -3472,6 +3473,17 @@ async function renderDefinitions(h, jump = false) {
         el('span', { class: 'mono', text: d.label }),
         el('span', { class: 'muted def-path', text: `${d.path.split('/').pop()}:${d.line}` })));
   });
+  if (!res.declared) {
+    // 候補が多いときは上限の数までしか返らないので、残りの数を書く
+    const shownDefs = defs.filter((d) => d.kind !== 'statement').length;
+    const shownStmts = defs.length - shownDefs;
+    if (res.definitionCount > shownDefs) {
+      items.push(el('li', { class: 'muted', text: `定義の候補がほかに ${res.definitionCount - shownDefs} 個あります（${shownDefs} 個まで表示します）。` }));
+    }
+    if (res.sameIdCount > shownStmts) {
+      items.push(el('li', { class: 'muted', text: `同じ id の文がほかに ${res.sameIdCount - shownStmts} 件あります（${shownStmts} 件まで表示します）。` }));
+    }
+  }
   if (res.declared) {
     const shownRelated = defs.filter((d) => d.kind === 'super' || d.kind === 'override').length;
     if (res.relatedCount > shownRelated) {
@@ -3519,7 +3531,7 @@ async function renderDefinitions(h, jump = false) {
   }
   if (stmts.length === 1) openStatement(stmts[0].idx);
   else if (others.length === 1) showSource({ path: others[0].path, line: others[0].line });
-  else if (defs.length > 1) toast(`定義の候補が ${defs.length} 個あります。下の一覧から選んでください。`);
+  else if (defs.length > 1) toast(`定義の候補が ${Math.max(defs.length, res.definitionCount || 0)} 個あります。下の一覧から選んでください。`);
   else if (decls.length) gotoSourceLine(nearestDecl(ui.src, decls, name, line).line, h.word);
   else toast(`「${name}」の定義は見つかりません。`, true);
 }
@@ -4704,17 +4716,15 @@ function javaStringTokens(text, s, e, push) {
 
 /** 文字列の中の \n や \" のようなエスケープに色を付ける */
 function escapeTokens(text, s, e, push) {
-  const re = /\\(?:u+[0-9a-fA-F]{4}|[0-7]{1,3}|[\s\S])/g;
-  re.lastIndex = s;
-  let pos = s;
-  let m;
-  while ((m = re.exec(text)) && m.index < e) {
-    if (m.index > pos) push(pos, m.index, 's');
-    const end = Math.min(m.index + m[0].length, e);
-    push(m.index, end, 'je');
-    pos = end;
+  // 文字列の範囲だけを探す。全体の text を探すと、エスケープの無い文字列ごとにファイルの終わりまで探して遅くなる
+  const body = text.slice(s, e);
+  let pos = 0;
+  for (const m of body.matchAll(/\\(?:u+[0-9a-fA-F]{4}|[0-7]{1,3}|[\s\S]|$)/g)) {
+    if (m.index > pos) push(s + pos, s + m.index, 's');
+    push(s + m.index, s + m.index + m[0].length, 'je');
+    pos = m.index + m[0].length;
   }
-  if (pos < e) push(pos, e, 's');
+  if (pos < body.length) push(s + pos, e, 's');
 }
 
 function tokenizeTag(text, lt, tokens) {

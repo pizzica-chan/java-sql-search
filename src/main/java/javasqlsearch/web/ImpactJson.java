@@ -152,6 +152,13 @@ final class ImpactJson {
                     "文が多いので、先頭の " + String.format("%,d", MAX_IMPACT_STATEMENTS) + " 件で打ち切りました（全 "
                             + String.format("%,d", statementCount) + " 件）。"));
         }
+        // 画面と同じく、上限で経路やメソッドをたどるのをやめたことを書く
+        if (r.truncated()) {
+            Csv.row(sb, List.of(IMPACT_ROUTE, "", "", "", "", "", "", "", "", "", "", "",
+                    "呼び出しが多いので、途中でたどるのをやめた経路があります（深さ " + Impact.MAX_DEPTH
+                            + " 段、1 つの文からたどるメソッド " + String.format("%,d", Impact.MAX_METHODS) + " 個、経路 "
+                            + String.format("%,d", Impact.MAX_ROUTES) + " 本まで）。"));
+        }
         ImpactTree tree = new ImpactTree(g, r.methods(), sb);
         for (Impact.StatementImpact si : r.statements()) {
             if (!tree.write(list.get(si.idx()), si.starts())) {

@@ -115,5 +115,11 @@ class ImpactCsvTest {
         String csv = ImpactJson.impactCsvText(g, result.statements(), Impact.analyze(g, result.statements(), List.of(0)),
                 ImpactJson.MAX_IMPACT_STATEMENTS + 1);
         assertTrue(csv.contains("\"文が多いので、先頭の 500 件で打ち切りました（全 501 件）。\""), csv);
+        assertTrue(!csv.contains("途中でたどるのをやめた経路"), csv);
+        // 経路やメソッドの上限でたどるのをやめたときも、画面と同じく書く
+        Impact.Result r = Impact.analyze(g, result.statements(), List.of(0));
+        Impact.Result cut = new Impact.Result(r.statements(), r.methods(), r.routes(), true);
+        String cutCsv = ImpactJson.impactCsvText(g, result.statements(), cut, 1);
+        assertTrue(cutCsv.contains("呼び出しが多いので、途中でたどるのをやめた経路があります（深さ "), cutCsv);
     }
 }

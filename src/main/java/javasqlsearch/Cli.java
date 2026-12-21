@@ -81,7 +81,7 @@ final class Cli {
         for (int i = 1; i < args.length; i++) {
             String a = args[i];
             if (optionsDone) {
-                terms.add(quoteIfSpaced(a, mode));
+                terms.add(a);
                 continue;
             }
             switch (a) {
@@ -112,14 +112,19 @@ final class Cli {
                         System.err.println(USAGE);
                         return 2;
                     } else {
-                        terms.add(quoteIfSpaced(a, mode));
+                        terms.add(a);
                     }
                 }
             }
         }
+        // 引用符で囲むかは、--regex をどこに書いても同じになるように、オプションを読み終えてから決める
+        List<String> quoted = new ArrayList<>();
+        for (String t : terms) {
+            quoted.add(quoteIfSpaced(t, mode));
+        }
         SearchQuery query;
         try {
-            query = SearchQuery.compile(String.join(" ", terms),
+            query = SearchQuery.compile(String.join(" ", quoted),
                     new SearchQuery.Options(mode, caseSensitive, wholeWord, includeIds, types));
         } catch (PatternSyntaxException e) {
             System.err.println("正規表現が正しくありません: " + e.getDescription());

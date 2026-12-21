@@ -63,6 +63,10 @@ import java.util.Set;
 final class ExprEvaluator {
 
     private static final int MAX_DEPTH = 40;
+    /** 1 つの式を評価するときに、式をたどる回数の上限 */
+    private static final int MAX_STEPS = 200_000;
+    /** 評価した値の長さの上限（文字数） */
+    private static final int MAX_LENGTH = 1_000_000;
     /** 文字列の 3 つの引数の replace(text, from, to) を持つクラス（Spring と Apache Commons Lang） */
     private static final Set<String> REPLACE_UTILS = Set.of("StringUtils", "org.springframework.util.StringUtils",
             "org.apache.commons.lang3.StringUtils", "org.apache.commons.lang.StringUtils");
@@ -106,6 +110,8 @@ final class ExprEvaluator {
     private final Map<String, String> overrides = new HashMap<>();
     private final Set<Node> visiting = Collections.newSetFromMap(new IdentityHashMap<>());
     private int depth;
+    /** いま評価している式で、式をたどった回数 */
+    private int steps;
     private boolean guessed;
     /** 条件演算子か switch 式で、ほかの値を捨てて 1 つの値を使ったか */
     private boolean branched;
@@ -184,12 +190,18 @@ final class ExprEvaluator {
     }
 
     String eval(Expression e, Ctx ctx) {
-        if (depth >= MAX_DEPTH) {
+        if (depth == 0) {
+            steps = 0;
+        }
+        // s1 = s0 + s0; s2 = s1 + s1; ... のように同じ変数を何度も使う式は、評価の回数と値の長さが倍々に増える。
+        // 上限を超えたら、その部分は値が分からないものにする
+        if (depth >= MAX_DEPTH || ++steps > MAX_STEPS) {
             return unknown(e);
         }
         depth++;
         try {
-            return evalInner(e, ctx);
+            String value = evalInner(e, ctx);
+            return value != null && value.length() > MAX_LENGTH ? unknown(e) : value;
         } finally {
             depth--;
         }

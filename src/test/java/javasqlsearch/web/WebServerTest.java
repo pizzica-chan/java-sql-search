@@ -310,6 +310,8 @@ class WebServerTest {
         String call = get(provider + "&atLine=49&name=describe", token).body();
         assertTrue(call.contains("\"label\":\"AccountSqlProvider.describe\""), call);
         assertTrue(call.contains("\"line\":53"), call);
+        // 呼び出しの語の候補には、上限で打ち切ったときに分かるように、全体の数を付ける
+        assertTrue(call.contains("\"definitionCount\":1,\"sameIdCount\":0"), call);
         // クラスの名前は、クラスの宣言
         String type = get(provider + "&atLine=14&name=Tables", token).body();
         assertTrue(type.contains("\"kind\":\"type\",\"label\":\"com.example.Tables\",\"path\":\"com/example/Tables.java\","

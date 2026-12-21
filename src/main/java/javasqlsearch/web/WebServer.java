@@ -1116,7 +1116,7 @@ final class WebServer {
     /** 1 つの名前から返す文の候補の上限 */
     private static final int MAX_DEFINITION_STATEMENTS = 50;
 
-    /** 宣言を押したときに返す、親と子のメソッドの上限 */
+    /** 宣言を押したときに返す親と子のメソッドと、呼び出しの語を押したときに返す定義の候補の上限 */
     private static final int MAX_DEFINITION_RELATED = 50;
 
     /** 宣言を押したときに返す、そのメソッドの呼び出し元の上限 */
@@ -1171,10 +1171,10 @@ final class WebServer {
         CallGraph graph = callGraph(snap);
         CallGraph.Method declared = file == null ? null : graph.declarationAt(file, line, name);
         // 親と子のメソッドは、共通のインターフェースでは数が多いので、上限の数まで返し、全体の数（relatedCount）も返す
-        List<CallGraph.Definition> related = declared != null ? graph.relatedOf(declared) : List.of();
-        List<CallGraph.Definition> defs = declared != null
-                ? related.subList(0, Math.min(related.size(), MAX_DEFINITION_RELATED))
+        // 同じ名前のメソッドの候補も、上限の数まで返して全体の数（definitionCount）も返す
+        List<CallGraph.Definition> related = declared != null ? graph.relatedOf(declared)
                 : graph.definitionsOf(file, line, name);
+        List<CallGraph.Definition> defs = related.subList(0, Math.min(related.size(), MAX_DEFINITION_RELATED));
         List<Map<String, Object>> out = new ArrayList<>();
         Set<Integer> statementIdxs = new LinkedHashSet<>();
         List<SqlStatement> list = r.statements();
@@ -1201,10 +1201,14 @@ final class WebServer {
             }
         }
         // ソースから定義が見つからない名前（XML の id など）は、同じ id の文を候補にする
+        int sameIdCount = 0;
         if (defs.isEmpty() && declared == null) {
-            for (int i = 0; i < list.size() && statementIdxs.size() < MAX_DEFINITION_STATEMENTS; i++) {
+            for (int i = 0; i < list.size(); i++) {
                 if (name.equals(list.get(i).id())) {
-                    statementIdxs.add(i);
+                    sameIdCount++;
+                    if (statementIdxs.size() < MAX_DEFINITION_STATEMENTS) {
+                        statementIdxs.add(i);
+                    }
                 }
             }
         }
@@ -1221,6 +1225,11 @@ final class WebServer {
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("name", name);
         res.put("definitions", out);
+        if (declared == null) {
+            // 上限で打ち切った定義の候補と同じ id の文の、全体の数
+            res.put("definitionCount", related.size());
+            res.put("sameIdCount", sameIdCount);
+        }
         if (declared != null) {
             List<CallGraph.CallSite> sites = graph.callersOf(declared.id());
             List<Map<String, Object>> callers = new ArrayList<>();

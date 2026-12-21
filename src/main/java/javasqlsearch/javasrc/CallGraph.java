@@ -2026,11 +2026,8 @@ public final class CallGraph {
                              int line) {
     }
 
-    /** 1 つの名前から返す候補の上限 */
-    private static final int MAX_DEFINITIONS = 50;
-
     /**
-     * file の line 行に書いた name の定義の候補。
+     * file の line 行に書いた name の定義の候補。すべて返すので、画面に出す数は使う側で決める。
      *
      * <ol>
      *   <li>その行（無ければ同じメソッドの中）の name の呼び出しの先が分かれば、そのメソッド。
@@ -2073,7 +2070,7 @@ public final class CallGraph {
                 }
             }
         }
-        return out.values().stream().limit(MAX_DEFINITIONS).toList();
+        return List.copyOf(out.values());
     }
 
     private static void addMethod(Map<String, Definition> out, Method m) {
