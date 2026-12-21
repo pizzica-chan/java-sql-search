@@ -136,4 +136,18 @@ class FileFormatsTest {
         assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("Groovy か Scala のソース（.groovy、.scala）が 2 個")),
                 r.warnings().toString());
     }
+
+    @Test
+    void emptyAndBinaryMapperXmlAreWarned() throws Exception {
+        // 名前が mapper の XML なのに mapper の要素が無いファイルは、警告に出す。ほかの名前の XML は黙って飛ばす
+        Files.writeString(dir.resolve("EmptyMapper.xml"), "", StandardCharsets.UTF_8);
+        Files.write(dir.resolve("BrokenMapper.xml"), new byte[] {0, 1, 2, (byte) 0xFF, (byte) 0xFE, 3});
+        Files.writeString(dir.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("EmptyMapper.xml") && w.contains("中身が空")),
+                r.warnings()::toString);
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("BrokenMapper.xml")
+                && w.contains("<mapper> の要素が見つからない")), r.warnings()::toString);
+        assertTrue(r.warnings().stream().noneMatch(w -> w.startsWith("pom.xml")), r.warnings()::toString);
+    }
 }

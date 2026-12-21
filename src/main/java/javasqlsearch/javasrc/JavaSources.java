@@ -265,24 +265,58 @@ public final class JavaSources {
     }
 
     private Optional<TypeLocation> searchNested(String simpleName, String pkg) {
-        String dir = pkg.replace('.', '/');
-        for (Path f : allFiles) {
-            Path parent = f.getParent();
-            String rel = parent == null ? "" : root.relativize(parent).toString().replace('\\', '/').replace('.', '/');
-            if (!rel.equals(dir) && !rel.endsWith("/" + dir)) {
-                continue;
-            }
+        for (Path f : filesInPackageDir(pkg.replace('.', '/'))) {
             Optional<CompilationUnit> cu = parse(f);
             if (cu.isEmpty() || !packageOf(cu.get()).equals(pkg)) {
                 continue;
             }
-            for (TypeDeclaration<?> t : cu.get().findAll(TypeDeclaration.class)) {
-                if (t.getNameAsString().equals(simpleName)) {
-                    return Optional.of(new TypeLocation(f, cu.get(), t));
-                }
+            TypeDeclaration<?> t = typesOf(cu.get()).get(simpleName);
+            if (t != null) {
+                return Optional.of(new TypeLocation(f, cu.get(), t));
             }
         }
         return Optional.empty();
+    }
+
+    /** ファイルごとの、読み込んだフォルダから見たフォルダ（区切りは /、「.」も / にする）。はじめて使うときに作る */
+    private String[] folderOf;
+    /** パッケージのフォルダごとの、そのフォルダのファイル（allFiles の順） */
+    private final Map<String, List<Path>> packageDirFiles = new HashMap<>();
+    /** 解析したファイルごとの、型の名前と型（入れ子の型を含む。同じ名前なら先に書いた型） */
+    private final Map<CompilationUnit, Map<String, TypeDeclaration<?>>> typesOf = new java.util.IdentityHashMap<>();
+
+    /**
+     * パッケージのフォルダ（dir）にあるファイル。入れ子のクラスを探すたびにすべてのファイルのフォルダを作り直すと、
+     * 大きなプロジェクトでは読み込みの時間の多くを占めていた
+     */
+    private List<Path> filesInPackageDir(String dir) {
+        if (folderOf == null) {
+            folderOf = new String[allFiles.size()];
+            for (int i = 0; i < folderOf.length; i++) {
+                Path parent = allFiles.get(i).getParent();
+                folderOf[i] = parent == null ? ""
+                        : root.relativize(parent).toString().replace('\\', '/').replace('.', '/');
+            }
+        }
+        return packageDirFiles.computeIfAbsent(dir, d -> {
+            List<Path> out = new ArrayList<>();
+            for (int i = 0; i < folderOf.length; i++) {
+                if (folderOf[i].equals(d) || folderOf[i].endsWith("/" + d)) {
+                    out.add(allFiles.get(i));
+                }
+            }
+            return out;
+        });
+    }
+
+    private Map<String, TypeDeclaration<?>> typesOf(CompilationUnit unit) {
+        return typesOf.computeIfAbsent(unit, u -> {
+            Map<String, TypeDeclaration<?>> m = new HashMap<>();
+            for (TypeDeclaration<?> t : u.findAll(TypeDeclaration.class)) {
+                m.putIfAbsent(t.getNameAsString(), t);
+            }
+            return m;
+        });
     }
 
     private static String packageOf(CompilationUnit unit) {

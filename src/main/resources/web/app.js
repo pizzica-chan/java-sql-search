@@ -84,15 +84,24 @@ async function api(path, params = {}, method = 'GET') {
     opts.body = body;
   }
   let res;
-  try {
-    res = await fetch(url, opts);
-  } catch (e) {
-    const err = new Error('アプリに接続できません。アプリが終了していないかを確かめてください。');
-    err.status = 0;
-    throw err;
+  let data;
+  // 呼び出しの木を作っている途中（202 と graphPending）は、作り終えるまで同じ要求を送り直す。大きなプロジェクトでは
+  // はじめて作るのに 10 秒ほどかかるので、そのあいだは作っていることを出す
+  for (let waited = 0; ; waited++) {
+    try {
+      res = await fetch(url, opts);
+    } catch (e) {
+      const err = new Error('アプリに接続できません。アプリが終了していないかを確かめてください。');
+      err.status = 0;
+      throw err;
+    }
+    const type = res.headers.get('Content-Type') || '';
+    data = type.includes('json') ? await res.json() : await res.text();
+    if (res.status !== 202 || !data || !data.graphPending) break;
+    // トーストは 1.8 秒で消えるので、作り終えるまで 1.5 秒ごとに出し直す
+    if (waited % 3 === 0) toast(`呼び出しの木を作っています（${Math.round(waited / 2)} 秒）。はじめてのときは時間がかかります…`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  const type = res.headers.get('Content-Type') || '';
-  const data = type.includes('json') ? await res.json() : await res.text();
   if (!res.ok) {
     const err = new Error((data && data.error) || ('HTTP ' + res.status));
     err.status = res.status;
@@ -4992,6 +5001,9 @@ function timestamp() {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
 }
 
+/** 警告とお知らせの画面に、項目として並べる数の上限（種類ごと） */
+const MAX_WARNING_ITEMS = 500;
+
 /**
  * 読み込みの警告とお知らせの画面を開く。警告（確かめることのあるもの）とお知らせ（対応の要らない説明）を分けて並べる。
  * focus が 'notes' なら、お知らせの見出しまで動かして開く
@@ -5011,8 +5023,13 @@ async function showWarnings(focus) {
   const section = (title, list, f, cls) => {
     const items = list.filter((w) => !f || w.toLowerCase().includes(f));
     if (!list.length) return [];
+    // 警告が数千件あるプロジェクトでも画面が固まらないように、項目を作るのは上限まで。絞り込みとコピーはすべてが対象
+    const shown = items.slice(0, MAX_WARNING_ITEMS);
+    const more = items.length > shown.length
+      ? [el('li', { class: 'more', text: `ほかに ${items.length - shown.length} 件あります。上の欄で絞り込むか、「コピー」ですべてを写してください。` })]
+      : [];
     return [el('h3', { class: 'warnings-title ' + cls, text: `${title}（${items.length} 件${f ? ` / ${list.length} 件` : ''}）` }),
-      el('ul', { class: 'warnings-list' }, ...items.map(warningItem))];
+      el('ul', { class: 'warnings-list' }, ...shown.map(warningItem), ...more)];
   };
   const render = () => {
     const f = $('warnings-filter').value.trim().toLowerCase();

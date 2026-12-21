@@ -775,30 +775,72 @@ final class WebServer {
             query = null;
             m.put("error", "正規表現が正しくありません: " + e.getDescription());
         }
-        Map<String, int[]> counts = new java.util.TreeMap<>(WebServer::compareNatural);
-        // 文の無いファイルも、文の数を 0 にして並べる
-        Path root = snap.result().root();
-        for (Path f : snap.result().allFiles()) {
-            counts.put(root.relativize(f).toString(), new int[2]);
-        }
-        for (SqlStatement s : snap.result().statements()) {
-            int[] c = counts.computeIfAbsent(s.relativePath(), k -> new int[2]);
-            c[0]++;
-            if (query != null && query.matches(s)) {
-                c[1]++;
+        FileIndex index = fileIndex(snap);
+        int[] hits = new int[index.paths().size()];
+        List<SqlStatement> list = snap.result().statements();
+        if (query != null) {
+            for (int i = 0; i < list.size(); i++) {
+                if (query.matches(list.get(i))) {
+                    hits[index.fileOf()[i]]++;
+                }
             }
         }
         List<Map<String, Object>> files = new ArrayList<>();
-        for (Map.Entry<String, int[]> e : counts.entrySet()) {
+        for (int i = 0; i < hits.length; i++) {
             Map<String, Object> f = new LinkedHashMap<>();
-            f.put("path", e.getKey().replace('\\', '/'));
-            f.put("total", e.getValue()[0]);
-            f.put("hits", e.getValue()[1]);
+            f.put("path", index.paths().get(i));
+            f.put("total", index.totals()[i]);
+            f.put("hits", hits[i]);
             files.add(f);
         }
         m.put("generation", snap.generation());
         m.put("files", files);
         return m;
+    }
+
+    /**
+     * ファイルの一覧の並び（自然順）と、ファイルごとの文の数。検索語を変えるたびに一覧を求められるので、
+     * 世代ごとに 1 度だけ作る（大きなプロジェクトでは、並べ替えだけで 1 秒近くかかっていた）
+     *
+     * @param paths  ファイルの位置（区切りは /）。文の無いファイルも含む
+     * @param totals ファイルごとの文の数
+     * @param fileOf 文の位置ごとの、paths の中の位置
+     */
+    private record FileIndex(long generation, List<String> paths, int[] totals, int[] fileOf) {
+    }
+
+    private volatile FileIndex fileIndex;
+
+    private FileIndex fileIndex(AppState.Snapshot snap) {
+        FileIndex cached = fileIndex;
+        if (cached != null && cached.generation() == snap.generation()) {
+            return cached;
+        }
+        java.util.TreeMap<String, Integer> order = new java.util.TreeMap<>(WebServer::compareNatural);
+        // 文の無いファイルも文の数を 0 にして並べる
+        Path root = snap.result().root();
+        for (Path f : snap.result().allFiles()) {
+            order.put(root.relativize(f).toString(), 0);
+        }
+        List<SqlStatement> list = snap.result().statements();
+        for (SqlStatement s : list) {
+            order.putIfAbsent(s.relativePath(), 0);
+        }
+        List<String> paths = new ArrayList<>();
+        Map<String, Integer> position = new java.util.HashMap<>();
+        for (String key : order.keySet()) {
+            position.put(key, paths.size());
+            paths.add(key.replace('\\', '/'));
+        }
+        int[] totals = new int[paths.size()];
+        int[] fileOf = new int[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            fileOf[i] = position.get(list.get(i).relativePath());
+            totals[fileOf[i]]++;
+        }
+        FileIndex built = new FileIndex(snap.generation(), List.copyOf(paths), totals, fileOf);
+        fileIndex = built;
+        return built;
     }
 
     /** 表示するファイルの大きさの上限 */
@@ -871,9 +913,27 @@ final class WebServer {
     /** 呼び出しの木と、${...} の値をたどる部品。読み込んだ世代ごとに、はじめて使うときに作る */
     private final CallGraphCache graphs = new CallGraphCache();
 
-    /** 呼び出しの木。読み込んだ世代ごとに、はじめて使うときに作る */
+    /** 呼び出しの木。読み込んだ世代ごとに、はじめて使うときに作る（CSV の出力のように、作り終えるまで待つ所で使う） */
     private CallGraph callGraph(AppState.Snapshot snap) {
         return graphs.get(snap).graph();
+    }
+
+    /**
+     * 画面の要求で使う呼び出しの木。まだ作っていなければ裏で作り始め、202 と graphPending を返して null を返す。
+     * 大きなプロジェクトでは作るのに 10 秒ほどかかるので、要求を待たせたままにせず、画面に作っている途中だと出す
+     */
+    private CallGraphCache.Entry graphOrPending(HttpExchange ex, AppState.Snapshot snap) throws IOException {
+        CallGraphCache.Entry c = graphs.ready(snap.generation());
+        if (c != null) {
+            return c;
+        }
+        if (graphs.failed(snap.generation())) {
+            // 作れなかったことを、作るときと同じ例外で返す
+            return graphs.get(snap);
+        }
+        graphs.startBuild(snap);
+        sendJson(ex, 202, Map.of("graphPending", true));
+        return null;
     }
 
     /**
@@ -894,7 +954,10 @@ final class WebServer {
         }
         Path file = readableFile(snap.result(), params.get("path"));
         int line = parseInt(params.get("line"), 0);
-        CallGraphCache.Entry c = graphs.get(snap);
+        CallGraphCache.Entry c = graphOrPending(ex, snap);
+        if (c == null) {
+            return;
+        }
         CallGraph.Method method = file == null ? null : c.graph().methodAt(file, line);
         if (method == null) {
             sendJson(ex, 404, Map.of("error", "引数を受け取るメソッドが見つかりません。"));
@@ -931,7 +994,11 @@ final class WebServer {
             sendJson(ex, 409, Map.of("error", "stale"));
             return;
         }
-        CallGraph g = callGraph(snap);
+        CallGraphCache.Entry entry = graphOrPending(ex, snap);
+        if (entry == null) {
+            return;
+        }
+        CallGraph g = entry.graph();
         if (params.containsKey("method")) {
             int id = parseInt(params.get("method"), -1);
             if (id < 0 || id >= g.size()) {
@@ -1065,7 +1132,11 @@ final class WebServer {
         if (idxs.size() > ImpactJson.MAX_IMPACT_STATEMENTS) {
             idxs = idxs.subList(0, ImpactJson.MAX_IMPACT_STATEMENTS);
         }
-        CallGraph g = callGraph(snap);
+        CallGraphCache.Entry entry = graphOrPending(ex, snap);
+        if (entry == null) {
+            return;
+        }
+        CallGraph g = entry.graph();
         Impact.Result r = Impact.analyze(g, list, idxs);
 
         Map<String, Object> m = new LinkedHashMap<>();
@@ -1188,7 +1259,11 @@ final class WebServer {
         LoadResult r = snap.result();
         Path file = readableFile(r, params.get("path"));
         int line = parseInt(params.get("atLine"), 0);
-        CallGraph graph = callGraph(snap);
+        CallGraphCache.Entry entry = graphOrPending(ex, snap);
+        if (entry == null) {
+            return;
+        }
+        CallGraph graph = entry.graph();
         CallGraph.Method declared = file == null ? null : graph.declarationAt(file, line, name);
         // 親と子のメソッドは、共通のインターフェースでは数が多いので、上限の数まで返し、全体の数（relatedCount）も返す
         // 同じ名前のメソッドの候補も、上限の数まで返して全体の数（definitionCount）も返す

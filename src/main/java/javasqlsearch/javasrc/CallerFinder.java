@@ -79,7 +79,7 @@ public final class CallerFinder {
     private final Map<String, Set<String>> subsOf = new HashMap<>();
     /** 型変数を持つ mapper インターフェース（BaseMapper&lt;T&gt; など）。この型の変数は継承した mapper のどれかを指す */
     private final Set<String> genericMappers = new HashSet<>();
-    private Pattern mapperNames;
+    private WordSet mapperNames;
     /** すべての文の id。呼び出したメソッドの名前がこれに無ければ、mapper の呼び出しではない */
     private final Set<String> allIds = new HashSet<>();
     /** 入れ子のインターフェースの namespace（x.m.Outer$InnerMapper）を、ソースの書き方（x.m.Outer.InnerMapper）から引く */
@@ -133,7 +133,7 @@ public final class CallerFinder {
     /** サービスのクラスごとの、本体を書いたメソッドの「名前/引数の数」 */
     private final Map<String, Set<String>> serviceOwnMethods = new HashMap<>();
     /** サービスの型の単純名のどれかに一致する。サービスが無ければ null */
-    private Pattern serviceNames;
+    private WordSet serviceNames;
     /**
      * ライブラリの型を継承した mapper の default メソッドから this::count のように呼ぶ、SQL の見つからない文。
      * 同じ名前の default メソッドがあっても、ライブラリの文を呼ぶので除かない（MyBatis Dynamic SQL の countFrom(this::count, ...)）
@@ -277,7 +277,7 @@ public final class CallerFinder {
                         .add(ns);
             }
         }
-        this.mapperNames = namesPattern();
+        this.mapperNames = mapperWordSet();
     }
 
     /**
@@ -296,7 +296,7 @@ public final class CallerFinder {
                         .add(ns);
             }
         }
-        this.mapperNames = namesPattern();
+        this.mapperNames = mapperWordSet();
     }
 
     /**
@@ -325,9 +325,8 @@ public final class CallerFinder {
         return untypedCalls;
     }
 
-    private Pattern namesPattern() {
-        return namespacesBySimple.isEmpty() ? null : Pattern.compile("\\b(?:"
-                + namespacesBySimple.keySet().stream().map(Pattern::quote).collect(Collectors.joining("|")) + ")\\b");
+    private WordSet mapperWordSet() {
+        return WordSet.of(namespacesBySimple.keySet());
     }
 
     /**
@@ -344,7 +343,7 @@ public final class CallerFinder {
         for (int round = 0; round < 5 && !candidates.isEmpty(); round++) {
             boolean found = false;
             for (Path file : candidates) {
-                if (!mapperNames.matcher(sources.textOnce(file)).find()) {
+                if (!mapperNames.find(sources.textOnce(file))) {
                     continue;
                 }
                 Optional<CompilationUnit> unit;
@@ -375,7 +374,7 @@ public final class CallerFinder {
             if (!found) {
                 break;
             }
-            mapperNames = namesPattern();
+            mapperNames = mapperWordSet();
         }
     }
 
@@ -453,7 +452,7 @@ public final class CallerFinder {
                 subsOf.computeIfAbsent(base, k -> new LinkedHashSet<>()).add(e.getKey());
             }
         }
-        mapperNames = namesPattern();
+        mapperNames = mapperWordSet();
     }
 
     /**
@@ -554,8 +553,7 @@ public final class CallerFinder {
             }
         }
         if (!servicesBySimple.isEmpty()) {
-            serviceNames = Pattern.compile("\\b(?:" + servicesBySimple.keySet().stream().map(Pattern::quote)
-                    .collect(Collectors.joining("|")) + ")\\b");
+            serviceNames = WordSet.of(servicesBySimple.keySet());
         }
     }
 
@@ -806,8 +804,8 @@ public final class CallerFinder {
             }
             // mapper の名前が出てこず、文の id や SqlSession のメソッドと同じ名前のメソッドも呼んでいないファイルは解析しない。
             // Mappers.user().findById(id) のように、mapper の名前を書かずに呼ぶファイルもある
-            if (!mapperNames.matcher(text).find() && !callsStatementName(text)
-                    && (serviceNames == null || !serviceNames.matcher(text).find())
+            if (!mapperNames.find(text) && !callsStatementName(text)
+                    && (serviceNames == null || !serviceNames.find(text))
                     && !text.contains(MybatisPlusMethods.CHAIN_WRAPPER_SUFFIX)) {
                 if (text.contains("extends")) {
                     subclassCandidates.add(file);
@@ -3002,6 +3000,23 @@ public final class CallerFinder {
         return unit != null && isTypeName(unit, name);
     }
 
+    /** 最後に型の名前を集めたファイルと、その名前。同じファイルの中で何度も聞くので、ファイルごとに 1 度だけ集める */
+    private CompilationUnit typeNamesUnit;
+    private Set<String> typeNames = Set.of();
+
+    /** ファイルに書いた型（入れ子の型を含む）の名前 */
+    private Set<String> typeNamesOf(CompilationUnit unit) {
+        if (typeNamesUnit != unit) {
+            Set<String> names = new HashSet<>();
+            for (TypeDeclaration<?> t : unit.findAll(TypeDeclaration.class)) {
+                names.add(t.getNameAsString());
+            }
+            typeNamesUnit = unit;
+            typeNames = names;
+        }
+        return typeNames;
+    }
+
     /**
      * ResourceUtil.query() の ResourceUtil のように、名指しの import、同じパッケージ、* の import、同じファイルか
      * java.lang のクラスの名前か。小文字で始まるクラスの名前（JeecgBoot の oConvertUtils）も含める。mapper の名前は含めない
@@ -3013,7 +3028,7 @@ public final class CallerFinder {
         Imports imports = Imports.of(unit);
         if (imports.single(name) != null
                 || imports.resolve(name, n -> sources.hasTypeFile(n.substring(0, Math.max(0, n.lastIndexOf('.'))), name)) != null
-                || !unit.findAll(TypeDeclaration.class, t -> t.getNameAsString().equals(name)).isEmpty()) {
+                || typeNamesOf(unit).contains(name)) {
             return true;
         }
         return JAVA_LANG_TYPES.computeIfAbsent(name, n -> {

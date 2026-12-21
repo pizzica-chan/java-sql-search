@@ -22,6 +22,20 @@ public record Imports(String pkg, List<String> singles, List<String> stars, List
     public static final Imports NONE = new Imports("", List.of(), List.of(), List.of(), List.of());
 
     public static Imports of(CompilationUnit unit) {
+        // 呼び出し元を探すときは、同じファイルの import を何度も読むので、スレッドごとに最後に読んだファイルの分を残す
+        Object[] last = LAST.get();
+        if (last[0] == unit) {
+            return (Imports) last[1];
+        }
+        Imports imports = read(unit);
+        last[0] = unit;
+        last[1] = imports;
+        return imports;
+    }
+
+    private static final ThreadLocal<Object[]> LAST = ThreadLocal.withInitial(() -> new Object[2]);
+
+    private static Imports read(CompilationUnit unit) {
         String pkg = unit.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
         List<String> singles = new ArrayList<>();
         List<String> stars = new ArrayList<>();

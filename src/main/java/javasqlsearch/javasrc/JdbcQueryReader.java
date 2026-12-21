@@ -389,7 +389,7 @@ public final class JdbcQueryReader {
         return null;
     }
 
-    /** 文字列のリテラルか、+ でつないだ式か、String と宣言した変数か */
+    /** 文字列のリテラルか、+ でつないだ式か、String と分かる変数、this のフィールド、同じクラスのメソッドの呼び出しか */
     private boolean isStringArgument(Expression x) {
         if (x instanceof StringLiteralExpr || x instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr
                 || x instanceof com.github.javaparser.ast.expr.BinaryExpr b

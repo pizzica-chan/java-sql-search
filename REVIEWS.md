@@ -956,3 +956,31 @@
   - 芋道、RuoYi-Vue-Plus、JeecgBoot、サンプルの文と呼び出し元の数は、直す前と同じだった
   - 直さないもの:
     - `ALTER TABLE app.users RENAME TO app.members`。JSqlParser が構文解析できず、推定の経路でもテーブルを決めない。構文解析の誤りは表示している
+
+## 2026-12-22 外部の追加デバッグ（Issue #8）への対応
+
+- 観点: ファズ寄りの堅牢性、検索と条件の往復、大きなプロジェクトでの性能と上限、対応範囲の実地確認
+- 範囲: Issue #8 の 13 項目（94c9e77 の確認で出た残りを含む）。画面は動かして確かめていない（`app.js` は構文を node で確かめた）
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果:
+  - 文ごとの元の記述を行全体で切り取っていたので、1 行に文 5,000 件を並べた mapper XML でメモリが足りなくなり、読み込み全体が失敗していた。XML は SAX の列、Java は JavaParser の位置で文の所だけを切り取り、ほかの読み取りでも 2 万字で打ち切る。同じファイルはヒープ 512 MB で 2.2 秒で読める。1 行に並べた `@Select` 2,000 件は 1.5 秒（`SqlText`、`MapperScanner`、`XmlLoader`、`JavaMapperReader`、`OneLineSourceTest`）
+  - 継承の JOINED で親のクラスに書いたフィールドと、`@SecondaryTable` のテーブルの列を、主なテーブルの列としていた。そのテーブルを主キーで結合し、その列として数える。`save` は親と二次のテーブルにも INSERT と UPDATE をする（`JpaEntities`、`Jpql`、`SpringDataMethods`、`JpaJoinedInheritanceTest`）
+  - `batchUpdate("DELETE FROM b1", makeSql())` のように 2 つめから先にリテラルが無いと、警告なしに 1 つめだけを文にしていた。String を返す自分のメソッドと String のフィールドは SQL として読み、SQL か引数か分からない値は警告に出す（`JdbcQueryReader`、`JdbcConnectionVarTest`）
+  - `future.exceptionally(...).join()` のように、結果の型を変えないメソッドのあとに `join()` をつないだ式の型を決めていなかった（`Declarations`、`FutureAndFunctionTypeTest`）
+  - `${...}` の値で、要素が 1 つの変数か `+` の式の `String.join` を読んでいなかった（`VariableTracer`、`DollarValuesTest`）
+  - CLI で、引用符を書いた条件の値を、さらに引用符で囲んで読めなくしていた。空白を含む条件は値だけを囲む（`Cli`、`CliTest`）
+  - 列の使われ方の表の「?.email」の行から、列の名前だけの `col:email` で絞り込み、表の件数と食い違っていた。`col:?.email` は、どのテーブルの列かが決まらない列だけに一致させる（`SearchQuery`、`app.js`、`UnknownTableColumnTest`）
+  - `col@foo:`、`source:xmls`、`called:yse`、`parse:okay`、`table:` が案内なく 0 件になっていた。画面の一覧の上と CLI に案内を出す。画面は `col@foo:` を条件のチップにしない（`SearchQuery`、`WebServer`、`Cli`、`app.js`、`SearchProblemsTest`）
+  - NBSP で区切った語を、サーバーは 1 語、画面は 2 語にしていた。サーバーも区切る（`SearchQuery`、`SearchProblemsTest`）
+  - 「どれかの語」のときのテーブルの案内のボタンが、文言と違う結果にしていた。そのときは出さない。条件を組み立てる画面の件数に、文の種類の絞り込みを含むと書く。`table:users|` の説明に空の選択肢を入れない（`app.js`）
+  - 影響範囲、呼び出しの流れ、定義へ移る、値の 1 段さかのぼりで、呼び出しの木を作り終えるまで要求を待たせていた。202 を返して裏で作り、画面は作っていることを出しながら送り直す（`WebServer`、`app.js`、`WebServerTest`）
+  - ファイルの一覧の並べ替えを要求のたびにしていた。世代ごとに 1 度だけ作る（`WebServer`）
+  - 読み込みの呼び出し元探しで、入れ子のクラスを探すたびにすべてのファイルのフォルダを作り直し、mapper の名前の数千の選択肢の正規表現をファイルごとに試していた。フォルダと型の名前を作り置きし、名前は語に分けて引く。芋道の呼び出し元探しは 97 秒から 68 秒になった（`JavaSources`、`WordSet`、`CallerFinder`、`Imports`）
+  - 名前が `*Mapper.xml` なのに mapper の要素が無いファイル（空、バイナリ）を、警告なしに飛ばしていた（`MapperScanner`、`FileFormatsTest`）
+  - 警告が数千件あると、画面に全部の項目を作っていた。種類ごとに 500 件まで並べ、絞り込みとコピーはすべてを対象にする（`app.js`）
+  - 芋道、RuoYi-Vue-Plus、JeecgBoot、サンプルの文と呼び出し元の数は、直す前と同じだった
+  - 直さないもの:
+    - 型を変える `exceptionallyCompose`。JDK の `exceptionallyCompose` は結果の型を変えない（`Function<Throwable, ? extends CompletionStage<T>>` を受けて `CompletableFuture<T>` を返す）ので、その形はコンパイルできない
+    - 読み込みの並列化。SQL の構文解析はすでに並列にしている。呼び出し元探しは 1 回の走査で表を作りながら進むので、走査の前に解析だけを並列にしてみたが、時間は変わらなかった（解析は時間の多くを占めていなかった）。代わりに、測って時間のかかっていた所の繰り返しを除いた
+    - スキーマの候補とファイルの一覧の応答の上限。ファイルの木と条件の候補はすべての名前を使う。ファイルの一覧は世代ごとに作り置きにした
+    - 条件を組み立てる画面で `parse:ok|ng` と `called:yes|no` を行にすること。どの文にも当てはまるので、絞り込まないことを案内に出す

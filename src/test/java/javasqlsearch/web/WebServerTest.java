@@ -512,12 +512,18 @@ class WebServerTest {
         assertEquals("C:\\a b", WebServer.cleanPath("  \"C:\\a b\"  "));
     }
 
+    /** 呼び出しの木を作っている途中の 202 には、画面と同じく、作り終えるまで同じ要求を送り直す */
     private static HttpResponse<String> get(String path, String tok) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path));
         if (tok != null) {
             b.header("X-Token", tok);
         }
-        return CLIENT.send(b.GET().build(), HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> res = CLIENT.send(b.GET().build(), HttpResponse.BodyHandlers.ofString());
+        for (int i = 0; i < 600 && res.statusCode() == 202 && res.body().contains("graphPending"); i++) {
+            Thread.sleep(100);
+            res = CLIENT.send(b.GET().build(), HttpResponse.BodyHandlers.ofString());
+        }
+        return res;
     }
 
     private static HttpResponse<String> post(String path, String form, String tok) throws Exception {

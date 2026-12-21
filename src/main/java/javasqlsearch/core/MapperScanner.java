@@ -547,6 +547,12 @@ public final class MapperScanner {
         if (!isMapper && !isConfig) {
             if (SQL_MAP_ROOT.matcher(markup).find()) {
                 warnings.add(relative + ": iBATIS 2 の SQL マップ（sqlMap）なので読みません。読むのは MyBatis 3 の mapper XML です");
+            } else if (file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith("mapper.xml")
+                    && !SpringXmlBeans.BEANS_ROOT.matcher(markup).find()) {
+                // 名前が mapper の XML なのに mapper の要素が無いファイル（空のファイルや、壊れて読めないファイル）は、
+                // 黙って飛ばすと、そこにあるはずの文が無いことに気づけない
+                warnings.add(relative + ": 名前は mapper XML ですが、" + (markup.isBlank() ? "中身が空なので"
+                        : "<mapper> の要素が見つからないので") + "読んでいません");
             }
             if (SpringXmlBeans.BEANS_ROOT.matcher(markup).find()) {
                 if (!SpringXmlBeans.parses(bytes)) {
