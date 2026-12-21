@@ -375,18 +375,24 @@ public final class JdbcQueryReader {
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
         List<Expression> rest = call.getArguments().subList(1, call.getArguments().size());
         boolean sqlAfterFirst = rest.stream().anyMatch(x -> isStringArgument(x)
-                || SQL_WORD.matcher(evaluator.eval(x, ctx).trim()).find());
-        evaluator.takeGuessed();
-        evaluator.takeBranched();
+                || readable(x, ctx));
         boolean nonString = call.getArguments().stream().anyMatch(this::isNonStringArgument);
         if (sqlAfterFirst && !nonString) {
             return call.getArguments();
         }
-        if (!nonString && isStringArgument(first)) {
+        if (!nonString && (isStringArgument(first) || readable(first, ctx))) {
             // batchUpdate("DELETE ...", makeSql()) は、2 つめが SQL でも SQL の引数でも書ける
             unsureBatches.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
         }
         return null;
+    }
+
+    /** 値が SQL の文字列だと分かる式か */
+    private boolean readable(Expression x, ExprEvaluator.Ctx ctx) {
+        boolean sql = SQL_WORD.matcher(evaluator.eval(x, ctx).trim()).find();
+        evaluator.takeGuessed();
+        evaluator.takeBranched();
+        return sql;
     }
 
     /** 文字列のリテラルか、+ でつないだ式か、String と分かる変数、this のフィールド、同じクラスのメソッドの呼び出しか */
@@ -401,9 +407,15 @@ public final class JdbcQueryReader {
 
     /**
      * 変数、this のフィールド、同じクラスのメソッドの呼び出しの型が String か。String なら true、ほかの型なら false、
-     * 分からなければ null
+     * 分からなければ null。&lt;T&gt; T pick(T a) のように型変数を返すメソッドは、渡した値で型が決まるので分からないとする
      */
     private Boolean stringType(Expression x) {
+        while (x instanceof com.github.javaparser.ast.expr.EnclosedExpr en) {
+            x = en.getInner();
+        }
+        if (x instanceof com.github.javaparser.ast.expr.CastExpr c) {
+            return c.getType().asString().matches("(java\\.lang\\.)?String");
+        }
         String name = null;
         boolean fieldsOnly = false;
         if (x instanceof NameExpr n) {
@@ -416,23 +428,52 @@ public final class JdbcQueryReader {
         if (name != null) {
             Declarations.Found found = declarations.find(x, name, fieldsOnly);
             String t = found == null ? "" : found.type();
-            return t.isEmpty() || t.equals(Declarations.VAR_UNKNOWN) ? null
+            return t.isEmpty() || t.equals(Declarations.VAR_UNKNOWN) || varOfTypeVariable(x, name) ? null
                     : t.equals("String") || t.equals("java.lang.String");
         }
         if (x instanceof MethodCallExpr m && (m.getScope().isEmpty()
                 || m.getScope().get() instanceof com.github.javaparser.ast.expr.ThisExpr)) {
             Set<Boolean> kinds = new java.util.HashSet<>();
-            m.findAncestor(TypeDeclaration.class).ifPresent(type -> {
-                for (Object o : type.getMethodsByName(m.getNameAsString())) {
-                    MethodDeclaration d = (MethodDeclaration) o;
-                    if (d.getParameters().size() == m.getArguments().size()) {
-                        kinds.add(d.getType().asString().matches("(java\\.lang\\.)?String"));
-                    }
+            for (MethodDeclaration d : ownMethods(m)) {
+                if (returnsTypeVariable(d)) {
+                    return null;
                 }
-            });
+                kinds.add(d.getType().asString().matches("(java\\.lang\\.)?String"));
+            }
             return kinds.size() == 1 ? kinds.iterator().next() : null;
         }
         return null;
+    }
+
+    /** 呼び出しを書いたクラスの、名前と引数の数が合うメソッド */
+    private static List<MethodDeclaration> ownMethods(MethodCallExpr m) {
+        List<MethodDeclaration> out = new ArrayList<>();
+        m.findAncestor(TypeDeclaration.class).ifPresent(type -> {
+            for (Object o : type.getMethodsByName(m.getNameAsString())) {
+                MethodDeclaration d = (MethodDeclaration) o;
+                int params = d.getParameters().size();
+                boolean varArgs = params > 0 && d.getParameter(params - 1).isVarArgs();
+                if (params == m.getArguments().size() || varArgs && m.getArguments().size() >= params - 1) {
+                    out.add(d);
+                }
+            }
+        });
+        return out;
+    }
+
+    /** メソッドに書いた型変数を返すメソッド（&lt;T&gt; T pick(T a)）か */
+    private static boolean returnsTypeVariable(MethodDeclaration d) {
+        return d.getTypeParameters().stream().anyMatch(p -> p.getNameAsString().equals(d.getType().asString()));
+    }
+
+    /** 型変数を返す自分のメソッドの値を入れた、var の変数（var sql = pick("...")）か */
+    private static boolean varOfTypeVariable(Expression x, String name) {
+        CallableDeclaration<?> method = x.findAncestor(CallableDeclaration.class).orElse(null);
+        return method != null && x instanceof NameExpr && Declarations.visibleLocal(method, x, name)
+                .flatMap(v -> v.getType().isVarType() ? v.getInitializer() : Optional.empty())
+                .map(i -> i instanceof MethodCallExpr m && ownMethods(m).stream()
+                        .anyMatch(JdbcQueryReader::returnsTypeVariable))
+                .orElse(false);
     }
 
     /**
@@ -451,9 +492,6 @@ public final class JdbcQueryReader {
         }
         if (x instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o) {
             return !o.getType().getNameAsString().equals("String");
-        }
-        if (x instanceof com.github.javaparser.ast.expr.CastExpr c) {
-            return !c.getType().asString().matches("(java\\.lang\\.)?String");
         }
         return Boolean.FALSE.equals(stringType(x));
     }
@@ -561,10 +599,10 @@ public final class JdbcQueryReader {
         String id = methodName + "@" + line + idSuffix;
         ResolvedStatement s = new ResolvedStatement(file, sources.relative(file), namespace, id,
                 JpaQueryReader.statementType(sql), "", SqlStatement.Source.JDBC, line, endLine,
-                new SqlResolver.Resolved(sql, sql, variants), JavaMapperReader.extract(lines, line, endLine), notes);
+                new SqlResolver.Resolved(sql, sql, variants), JavaMapperReader.extractCall(lines, call), notes);
         made.add(s);
         out.add(s);
-        String code = line <= lines.length ? lines[line - 1].strip() : "";
+        String code = SqlText.codeLine(lines, line);
         callers.computeIfAbsent(namespace + "." + id, k -> new ArrayList<>()).add(new Caller(file,
                 sources.relative(file), line, (type == null ? "" : type.getNameAsString() + ".") + methodName, code));
     }

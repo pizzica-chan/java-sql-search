@@ -20,6 +20,7 @@ import java.util.function.Consumer;
 import javasqlsearch.core.ResolvedStatement;
 import javasqlsearch.core.SqlResolver;
 import javasqlsearch.core.SqlText;
+import javasqlsearch.core.XmlSource;
 import javasqlsearch.model.Caller;
 import javasqlsearch.model.SqlStatement;
 
@@ -304,7 +305,7 @@ public final class JpaQueryReader {
         String value = others.remove(0);
         boolean guessed = evaluator.takeGuessed();
         boolean branched = evaluator.takeBranched();
-        String code = line <= lines.length ? lines[line - 1].strip() : "";
+        String code = SqlText.codeLine(lines, line);
         Caller caller = new Caller(file, sources.relative(file), line,
                 (type == null ? "" : type.getNameAsString() + ".") + methodName, code);
         if (call.getNameAsString().startsWith("createNamed")) {
@@ -345,7 +346,7 @@ public final class JpaQueryReader {
             notes.add(JavaMapperReader.BRANCHED_NOTE);
         }
         ResolvedStatement s = statement(file, namespace, id, value, nativeQuery, null, null, line, endLine,
-                JavaMapperReader.extract(lines, line, endLine), notes);
+                JavaMapperReader.extractCall(lines, call), notes);
         if (!others.isEmpty()) {
             List<String> variants = new ArrayList<>(s.resolved().variants());
             for (String other : others) {
@@ -560,7 +561,7 @@ public final class JpaQueryReader {
         for (ClassOrInterfaceType t : ((ClassOrInterfaceDeclaration) repo.type()).getExtendedTypes()) {
             end = Math.max(end, t.getEnd().map(p -> p.line).orElse(end));
         }
-        String raw = JavaMapperReader.extract(lines, start, end);
+        String raw = JavaMapperReader.extractHeader(lines, (ClassOrInterfaceDeclaration) repo.type());
         for (String method : SpringDataMethods.inherited(interfaces)) {
             if (declared.contains(method)) {
                 continue;
@@ -651,7 +652,7 @@ public final class JpaQueryReader {
                                          java.util.Set<Named> used) {
         int start = JavaMapperReader.line(m, true);
         int end = JavaMapperReader.line(m, false);
-        String raw = JavaMapperReader.extract(lines, start, end);
+        String raw = JavaMapperReader.extract(lines, m);
         String id = m.getNameAsString();
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, m.findAncestor(TypeDeclaration.class).orElse(null), null);
         Optional<AnnotationExpr> query = m.getAnnotations().stream()
@@ -841,8 +842,8 @@ public final class JpaQueryReader {
                 if (e == null && name.contains(".")) {
                     e = entities.byName(name.substring(0, name.lastIndexOf('.')), null, file);
                 }
-                Named n = new Named(name, query, element.equals("named-native-query"), file, q.startLine(),
-                        q.endLine(), JavaMapperReader.extract(lines, q.startLine(), q.endLine()), e);
+                Named n = new Named(name, query, element.equals("named-native-query"), file,
+                        XmlSource.startLine(lines, q), q.endLine(), XmlSource.source(lines, q), e);
                 if (named.putIfAbsent(name, n) == null) {
                     order.add(n);
                 } else {
@@ -861,7 +862,7 @@ public final class JpaQueryReader {
                 e = entities.byName(name.substring(0, name.lastIndexOf('.')), null, file);
             }
             addNamed(named, order, new Named(name, callSql(procedure, q.childElements("parameter").size()), true, file,
-                    q.startLine(), q.endLine(), JavaMapperReader.extract(lines, q.startLine(), q.endLine()), e));
+                    XmlSource.startLine(lines, q), q.endLine(), XmlSource.source(lines, q), e));
         }
     }
 
@@ -993,7 +994,7 @@ public final class JpaQueryReader {
             int start = a.getBegin().map(p -> p.line).orElse(1);
             int end = a.getEnd().map(p -> p.line).orElse(start);
             addNamed(named, order, new Named(name, query, !kind.equals("NamedQuery"), file, start, end,
-                    JavaMapperReader.extract(lines, start, end), entity));
+                    JavaMapperReader.extract(lines, a), entity));
         }
     }
 

@@ -134,4 +134,106 @@ class JpaJoinedInheritanceTest {
         assertTrue(personSave.plainSql().contains("INSERT INTO persons (id, name)")
                 && personSave.plainSql().contains("INSERT INTO person_addr (id, city)"), personSave.plainSql());
     }
+
+    /** 親のテーブル accounts と二次のテーブル savings_detail に列のある Savings と、クエリを書いたリポジトリを読み込む */
+    private LoadResult savings(String methods) throws Exception {
+        write("d/Branch.java", """
+                package d;
+                import jakarta.persistence.*;
+                @Entity @Table(name = "branches")
+                public class Branch { @Id private Long id; private String name; }
+                """);
+        write("d/Address.java", """
+                package d;
+                import jakarta.persistence.*;
+                @Embeddable public class Address { private String city; private String zip; }
+                """);
+        write("d/Account.java", """
+                package d;
+                import jakarta.persistence.*;
+                @Entity @Table(name = "accounts") @Inheritance(strategy = InheritanceType.JOINED)
+                public class Account { @Id private Long id; private String owner; @Embedded private Address address;
+                    @ManyToOne @JoinColumn(name = "branch_id") private Branch branch; }
+                """);
+        write("d/Savings.java", """
+                package d;
+                import jakarta.persistence.*;
+                @Entity @Table(name = "savings") @SecondaryTable(name = "savings_detail")
+                public class Savings extends Account { private int rate;
+                    @Column(table = "savings_detail") private String memo; }
+                """);
+        write("r/SavingsRepository.java", """
+                package r;
+                import d.Savings;
+                import java.util.List;
+                import org.springframework.data.jpa.repository.*;
+                public interface SavingsRepository extends JpaRepository<Savings, Long> {
+                """ + methods + "}\n");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        for (SqlStatement s : r.statements()) {
+            assertTrue(s.analysis().parsed() && s.analysis().error().isEmpty(), s.plainSql() + ": " + s.analysis().error());
+        }
+        return r;
+    }
+
+    private static void check(LoadResult r, String id, String tables, String columns) {
+        SqlStatement s = statement(r, id);
+        assertEquals(tables, s.tables(), s.plainSql());
+        for (String c : columns.split(" ")) {
+            assertTrue(s.analysis().columnsLabel().contains(c), s.plainSql() + " / " + s.analysis().columnsLabel());
+        }
+        assertTrue(!s.analysis().columnsLabel().contains("savings.owner")
+                && !s.analysis().columnsLabel().contains("savings.branch_id")
+                && !s.analysis().columnsLabel().contains("savings.city"), s.analysis().columnsLabel());
+    }
+
+    @Test
+    void updateAndDeleteWriteEveryTable() throws Exception {
+        LoadResult r = savings("""
+                @Modifying @Query("update Savings s set s.owner = ?1, s.memo = ?2 where s.rate > 1") int both(String a, String b);
+                @Modifying @Query("update Savings s set s.rate = 1 where s.owner = ?1") int own(String a);
+                @Modifying @Query("update Savings set owner = ?1 where rate = 2") int bare(String a);
+                @Modifying @Query("delete from Savings s where s.owner = ?1") int del(String a);
+                @Modifying @Query("delete Savings where owner = ?1") int delBare(String a);
+                void deleteByOwner(String owner);
+                """);
+        check(r, "both", "savings(R), accounts(U), savings_detail(U)",
+                "accounts.owner(SET) savings_detail.memo(SET) savings.rate(WHERE)");
+        check(r, "own", "savings(U), accounts(R)", "savings.rate(SET) accounts.owner(WHERE)");
+        check(r, "bare", "savings(R), accounts(U)", "accounts.owner(SET) savings.rate(WHERE)");
+        for (String id : new String[] {"del", "delBare", "deleteByOwner"}) {
+            check(r, id, "savings(D), accounts(D), savings_detail(D)", "accounts.owner(WHERE)");
+        }
+        assertTrue(statement(r, "del").notes().stream().anyMatch(n -> n.contains("テーブルごとに DELETE")),
+                statement(r, "del").notes()::toString);
+    }
+
+    @Test
+    void columnsDoNotDependOnHowTheFieldIsWritten() throws Exception {
+        LoadResult r = savings("""
+                @Query("select s from Savings s where s.address.city = ?1") List<Savings> embedded(String a);
+                @Query("select s from Savings s where s.branch.id = ?1") List<Savings> fk(Long a);
+                @Query("select s from Savings s where s.branch = ?1") List<Savings> relation(Object a);
+                @Query("select s from Savings s where s.branch.name = ?1") List<Savings> path(String a);
+                @Query("select s from Savings s join s.branch b where b.name = ?1") List<Savings> joined(String a);
+                @Query("select s from Savings s join s.branch b on b.name = ?1") List<Savings> joinedOn(String a);
+                @Query("select b from Branch b join Savings s on s.branch = b and s.owner = ?1") List<Savings> entityJoin(String a);
+                @Query("from Savings where owner = ?1") List<Savings> bare(String a);
+                """);
+        String read = "savings(R), accounts(R), savings_detail(R)";
+        check(r, "embedded", read, "accounts.city(WHERE) accounts.*(SELECT)");
+        check(r, "fk", read, "accounts.branch_id(WHERE)");
+        check(r, "relation", read, "accounts.branch_id(WHERE)");
+        for (String id : new String[] {"path", "joined", "joinedOn"}) {
+            SqlStatement s = statement(r, id);
+            assertEquals("[accounts, branches, savings, savings_detail]",
+                    new java.util.TreeSet<>(s.analysis().tables().keySet()).toString(), s.plainSql());
+            assertTrue(s.analysis().columnsLabel().contains("accounts.branch_id(JOIN)")
+                    && s.analysis().columnsLabel().contains("branches.name("), s.analysis().columnsLabel());
+        }
+        String entityJoin = statement(r, "entityJoin").analysis().columnsLabel();
+        assertTrue(entityJoin.contains("accounts.owner(JOIN)") && entityJoin.contains("accounts.branch_id(JOIN)"),
+                statement(r, "entityJoin").plainSql() + entityJoin);
+        check(r, "bare", read, "accounts.owner(WHERE)");
+    }
 }

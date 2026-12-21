@@ -162,4 +162,38 @@ class JdbcConnectionVarTest {
         assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("JdbcTemplate の batchUpdate")
                 && w.contains("TailDao.java:10")), r.warnings()::toString);
     }
+
+    @Test
+    void batchUpdateWithTypeVariableAndConstants() throws Exception {
+        // 型変数を返すメソッドの値は、渡した値で型が決まるので、String でないとは決めない
+        Path p = dir.resolve("d/GenericDao.java");
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, """
+                package d;
+                import java.util.List;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                public class GenericDao {
+                    private JdbcTemplate jdbcTemplate;
+                    private <T> T pick(T a) { return a; }
+                    private List<Object[]> rows() { return null; }
+                    public void run(Helper h, Object o) {
+                        jdbcTemplate.batchUpdate("DELETE FROM a1", pick(h.sql()));
+                        var sql = pick(h.sql());
+                        jdbcTemplate.batchUpdate("DELETE FROM b1", sql);
+                        jdbcTemplate.batchUpdate(Sqls.C, h.sql());
+                        jdbcTemplate.batchUpdate("DELETE FROM d1", (String) o);
+                        jdbcTemplate.batchUpdate("INSERT INTO e1 (x) VALUES (?)", rows());
+                    }
+                }
+                class Sqls { static final String C = "DELETE FROM c1"; }
+                """, StandardCharsets.UTF_8);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        assertEquals("[a1(D), b1(D), c1(D), d1(D), e1(C)]",
+                r.statements().stream().map(SqlStatement::tables).sorted().toList().toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("JdbcTemplate の batchUpdate")
+                && w.contains("3 か所") && w.contains("GenericDao.java:9") && w.contains("GenericDao.java:11")
+                && w.contains("GenericDao.java:12")), r.warnings()::toString);
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("JDBC、JdbcTemplate")
+                && w.contains("GenericDao.java:13")), r.warnings()::toString);
+    }
 }

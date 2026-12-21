@@ -3,8 +3,14 @@ package javasqlsearch.search;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
+import javasqlsearch.core.MapperScanner;
+import javasqlsearch.model.SqlStatement;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * 絞り込みの条件の句と値の打ち間違いに案内を出すことと、画面と同じく改行しない空白（NBSP）でも語を区切ることを確かめる
@@ -27,6 +33,35 @@ class SearchProblemsTest {
         assertTrue(problems("parse:ok|ng").get(0).contains("どの文にも当てはまる"));
         assertEquals(List.of(), problems("col@where,order:users.email source:JPA|xml called:no db:none a::int"));
         assertEquals(List.of(), SearchQuery.problems("source:xmls", SearchQuery.Mode.REGEX));
+    }
+
+    /** - を付けた条件の案内が、実際の検索の結果と合うことを確かめる（直す前は、0 件になるのに「絞り込みません」と出していた） */
+    @Test
+    void negatedConditions(@TempDir Path dir) throws Exception {
+        Files.writeString(dir.resolve("M.xml"), "<mapper namespace=\"m.M\"><select id=\"a\">SELECT 1 FROM t</select>"
+                + "<select id=\"b\">SELECT FROM WHERE</select></mapper>");
+        List<SqlStatement> all = MapperScanner.load(dir, null, true).statements();
+        assertEquals(2, all.size());
+        for (String q : List.of("parse:ok|ng", "called:yes|no")) {
+            assertEquals(2, count(all, q));
+            assertTrue(problems(q).get(0).contains("絞り込みません"), problems(q)::toString);
+            assertEquals(0, count(all, "-" + q));
+            assertTrue(problems("-" + q).get(0).contains("すべての文を除きます"), problems("-" + q)::toString);
+        }
+        assertEquals(0, count(all, "-parse:ok|ng|x"));
+        assertEquals(2, problems("-parse:ok|ng|x").size());
+        assertEquals(0, count(all, "source:xmls"));
+        assertEquals(2, count(all, "-source:xmls"));
+        assertTrue(problems("-source:xmls").get(0).contains("何も除きません"), problems("-source:xmls")::toString);
+        assertTrue(problems("-table:").get(0).contains("その文字を含む文を除いています"), problems("-table:")::toString);
+        assertTrue(problems("-col@foo:x").get(0).contains("その文字を含む文を除いています"),
+                problems("-col@foo:x")::toString);
+    }
+
+    private static long count(List<SqlStatement> all, String q) {
+        SearchQuery query = SearchQuery.compile(q, new SearchQuery.Options(SearchQuery.Mode.ALL, false, false, false,
+                Set.of("SELECT")));
+        return all.stream().filter(query::matches).count();
     }
 
     @Test

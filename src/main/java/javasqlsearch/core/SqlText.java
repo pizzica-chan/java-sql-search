@@ -31,7 +31,7 @@ public final class SqlText {
             String line = lines[i - 1];
             int to = i == last && endColumn >= 0 ? Math.min(endColumn, line.length()) : line.length();
             int from = 0;
-            if (i == first && startColumn > 0 && startColumn < to && !line.substring(0, startColumn).isBlank()) {
+            if (i == first && startColumn > 0 && startColumn < to && !blank(line, startColumn)) {
                 // 同じ行の前にほかの文があるときは、その文を除き、行の字下げだけを残す
                 int indent = 0;
                 while (indent < startColumn && Character.isWhitespace(line.charAt(indent))) {
@@ -43,7 +43,8 @@ public final class SqlText {
             if (i > first) {
                 sb.append('\n');
             }
-            sb.append(line, from, Math.max(from, to));
+            // 長い行は、打ち切りが分かる所までだけを写す
+            sb.append(line, from, Math.min(Math.max(from, to), from + MAX_SOURCE_LENGTH + 1));
             if (sb.length() > MAX_SOURCE_LENGTH) {
                 sb.setLength(MAX_SOURCE_LENGTH);
                 sb.append("\n（長いので、ここまでを表示しています）");
@@ -51,6 +52,28 @@ public final class SqlText {
             }
         }
         return dedent(sb.toString());
+    }
+
+    /** 行の始めから end の前までが空白だけか。長い行を写さないように、空白でない文字が見つかったら終える */
+    private static boolean blank(String line, int end) {
+        for (int i = 0; i < end; i++) {
+            if (!Character.isWhitespace(line.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 呼び出し元として見せるコードの長さの上限 */
+    private static final int MAX_CODE = 200;
+
+    /** 呼び出し元として見せる、line 行目（1 から数える）のコード。長い行は途中で打ち切る */
+    public static String codeLine(String[] lines, int line) {
+        if (line < 1 || line > lines.length) {
+            return "";
+        }
+        String code = lines[line - 1].strip();
+        return code.length() > MAX_CODE ? code.substring(0, MAX_CODE) + "…" : code;
     }
 
     /** 行末の空白と、全行に共通する字下げを取り除く。空行は残す。 */

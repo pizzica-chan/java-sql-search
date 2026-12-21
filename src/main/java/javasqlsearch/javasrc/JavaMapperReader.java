@@ -12,7 +12,10 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MemberValuePair;
 import com.github.javaparser.ast.expr.NormalAnnotationExpr;
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr;
+import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.stmt.Statement;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -464,9 +467,87 @@ public final class JavaMapperReader {
         return SqlText.source(lines, start, -1, end, -1);
     }
 
+    /** ノードの元の記述。1 行にほかのコードも並べたファイルでは、このノードの所だけを切り取る */
+    static String extract(String[] lines, Node node) {
+        return extract(lines, node.getBegin().orElse(null), node.getEnd().orElse(null));
+    }
+
+    /**
+     * 呼び出しの元の記述。呼び出しを書いた文（return や代入を含む）を、呼び出しの行の範囲で切り取る。
+     * 1 つの長い文に多くの呼び出しを並べたときは、呼び出しの所だけにする
+     */
+    static String extractCall(String[] lines, Node call) {
+        Position begin = call.getBegin().orElse(null);
+        Position end = call.getEnd().orElse(null);
+        Node owner = call;
+        while (owner != null && !(owner instanceof Statement) && !(owner instanceof BodyDeclaration<?>)) {
+            owner = owner.getParentNode().orElse(null);
+        }
+        if (begin == null || end == null || owner == null || owner.getBegin().isEmpty()
+                || owner.getEnd().isEmpty()) {
+            return extract(lines, begin, end);
+        }
+        // 文がほかの行から始まっていれば、呼び出しの行の始めからがこの文になる。終わりも同じ
+        Position ownerBegin = owner.getBegin().get();
+        Position ownerEnd = owner.getEnd().get();
+        int from = ownerBegin.line == begin.line ? ownerBegin.column : 1;
+        int to = ownerEnd.line == end.line ? ownerEnd.column
+                : end.line <= lines.length ? Math.max(end.column, lines[end.line - 1].length()) : end.column;
+        return extract(lines, new Position(begin.line, begin.column - from > MAX_AROUND_CALL ? begin.column : from),
+                new Position(end.line, to - end.column > MAX_AROUND_CALL ? end.column : to));
+    }
+
+    /** 呼び出しの元の記述に含める、同じ行の呼び出しの前と後ろの長さの上限 */
+    private static final int MAX_AROUND_CALL = 500;
+
+    /** 型の宣言の見出し（extends に書いた型まで）の元の記述。継承したライブラリが SQL を作る文で使う */
+    static String extractHeader(String[] lines, ClassOrInterfaceDeclaration type) {
+        Position name = type.getName().getBegin().orElse(null);
+        Position end = type.getName().getEnd().orElse(null);
+        for (ClassOrInterfaceType t : type.getExtendedTypes()) {
+            Position p = t.getEnd().orElse(null);
+            if (p != null && (end == null || p.isAfter(end))) {
+                end = p;
+            }
+        }
+        // public などの修飾子と、同じ行に書いたアノテーションも入れる
+        Position begin = type.getBegin().orElse(null);
+        if (name != null && begin != null && begin.line < name.line) {
+            begin = new Position(name.line, 1);
+        }
+        return extract(lines, begin == null ? name : begin, end);
+    }
+
+    /** 始まりから終わりまでの元の記述。JavaParser の列は 1 から数え、終わりの列はその文字を含む */
+    private static String extract(String[] lines, Position begin, Position end) {
+        if (begin == null || end == null) {
+            int line = begin != null ? begin.line : end != null ? end.line : 1;
+            return extract(lines, line, line);
+        }
+        int endColumn = end.column;
+        if (end.line >= 1 && end.line <= lines.length && onlyTail(lines[end.line - 1], endColumn)) {
+            endColumn = -1;
+        }
+        return SqlText.source(lines, begin.line, begin.column - 1, end.line, endColumn);
+    }
+
+    /** 行の from から後ろが、空白、{、行の終わりまでのコメントだけか。ほかのコードが無ければ、行の終わりまで見せる */
+    private static boolean onlyTail(String line, int from) {
+        for (int i = from; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '/' && i + 1 < line.length() && line.charAt(i + 1) == '/') {
+                return true;
+            }
+            if (!Character.isWhitespace(c) && c != '{') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * メソッドの元の記述（アノテーションを含む）。1 行にほかのメソッドも並べたファイルでは、このメソッドの所だけを
-     * 切り取る。JavaParser の列は 1 から数え、終わりの列はその文字を含む
+     * 切り取る
      */
     static String extract(String[] lines, MethodDeclaration m) {
         Position begin = m.getBegin().orElse(null);
@@ -480,6 +561,6 @@ public final class JavaMapperReader {
         if (begin == null || end == null) {
             return extract(lines, line(m, true), line(m, false));
         }
-        return SqlText.source(lines, begin.line, begin.column - 1, end.line, end.column);
+        return extract(lines, begin, end);
     }
 }

@@ -144,7 +144,7 @@ public final class MybatisPlusMethods {
                 end = Math.max(end, t.getEnd().map(p -> p.line).orElse(end));
             }
             String[] lines = sources.textOnce(loc.get().file()).split("\\r\\n|\\n|\\r", -1);
-            String raw = JavaMapperReader.extract(lines, start, end);
+            String raw = JavaMapperReader.extractHeader(lines, type);
             for (String method : NAMES.stream().sorted().toList()) {
                 if (m.declaredMethods().contains(method)) {
                     continue;

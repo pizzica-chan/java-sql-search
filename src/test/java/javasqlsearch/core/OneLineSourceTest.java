@@ -80,4 +80,127 @@ class OneLineSourceTest {
         long total = r.statements().stream().mapToLong(s -> s.rawSource().length()).sum();
         assertTrue(total < 100_000, "元の記述の長さの合計: " + total);
     }
+
+    @Test
+    void xmlStartTagOverSeveralLines() throws Exception {
+        // 開始タグの終わりの行に次の文も並べたとき、次の文の開始タグをこの文の始まりとしない
+        write("M.xml", """
+                <?xml version="1.0"?>
+                <mapper namespace="m.M">
+                    <select id="a"
+                        parameterType="int">SELECT 1</select><select id="b"
+                        parameterType="int">SELECT 2</select><select id="c">SELECT 3</select>
+                </mapper>
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("<select id=\"a\"\n    parameterType=\"int\">SELECT 1</select>", statement(r, "a").rawSource());
+        assertEquals("<select id=\"b\"\nparameterType=\"int\">SELECT 2</select>",
+                statement(r, "b").rawSource().replaceAll("\\n +", "\n"));
+        assertEquals("<select id=\"c\">SELECT 3</select>", statement(r, "c").rawSource());
+        assertEquals("3-4 4-5 5-5", String.join(" ", r.statements().stream()
+                .map(s -> s.startLine() + "-" + s.endLine()).toList()));
+    }
+
+    @Test
+    void jdbcCallsOnOneLine() throws Exception {
+        StringBuilder java = new StringBuilder("package d; import org.springframework.jdbc.core.JdbcTemplate; "
+                + "public class Dao { private JdbcTemplate jdbcTemplate; void run() {");
+        for (int i = 0; i < 1000; i++) {
+            java.append(" int n").append(i).append(" = jdbcTemplate.update(\"DELETE FROM t").append(i).append("\");");
+        }
+        write("d/Dao.java", java.append(" } }").toString());
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals(1000, r.statements().size());
+        for (SqlStatement s : r.statements()) {
+            assertTrue(s.rawSource().contains(s.plainSql() + "\");") && s.rawSource().length() < 100, s.rawSource());
+        }
+        long callers = r.statements().stream().flatMap(s -> s.callers().stream()).mapToLong(c -> c.code().length()).sum();
+        assertTrue(callers < 1000 * 210, "呼び出し元のコードの長さの合計: " + callers);
+    }
+
+    @Test
+    void jdbcCallInsideLongExpression() throws Exception {
+        // 1 つの文の中に多くの呼び出しを並べたときも、呼び出しの所だけにする
+        StringBuilder java = new StringBuilder("package d; import org.springframework.jdbc.core.JdbcTemplate; "
+                + "public class Dao { private JdbcTemplate jdbcTemplate; int run() { return 0");
+        for (int i = 0; i < 1000; i++) {
+            java.append(" + jdbcTemplate.update(\"DELETE FROM t").append(i).append("\")");
+        }
+        write("d/Dao.java", java.append("; } }").toString());
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals(1000, r.statements().size());
+        for (SqlStatement s : r.statements()) {
+            assertTrue(s.rawSource().contains(s.plainSql()) && s.rawSource().length() < 1200, s.rawSource());
+        }
+    }
+
+    @Test
+    void jdbcCallOnOrdinaryLines() throws Exception {
+        write("d/Dao.java", """
+                package d;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                public class Dao {
+                    private JdbcTemplate jdbcTemplate;
+                    int run(int id) {
+                        return jdbcTemplate.update(
+                                "DELETE FROM a WHERE id = ?", id); // 削除
+                    }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("return jdbcTemplate.update(\n        \"DELETE FROM a WHERE id = ?\", id); // 削除",
+                r.statements().get(0).rawSource());
+    }
+
+    @Test
+    void jpaQueriesOnOneLine() throws Exception {
+        write("d/User.java", "package d; import jakarta.persistence.*; @Entity @Table(name = \"users\") "
+                + "@NamedQuery(name = \"User.byA\", query = \"select u from User u where u.a = 1\") "
+                + "public class User { @Id private Long id; private String a; }");
+        StringBuilder java = new StringBuilder("package d; import org.springframework.data.jpa.repository.*; "
+                + "public interface UserRepository extends JpaRepository<User, Long> { User findByA(String a);");
+        for (int i = 0; i < 500; i++) {
+            java.append(" @Query(\"select u from User u where u.id = ").append(i).append("\") User m").append(i)
+                    .append("();");
+        }
+        write("d/UserRepository.java", java.append(" }").toString());
+        write("d/S.java", "package d; class S { UserRepository r; void f() { r.findAll(); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("@Query(\"select u from User u where u.id = 7\") User m7();", statement(r, "m7").rawSource());
+        assertEquals("User findByA(String a);", statement(r, "findByA").rawSource());
+        assertEquals("public interface UserRepository extends JpaRepository<User, Long>",
+                statement(r, "findAll").rawSource());
+        for (SqlStatement s : r.statements()) {
+            assertTrue(s.rawSource().length() < 200, s.id() + ": " + s.rawSource());
+        }
+    }
+
+    @Test
+    void ormXmlQueries() throws Exception {
+        write("d/User.java", "package d; import jakarta.persistence.*; @Entity @Table(name = \"users\") "
+                + "public class User { @Id private Long id; private String a; }");
+        write("META-INF/orm.xml", """
+                <?xml version="1.0"?>
+                <entity-mappings>
+                    <named-query
+                        name="User.one"><query>select u from User u</query></named-query><named-query name="User.two"><query>select u from User u where u.a = 1</query></named-query>
+                </entity-mappings>
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals(java.util.List.of(
+                "<named-query\n    name=\"User.one\"><query>select u from User u</query></named-query>",
+                "<named-query name=\"User.two\"><query>select u from User u where u.a = 1</query></named-query>"),
+                r.statements().stream().map(s -> s.rawSource()).toList());
+    }
+
+    @Test
+    void mybatisPlusMapperOnOneLine() throws Exception {
+        write("d/A.java", "package d; import com.baomidou.mybatisplus.annotation.*; @TableName(\"a\") "
+                + "public class A { @TableId private Long id; private String name; }");
+        write("d/AMapper.java", "package d; import com.baomidou.mybatisplus.core.mapper.BaseMapper; "
+                + "public interface AMapper extends BaseMapper<A> { default void f() { selectCount(null); } }");
+        write("d/S.java", "package d; class S { AMapper a; void f() { a.selectById(1); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("public interface AMapper extends BaseMapper<A>", statement(r, "selectById").rawSource());
+    }
 }

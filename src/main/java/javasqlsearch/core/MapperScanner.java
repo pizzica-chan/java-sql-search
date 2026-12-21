@@ -697,7 +697,7 @@ public final class MapperScanner {
             }
             String id = attr(child, "id");
             String databaseId = attr(child, "databaseId");
-            int startLine = findStartLine(mapper.lines(), child.startLine(), child.name());
+            int startLine = XmlSource.startLine(mapper.lines(), child);
             String location = mapper.relativePath() + ":" + startLine;
             List<String> notes = new ArrayList<>();
             String lang = attr(child, "lang");
@@ -719,7 +719,7 @@ public final class MapperScanner {
             out.add(new ResolvedStatement(mapper.file(), mapper.relativePath(), mapper.namespace(), id,
                     child.name().toUpperCase(Locale.ROOT), databaseId, SqlStatement.Source.XML,
                     startLine, child.endLine(), resolved,
-                    statementSource(mapper.lines(), startLine, child), notes));
+                    XmlSource.source(mapper.lines(), child), notes));
         }
     }
 
@@ -905,44 +905,6 @@ public final class MapperScanner {
             }
         }
         return new String(bytes, offset, bytes.length - offset, charset);
-    }
-
-    /** SAX が返す行は開始タグの終わりの行なので、そこから上にさかのぼってタグの始まりの行を探す。 */
-    private static int findStartLine(String[] lines, int tagEndLine, String tagName) {
-        String open = "<" + tagName;
-        for (int line = tagEndLine; line >= 1 && line > tagEndLine - 50; line--) {
-            if (line <= lines.length && lines[line - 1].contains(open)) {
-                return line;
-            }
-        }
-        return tagEndLine;
-    }
-
-    /**
-     * 文の要素の元の記述。1 行にほかの文も並べたファイルでは、この要素の所だけを切り取る。SAX の列は 1 から数え、
-     * タグの後ろの文字を指す
-     */
-    private static String statementSource(String[] lines, int startLine, XNode node) {
-        int startColumn = -1;
-        if (startLine >= 1 && startLine <= lines.length) {
-            String line = lines[startLine - 1];
-            String open = "<" + node.name();
-            // 開始タグが 1 行に収まるなら、タグの終わりからさかのぼる。複数の行にわたるなら、その行の最後の開始タグ
-            int from = startLine == node.startLine() && node.startColumn() > 0
-                    ? Math.min(line.length(), node.startColumn() - 1) : line.length();
-            int at = line.lastIndexOf(open, from);
-            while (at >= 0 && at + open.length() < line.length()
-                    && !isTagNameEnd(line.charAt(at + open.length()))) {
-                at = at == 0 ? -1 : line.lastIndexOf(open, at - 1);
-            }
-            startColumn = at;
-        }
-        int endColumn = node.endColumn() > 0 ? node.endColumn() - 1 : -1;
-        return SqlText.source(lines, startLine, startColumn, node.endLine(), endColumn);
-    }
-
-    private static boolean isTagNameEnd(char c) {
-        return Character.isWhitespace(c) || c == '>' || c == '/';
     }
 
     private static String attr(XNode node, String key) {

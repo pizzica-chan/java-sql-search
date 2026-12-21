@@ -35,6 +35,7 @@ import java.util.Set;
 import java.util.function.IntConsumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import javasqlsearch.core.SqlText;
 import javasqlsearch.model.Caller;
 
 /**
@@ -55,7 +56,6 @@ public final class CallerFinder {
 
     static final Set<String> SESSION_METHODS = Set.of(
             "selectOne", "selectList", "selectMap", "selectCursor", "select", "insert", "update", "delete");
-    private static final int MAX_CODE = 200;
     /** 条件演算子を含む文の id の、組み合わせの候補の上限 */
     private static final int MAX_ID_CANDIDATES = 50;
     /** メソッドの呼び出しとメソッド参照の名前（.name( と ::name） */
@@ -3163,11 +3163,8 @@ public final class CallerFinder {
     /** いま調べているファイルの、呼び出しの場所 */
     private Caller callerAt(Node call) {
         int line = call.getBegin().map(p -> p.line).orElse(0);
-        String code = line >= 1 && line <= currentLines.length ? currentLines[line - 1].strip() : "";
-        if (code.length() > MAX_CODE) {
-            code = code.substring(0, MAX_CODE) + "…";
-        }
-        return new Caller(currentFile, sources.relative(currentFile), line, enclosingName(call), code);
+        return new Caller(currentFile, sources.relative(currentFile), line, enclosingName(call),
+                SqlText.codeLine(currentLines, line));
     }
 
     private static void addCaller(Map<String, List<Caller>> out, String fullId, Caller caller) {

@@ -244,7 +244,11 @@ public final class SearchQuery {
             return out;
         }
         for (String term : tokenize(query.trim())) {
-            String t = term.startsWith("-") ? term.substring(1) : term;
+            boolean exclude = term.startsWith("-");
+            String t = exclude ? term.substring(1) : term;
+            // 条件として読めない語の扱い。- を付けた語は、その文字を含む文を除く
+            String asText = exclude ? "この語は条件にせず、SQL の中にその文字を含む文を除いています。"
+                    : "この語は条件にせず、SQL の中の文字として探しています。";
             int colon = t.indexOf(':');
             if (colon <= 0) {
                 continue;
@@ -264,8 +268,8 @@ public final class SearchQuery {
                     }
                 }
                 if (!bad.isEmpty()) {
-                    out.add("「" + term + "」の @ のあとの " + String.join("、", bad) + " は句の名前ではないので、この語は"
-                            + "条件にせず、SQL の中の文字として探しています。句の名前は "
+                    out.add("「" + term + "」の @ のあとの " + String.join("、", bad) + " は句の名前ではないので、"
+                            + asText + "句の名前は "
                             + String.join("、", CLAUSE_KINDS.keySet()) + " です（例: col@where,order:users.email）。");
                     continue;
                 }
@@ -275,8 +279,7 @@ public final class SearchQuery {
             List<String> values = java.util.Arrays.stream(value.split("\\|")).map(String::trim)
                     .filter(v -> !v.isEmpty()).toList();
             if (values.isEmpty()) {
-                out.add("「" + term + "」に値が無いので、この語は条件にせず、SQL の中の文字として探しています。"
-                        + "「:」のあとに名前を書きます（どれでもよいときは * と書きます）。");
+                out.add("「" + term + "」に値が無いので、" + asText + "「:」のあとに名前を書きます（どれでもよいときは * と書きます）。");
                 continue;
             }
             List<String> allowed = allowedValues(kind);
@@ -285,11 +288,15 @@ public final class SearchQuery {
             }
             List<String> bad = values.stream().filter(v -> !allowed.contains(v.toLowerCase(Locale.ROOT))).toList();
             if (!bad.isEmpty()) {
-                out.add("「" + term + "」の " + String.join("、", bad) + " に一致する文はありません。" + kind + ": の値は "
+                out.add("「" + term + "」の " + String.join("、", bad) + " に一致する文は"
+                        + (exclude ? "無いので、その値では何も除きません。" : "ありません。") + kind + ": の値は "
                         + String.join("、", allowed) + " のどれかです。");
-            } else if (allowed.size() == 2
-                    && values.stream().map(v -> v.toLowerCase(Locale.ROOT)).distinct().count() == 2) {
-                out.add("「" + term + "」は、どの文にも当てはまるので、絞り込みません。");
+            }
+            // ok と ng のように、値が 2 つだけの条件にどちらも書くと、すべての文に当てはまる
+            if (allowed.size() == 2 && values.stream().map(v -> v.toLowerCase(Locale.ROOT)).filter(allowed::contains)
+                    .distinct().count() == 2) {
+                out.add("「" + term + "」は、" + (exclude ? "どの文にも当てはまる条件の否定なので、すべての文を除きます。"
+                        : "どの文にも当てはまるので、絞り込みません。"));
             }
         }
         return out;

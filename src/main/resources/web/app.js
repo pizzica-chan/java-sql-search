@@ -70,7 +70,14 @@ function withParticle(word, particle) {
 
 // ---------------------------------------------------------------- API
 
-async function api(path, params = {}, method = 'GET') {
+// 呼び出しの木を作り終えるのを待つ時間の上限。作るのが終わらないときに、いつまでも送り直さない
+const GRAPH_WAIT_LIMIT_MS = 10 * 60 * 1000;
+
+/**
+ * API を呼ぶ。呼び出しの木を作り終えるのを待つ API には、結果をまだ使うかを返す関数 wanted を渡す。待つあいだに
+ * ほかの文やタブに移って結果を使わなくなったら、送り直すのをやめ、cancelled の付いた誤りにする（画面には出さない）
+ */
+async function api(path, params = {}, method = 'GET', wanted = null) {
   const body = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== null) body.append(k, String(v));
@@ -87,6 +94,7 @@ async function api(path, params = {}, method = 'GET') {
   let data;
   // 呼び出しの木を作っている途中（202 と graphPending）は、作り終えるまで同じ要求を送り直す。大きなプロジェクトでは
   // はじめて作るのに 10 秒ほどかかるので、そのあいだは作っていることを出す
+  const started = Date.now();
   for (let waited = 0; ; waited++) {
     try {
       res = await fetch(url, opts);
@@ -98,9 +106,22 @@ async function api(path, params = {}, method = 'GET') {
     const type = res.headers.get('Content-Type') || '';
     data = type.includes('json') ? await res.json() : await res.text();
     if (res.status !== 202 || !data || !data.graphPending) break;
+    if (Date.now() - started > GRAPH_WAIT_LIMIT_MS) {
+      const err = new Error('呼び出しの木を 10 分待っても作り終えないので、待つのをやめました。もう一度操作すると、続きを待ちます。');
+      err.status = 0;
+      throw err;
+    }
     // トーストは 1.8 秒で消えるので、作り終えるまで 1.5 秒ごとに出し直す
-    if (waited % 3 === 0) toast(`呼び出しの木を作っています（${Math.round(waited / 2)} 秒）。はじめてのときは時間がかかります…`);
+    if (waited % 3 === 0) {
+      toast(`呼び出しの木を作っています（${Math.round((Date.now() - started) / 1000)} 秒）。はじめてのときは時間がかかります…`);
+    }
     await new Promise((resolve) => setTimeout(resolve, 500));
+    if (wanted && !wanted()) {
+      const err = new Error('ほかの操作に移ったので、待つのをやめました。');
+      err.status = 0;
+      err.cancelled = true;
+      throw err;
+    }
   }
   if (!res.ok) {
     const err = new Error((data && data.error) || ('HTTP ' + res.status));
@@ -807,9 +828,11 @@ async function loadImpact() {
   const query = { q: $('q').value.trim(), types: searchParams().types };
   let r;
   try {
-    r = await api('impact', { ...searchParams(), gen: ui.generation });
+    r = await api('impact', { ...searchParams(), gen: ui.generation }, 'GET',
+      () => seq === impactSeq && ui.listView === 'impact');
   } catch (e) {
-    if (seq !== impactSeq) return;
+    // 影響範囲を開き直すと、もう一度調べる
+    if (seq !== impactSeq || e.cancelled) return;
     if (e.status === 409) {
       const s = await refreshState();
       ui.generation = s.generation || 0;
@@ -2134,8 +2157,10 @@ async function traceUp(li, s, chain, btn) {
   btn.textContent = 'さかのぼっています…';
   let r;
   try {
-    r = await api('trace', { gen: ui.generation, path: s.path, line: s.line, param: s.detail });
+    r = await api('trace', { gen: ui.generation, path: s.path, line: s.line, param: s.detail }, 'GET',
+      () => li.isConnected);
   } catch (e) {
+    if (e.cancelled) return;
     btn.disabled = false;
     btn.textContent = '呼び出し元をさかのぼる';
     toast(e.message, true);
@@ -2857,9 +2882,14 @@ async function loadFlow(idx) {
     el('div', { class: 'note', text: 'はじめて調べるときは、Java のソースをすべて解析するので、時間がかかります。' })));
   let r;
   try {
-    r = await api('flow', { idx, gen: ui.generation });
+    r = await api('flow', { idx, gen: ui.generation }, 'GET', () => seq === flowSeq && ui.pane === 'flow');
   } catch (e) {
     if (seq !== flowSeq) return;
+    if (e.cancelled) {
+      // 呼び出しの流れのタブを開き直すと、もう一度調べる。開くはずだった経路も、そのときに開く
+      if (route && !ui.flowRoute) ui.flowRoute = route;
+      return;
+    }
     body.replaceChildren(el('div', {
       class: 'code-msg', text: e.status === 409 ? '読み込み直したので、文を選び直してください。' : e.message,
     }));
@@ -2989,7 +3019,7 @@ async function chooseFlowCaller(level, i, auto, route) {
   try {
     next = await api('flow', {
       gen: ui.generation, method: c.method.id, line: c.line, callee: node.method.name.split('.').pop(),
-    });
+    }, 'GET', () => ui.flow === f && seq === f.seq);
   } catch (e) {
     if (ui.flow !== f || seq !== f.seq) return;
     setChipSelected(node.card.querySelectorAll('.flow-callers .flow-chip')[i], false);
@@ -3469,8 +3499,10 @@ function renderWordPanel(r, h, uses) {
 /** 履歴の場所 h で選んだ語の定義の候補。読み込み直したら探し直す */
 function loadDefinitions(h) {
   if (!h.defs || h.defs.generation !== ui.generation) {
-    const { name, line } = h.word;
-    const promise = api('definition', { gen: ui.generation, path: h.path, atLine: line, name });
+    const word = h.word;
+    const { name, line } = word;
+    const promise = api('definition', { gen: ui.generation, path: h.path, atLine: line, name }, 'GET',
+      () => ui.srcHist[ui.srcPos] === h && h.word === word);
     h.defs = { generation: ui.generation, promise };
     promise.catch(() => { if (h.defs && h.defs.promise === promise) h.defs = null; });
   }
