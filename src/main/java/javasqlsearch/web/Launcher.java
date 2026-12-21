@@ -61,7 +61,13 @@ public final class Launcher {
             if (a.equals("--no-browser")) {
                 openBrowser = false;
             } else if (a.startsWith("--port=")) {
-                preferredPort = Integer.parseInt(a.substring("--port=".length()));
+                try {
+                    preferredPort = Integer.parseInt(a.substring("--port=".length()));
+                } catch (NumberFormatException e) {
+                    System.err.println("--port には数字を指定してください: " + a.substring("--port=".length()));
+                    System.exit(2);
+                    return;
+                }
             } else {
                 folder = Paths.get(WebServer.cleanPath(a)).toAbsolutePath().toString();
             }
@@ -112,7 +118,15 @@ public final class Launcher {
             Files.writeString(instanceFile, Integer.toString(port), StandardCharsets.UTF_8);
             Log.info("起動しました: http://127.0.0.1:" + port + "/");
             installTray(port, shutdown);
-            if (folder == null) {
+            if (folder != null && !openBrowser) {
+                // ブラウザを開かないときは、URL でフォルダを渡せないので、ここで読み込みを始める
+                Path given = Paths.get(folder);
+                if (Files.isDirectory(given)) {
+                    state.startLoad(given, () -> settings.addRecentFolder(given.toString()));
+                } else {
+                    System.err.println("フォルダが見つかりません: " + folder);
+                }
+            } else if (folder == null) {
                 // フォルダを指定せずに起動したときは、前回読み込んだフォルダを読み込んでおく
                 List<String> recent = settings.recentFolders();
                 if (!recent.isEmpty() && Files.isDirectory(Paths.get(recent.get(0)))) {

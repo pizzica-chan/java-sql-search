@@ -39,6 +39,10 @@ final class CallGraphCache {
             if (c != null && c.generation() == snap.generation()) {
                 return c;
             }
+            if (c != null && c.generation() > snap.generation()) {
+                // 読み込み直す前の世代の要求が遅れて来た。いまの世代の木を捨てて、古い世代の木を作り直さない
+                throw new IllegalStateException("読み込み直したので、もう一度操作してください。");
+            }
             if (failed == snap.generation()) {
                 // 作れなかった世代の木は、要求のたびに作り直さない（作るのに時間がかかり、同じ所で失敗する）
                 throw new IllegalStateException("呼び出しの木を作れませんでした。読み込み直すと、もう一度作ります。");
@@ -77,7 +81,8 @@ final class CallGraphCache {
     /** 木を裏で作り始める（作っている途中なら何もしない） */
     void startBuild(AppState.Snapshot snap) {
         synchronized (this) {
-            if (building == snap.generation()) {
+            Entry c = current;
+            if (building == snap.generation() || c != null && c.generation() > snap.generation()) {
                 return;
             }
             building = snap.generation();

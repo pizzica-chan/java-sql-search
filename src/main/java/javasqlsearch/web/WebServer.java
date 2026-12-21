@@ -181,6 +181,12 @@ final class WebServer {
                 case "/api/shutdown" -> requirePost(ex, post, () -> shutdown(ex));
                 default -> sendJson(ex, 404, Map.of("error", "Not Found"));
             }
+        } catch (BodyTooLargeException e) {
+            try {
+                sendJson(ex, 413, Map.of("error", e.getMessage()));
+            } catch (IOException ignored) {
+                // 応答を返せないときは何もしない
+            }
         } catch (SearchQuery.TooSlowException e) {
             // 正規表現の検索を打ち切った。検索欄は入力の途中の正規表現も送るので、エラーではなく知らせとして返す
             try {
@@ -879,7 +885,7 @@ final class WebServer {
             return;
         }
         Path file = readableFile(snap.result(), params.get("path"));
-        int line = (int) parseLong(params.get("line"), 0);
+        int line = parseInt(params.get("line"), 0);
         CallGraphCache.Entry c = graphs.get(snap);
         CallGraph.Method method = file == null ? null : c.graph().methodAt(file, line);
         if (method == null) {
@@ -919,18 +925,18 @@ final class WebServer {
         }
         CallGraph g = callGraph(snap);
         if (params.containsKey("method")) {
-            int id = (int) parseLong(params.get("method"), -1);
+            int id = parseInt(params.get("method"), -1);
             if (id < 0 || id >= g.size()) {
                 sendJson(ex, 404, Map.of("error", "メソッドが見つかりません。"));
                 return;
             }
             CallGraph.Method m = g.method(id);
-            int line = (int) parseLong(params.get("line"), m.line());
+            int line = parseInt(params.get("line"), m.line());
             sendJson(ex, 200, GraphJson.flowNode(g, m.file(), m.relativePath(), line, m, params.getOrDefault("callee", "")));
             return;
         }
         List<SqlStatement> list = snap.result().statements();
-        int idx = (int) parseLong(params.get("idx"), -1);
+        int idx = parseInt(params.get("idx"), -1);
         if (idx < 0 || idx >= list.size()) {
             sendJson(ex, 404, Map.of("error", "文が見つかりません。"));
             return;
@@ -988,7 +994,7 @@ final class WebServer {
         List<SqlStatement> list = snap.result().statements();
         Map<String, Object> vars = new LinkedHashMap<>();
         for (String part : params.getOrDefault("idxs", "").split(",")) {
-            int idx = (int) parseLong(part.strip(), -1);
+            int idx = parseInt(part.strip(), -1);
             if (idx < 0 || idx >= list.size() || vars.containsKey(String.valueOf(idx))) {
                 continue;
             }
@@ -1010,12 +1016,14 @@ final class WebServer {
 
     /**
      * 呼び出し元の検索では見つからず、呼び出しの木で見つけた呼び出し。
-     * 木ができていなければ null を返し、作れるなら裏で作り始める。設定で ${...} の値をたどらないようにしていて
+     * 木ができていないときと、読み込み直しと重なったときは null を返し、木を作れるなら裏で作り始める。設定で ${...} の値をたどらないようにしていて
      * 木をまだ作っていないときと、木を作れなかったときは、空のリストを返す
      */
     private List<Map<String, Object>> graphCallers(AppState.Snapshot snap, long gen, SqlStatement s) {
         if (snap == null || snap.generation() != gen) {
-            return List.of();
+            // 読み込み直しと重なった。空のリストを返すと呼び出し元が黙って欠けるので、取り直してもらう
+            // （画面は /api/callers を呼び、世代が違えば 409 で詳細から取り直す）
+            return null;
         }
         CallGraphCache.Entry c = graphs.ready(gen);
         if (c == null) {
@@ -1087,7 +1095,7 @@ final class WebServer {
     private SqlStatement statementOf(HttpExchange ex, Map<String, String> params) throws IOException {
         AppState.Snapshot snap = state.snapshot();
         long gen = parseLong(params.get("gen"), -1);
-        int idx = (int) parseLong(params.get("idx"), -1);
+        int idx = parseInt(params.get("idx"), -1);
         if (snap == null || gen != snap.generation()) {
             sendJson(ex, 409, Map.of("error", "stale"));
             return null;
@@ -1116,6 +1124,9 @@ final class WebServer {
 
     /** 1 つの名前から返す文の候補の上限 */
     private static final int MAX_DEFINITION_STATEMENTS = 50;
+
+    /** エディタのコマンドの長さの上限（Preferences の 1 つの値の上限） */
+    private static final int MAX_EDITOR_COMMAND = java.util.prefs.Preferences.MAX_VALUE_LENGTH;
 
     /** 宣言を押したときに返す親と子のメソッドと、呼び出しの語を押したときに返す定義の候補の上限 */
     private static final int MAX_DEFINITION_RELATED = 50;
@@ -1168,7 +1179,7 @@ final class WebServer {
         }
         LoadResult r = snap.result();
         Path file = readableFile(r, params.get("path"));
-        int line = (int) parseLong(params.get("atLine"), 0);
+        int line = parseInt(params.get("atLine"), 0);
         CallGraph graph = callGraph(snap);
         CallGraph.Method declared = file == null ? null : graph.declarationAt(file, line, name);
         // 親と子のメソッドは、共通のインターフェースでは数が多いので、上限の数まで返し、全体の数（relatedCount）も返す
@@ -1329,7 +1340,7 @@ final class WebServer {
                 sendJson(ex, 404, Map.of("error", "ファイルが見つかりません: " + params.get("path")));
                 return null;
             }
-            int line = (int) parseLong(params.get("line"), 1);
+            int line = parseInt(params.get("line"), 1);
             return new SourceTarget(file, snap.result().root().relativize(file).toString(), Math.max(1, line));
         }
         if (params.containsKey("method")) {
@@ -1340,13 +1351,13 @@ final class WebServer {
                 sendJson(ex, 409, Map.of("error", "stale"));
                 return null;
             }
-            int id = (int) parseLong(params.get("method"), -1);
+            int id = parseInt(params.get("method"), -1);
             if (id < 0 || id >= c.graph().size()) {
                 sendJson(ex, 404, Map.of("error", "メソッドが見つかりません。"));
                 return null;
             }
             CallGraph.Method m = c.graph().method(id);
-            int line = (int) parseLong(params.get("line"), m.line());
+            int line = parseInt(params.get("line"), m.line());
             return new SourceTarget(m.file(), m.relativePath(), line > 0 ? line : m.line());
         }
         SqlStatement s = statementOf(ex, params);
@@ -1356,7 +1367,7 @@ final class WebServer {
         if (!params.containsKey("caller")) {
             return new SourceTarget(s.file(), s.relativePath(), s.startLine());
         }
-        int caller = (int) parseLong(params.get("caller"), -1);
+        int caller = parseInt(params.get("caller"), -1);
         if (caller < 0 || caller >= s.callers().size()) {
             sendJson(ex, 404, Map.of("error", "呼び出し元が見つかりません。"));
             return null;
@@ -1439,6 +1450,11 @@ final class WebServer {
     }
 
     private void saveSettings(HttpExchange ex, Map<String, String> params) throws IOException {
+        // 設定の保存先（Java の Preferences）は、1 つの値を 8192 文字までしか持てない
+        if (params.getOrDefault("editorCommand", "").trim().length() > MAX_EDITOR_COMMAND) {
+            sendJson(ex, 400, Map.of("error", "エディタのコマンドが長すぎます（" + MAX_EDITOR_COMMAND + " 文字まで）。"));
+            return;
+        }
         if (params.containsKey("editorCommand")) {
             settings.setEditorCommand(params.get("editorCommand"));
         }
@@ -1614,12 +1630,26 @@ final class WebServer {
 
     // ---- 入出力 ----
 
+    /** POST の本文の大きさの上限（バイト） */
+    private static final int MAX_POST_BODY = 1024 * 1024;
+
+    /** POST の本文が上限より大きい */
+    private static final class BodyTooLargeException extends IOException {
+        BodyTooLargeException() {
+            super("送られた内容が大きすぎます（1 MB まで）。");
+        }
+    }
+
     private static Map<String, String> params(HttpExchange ex) throws IOException {
         Map<String, String> m = new LinkedHashMap<>();
         parseForm(ex.getRequestURI().getRawQuery(), m);
         if (ex.getRequestMethod().equals("POST")) {
             try (InputStream in = ex.getRequestBody()) {
-                byte[] body = in.readNBytes(1024 * 1024);
+                byte[] body = in.readNBytes(MAX_POST_BODY + 1);
+                if (body.length > MAX_POST_BODY) {
+                    // 切り詰めて読むと、後ろの値が欠けたまま処理するので、読まずに断る
+                    throw new BodyTooLargeException();
+                }
                 parseForm(new String(body, StandardCharsets.UTF_8), m);
             }
         }
@@ -1639,6 +1669,12 @@ final class WebServer {
             String v = eq < 0 ? "" : pair.substring(eq + 1);
             into.put(URLDecoder.decode(k, StandardCharsets.UTF_8), URLDecoder.decode(v, StandardCharsets.UTF_8));
         }
+    }
+
+    /** int に収まらない数（idx=4294967296 など）は、切り詰めて別の値にせず fallback にする */
+    private static int parseInt(String s, int fallback) {
+        long v = parseLong(s, fallback);
+        return v < Integer.MIN_VALUE || v > Integer.MAX_VALUE ? fallback : (int) v;
     }
 
     private static long parseLong(String s, long fallback) {

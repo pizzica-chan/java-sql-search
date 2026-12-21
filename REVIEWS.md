@@ -914,3 +914,30 @@
     - DDL の列（`ALTER TABLE ... ADD COLUMN` など）。列の使われ方の表は句ごとの表で、DDL の列を入れる句が無い
     - `application.properties` を ISO-8859-1 で読むこと。MyBatis と同じ読み方で、Spring Boot に合わせるかはバージョンごとの読み方を確かめてから決める
     - YAML の 1 行に書いた文書と `!!map`、ほかのクラスの定数で書いた文の id、深い入れ子の StackOverflowError。まだ確かめていない
+
+## 2026-12-22 外部の確認（0e0702a）と Issue #7 の残りへの対応
+
+- 観点: 前の対応の境界条件、Issue #7 の低い項目で触れていなかったもの
+- 範囲: 0e0702a の確認で出た指摘と、Issue #7 の「優先度低・保守性」の項目。画面は動かして確かめていない（`app.js` は構文を node で確かめた）
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果:
+  - `batchUpdate("delete from a1", extra)` のように値の分からない String の引数が混ざると、後ろの引数を警告なしに落としていた。`batchUpdate(new String[] {})` は何も実行しないのに警告に出していた（`JdbcQueryReader`、`JdbcConnectionVarTest`）
+  - 詳細の要求の誤りで、前に選んだ文の古い 409 から検索をやり直し、選択を先頭に戻していた。CRUD 表と列の使われ方の表は、誤りの応答だと世代を見る前に終えていた（`app.js`）
+  - 条件を組み立てる画面で、`table:*` と `col:*` の説明が入力の案内のままだった（`app.js`）
+  - CompletableFuture の `thenAcceptBoth`、`thenCombine`、`acceptEither`、`applyToEither` のラムダと、`exceptionally` などをつないだ式の受け手を、呼び出し元に入れていなかった（`Declarations`、`FutureAndFunctionTypeTest`）
+  - `ALTER TABLE users RENAME TO members` で新しい名前を出していなかった。`RENAME TABLE` と同じく、前の名前の削除と新しい名前の作成にする（`SqlAnalyzer`、`SqlAnalyzerTest`）
+  - ファイルの一覧で続けて押すと、前に押したファイルの遅れた応答で選択を変えていた。読み込みの途中に選んだほかのフォルダを、知らせずに捨てていた（`app.js`）
+  - `--no-browser` でフォルダを指定すると、読み込みを始めていなかった。`--port=abc` はスタックトレースを出していた（`Launcher`）
+  - 保存できない長さのエディタのコマンドで 500 になり、値をそのまま返していた。`idx=4294967296` を 0 番の文にしていた。1 MB より大きい POST の本文を黙って切り詰めていた（`WebServer`、`WebServerTest`）
+  - エディタのコマンドで、パスの中の `{line}` という名前のフォルダも行番号にしていた（`EditorCommand`、`WebServerTest`）
+  - 一覧の `${...}` の札と、CRUD 表と列の使われ方の表の見出しは、キーボードで押せなかった（`app.js`）
+  - 読み込み直しと重なった文の詳細で、呼び出しの木の呼び出し元を空にして黙って欠けさせていた。古い世代の要求が遅れて来ると、いまの世代の呼び出しの木を捨てて作り直していた（`WebServer`、`CallGraphCache`、`app.js`）
+  - `${...}` の値で、`String.join("_", "sales", "2025")` を読んでいなかった（`VariableTracer`、`DollarValuesTest`）
+  - 芋道、RuoYi-Vue-Plus、JeecgBoot、サンプルの文と呼び出し元の数は、直す前と同じだった
+  - 0e0702a の報告で「直していない 8 件」と書いたが、上の節の直さないものは項目を数えると 9 件だった
+  - 直さないもの:
+    - `application.properties` を ISO-8859-1 で読むこと。Spring Boot も文字コードを指定しないときは ISO-8859-1 で読む（`OriginTrackedPropertiesLoader` で確かめた）
+    - `DROP INDEX users.idx_name`。SQL Server では「テーブル.索引」、PostgreSQL などでは「スキーマ.索引」なので、書き方からはテーブルを決められない
+    - 構文解析できない `UPDATE ONLY` と `DELETE FROM ONLY` の推定と、推定の経路で MySQL の `#` のコメントやドル引用の中の語をテーブルとみなすこと。推定は構文解析できない文の補助で、構文解析の誤りも一緒に表示している
+    - 自前の `Box<UserMapper>` の `thenApply` のラムダも mapper の型にすること。呼び出し元が増える側の誤りで、漏れにはならない
+    - 0e0702a の節に書いた直さないもの（ジェネリックな型の置き換え、長い `append`、引数の数の違い、DDL の列、YAML の 1 行の書き方と `!!map`、ほかのクラスの定数で書いた文の id、深い入れ子）は、そのまま残す

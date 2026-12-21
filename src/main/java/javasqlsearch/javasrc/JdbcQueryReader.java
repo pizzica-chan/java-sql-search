@@ -324,7 +324,11 @@ public final class JdbcQueryReader {
     private void readCall(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, Kind kind,
                           List<ResolvedStatement> out, List<String> unreadable) {
         List<Expression> batch = batchSqls(call, kind);
-        if (batch.size() > 1) {
+        if (batch != null && batch.isEmpty()) {
+            // batchUpdate(new String[] {}) は何も実行しない
+            return;
+        }
+        if (batch != null && batch.size() > 1) {
             // batchUpdate("INSERT ...", "DELETE ...") と batchUpdate(new String[] {...}) は、SQL ごとに文にする。
             // つなげると、どの SQL も構文解析できない
             for (int i = 0; i < batch.size(); i++) {
@@ -336,12 +340,12 @@ public final class JdbcQueryReader {
     }
 
     /**
-     * JdbcTemplate の batchUpdate に並べて渡した SQL（可変長の引数か、配列の初期値）。ほかの呼び出しと、
-     * SQL を 1 つだけ渡す batchUpdate(sql, args) は空
+     * JdbcTemplate の batchUpdate に並べて渡した SQL（可変長の引数か、配列の初期値）。batchUpdate でないか、
+     * SQL を 1 つだけ渡す batchUpdate(sql, args) なら null
      */
     private List<Expression> batchSqls(MethodCallExpr call, Kind kind) {
         if (kind != Kind.SPRING || !call.getNameAsString().equals("batchUpdate")) {
-            return List.of();
+            return null;
         }
         Expression first = call.getArgument(0);
         if (first instanceof com.github.javaparser.ast.expr.ArrayCreationExpr a && a.getInitializer().isPresent()) {
@@ -351,19 +355,33 @@ public final class JdbcQueryReader {
             return init.getValues();
         }
         if (call.getArguments().size() < 2) {
-            return List.of();
+            return null;
         }
-        // batchUpdate(String... sql) の可変長の引数。batchUpdate(sql, List<Object[]>) の 2 つめは SQL ではない
+        // batchUpdate(String... sql) の可変長の引数。batchUpdate(sql, List<Object[]>) の 2 つめは SQL ではない。
+        // 値の分からない String の変数も SQL として読み、読めなければ警告に出す
         TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
         MethodDeclaration method = call.findAncestor(MethodDeclaration.class).orElse(null);
         CompilationUnit unit = call.findCompilationUnit().orElse(null);
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
-        boolean allSql = call.getArguments().stream().allMatch(x -> x instanceof StringLiteralExpr
-                || x instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr
+        boolean allSql = call.getArguments().stream().allMatch(x -> isStringArgument(x)
                 || x instanceof NameExpr && SQL_WORD.matcher(evaluator.eval(x, ctx).trim()).find());
         evaluator.takeGuessed();
         evaluator.takeBranched();
-        return allSql ? call.getArguments() : List.of();
+        return allSql ? call.getArguments() : null;
+    }
+
+    /** 文字列のリテラルか、+ でつないだ式か、String と宣言した変数か */
+    private boolean isStringArgument(Expression x) {
+        if (x instanceof StringLiteralExpr || x instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr
+                || x instanceof com.github.javaparser.ast.expr.BinaryExpr b
+                        && b.getOperator() == com.github.javaparser.ast.expr.BinaryExpr.Operator.PLUS) {
+            return true;
+        }
+        if (x instanceof NameExpr n) {
+            Declarations.Found found = declarations.find(n, n.getNameAsString(), false);
+            return found != null && (found.type().equals("String") || found.type().equals("java.lang.String"));
+        }
+        return false;
     }
 
     private void readSql(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, Kind kind,

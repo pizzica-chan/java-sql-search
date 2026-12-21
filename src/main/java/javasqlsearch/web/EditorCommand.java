@@ -40,7 +40,8 @@ final class EditorCommand {
         }
         List<String> result = new ArrayList<>();
         for (String a : args) {
-            result.add(a.replace("{file}", file).replace("{line}", Integer.toString(line)));
+            // {line} を先に置き換える。{file} を先にすると、パスの中の {line} という名前のフォルダも行番号になる
+            result.add(a.replace("{line}", Integer.toString(line)).replace("{file}", file));
         }
         return result;
     }

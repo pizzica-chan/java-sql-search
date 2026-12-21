@@ -303,6 +303,8 @@ class SqlAnalyzerTest {
                 .tablesLabel());
         assertEquals("users(U)", analyze("DROP INDEX idx_a ON users", "DELETE").tablesLabel());
         assertEquals("a(D), b(C)", analyze("RENAME TABLE a TO b", "UPDATE").tablesLabel());
+        assertEquals("users(D), members(C)", analyze("ALTER TABLE users RENAME TO members", "UPDATE").tablesLabel());
+        assertEquals("users(U)", analyze("ALTER TABLE users ADD COLUMN age INT", "UPDATE").tablesLabel());
     }
 
     @Test

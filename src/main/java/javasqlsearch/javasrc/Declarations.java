@@ -597,8 +597,13 @@ final class Declarations {
             return elementType(scope);
         }
         // CompletableFuture<UserMapper> の thenAccept(m -> ...) と whenComplete((m, e) -> ...) の最初の引数
-        if (FUTURE_METHODS.contains(call.getNameAsString().replaceFirst("Async$", ""))) {
+        String future = call.getNameAsString().replaceFirst("Async$", "");
+        if (FUTURE_METHODS.contains(future)) {
             return index == 0 ? elementType(scope) : null;
+        }
+        // thenAcceptBoth(other, (a, b) -> ...) と thenCombine は、2 つめの引数がもう 1 つの CompletableFuture の結果
+        if (FUTURE_BOTH_METHODS.contains(future) && !call.getArguments().isEmpty()) {
+            return index == 0 ? elementType(scope) : index == 1 ? elementType(call.getArgument(0)) : null;
         }
         return classArgument(call, lambda);
     }
@@ -684,13 +689,18 @@ final class Declarations {
             "max", "min", "takeWhile", "dropWhile", "mapToInt", "mapToLong", "mapToDouble");
     /** CompletableFuture の、結果を最初の引数で受け取るラムダを渡すメソッド（Async を付けた名前も同じ） */
     private static final Set<String> FUTURE_METHODS = Set.of("thenApply", "thenAccept", "thenCompose", "whenComplete",
-            "handle");
+            "handle", "acceptEither", "applyToEither");
+    /** CompletableFuture の、2 つの結果を受け取るラムダを 2 つめの引数に渡すメソッド */
+    private static final Set<String> FUTURE_BOTH_METHODS = Set.of("thenAcceptBoth", "thenCombine");
     /** 引数に渡した値を要素にする入れ物を作る、static のメソッドの型と名前 */
     private static final Set<String> FACTORY_HOLDERS = Set.of("Optional", "Stream", "List", "Set", "Arrays", "Collections");
     private static final Set<String> FACTORY_METHODS = Set.of("of", "ofNullable", "asList", "singletonList", "singleton");
     /** 要素の型を変えないメソッド */
     private static final Set<String> SAME_ELEMENT = Set.of("stream", "parallelStream", "filter", "sorted",
-            "distinct", "peek", "limit", "skip", "takeWhile", "dropWhile", "unmodifiableList");
+            "distinct", "peek", "limit", "skip", "takeWhile", "dropWhile", "unmodifiableList",
+            // CompletableFuture の、結果の型を変えないメソッド
+            "exceptionally", "whenComplete", "whenCompleteAsync", "orTimeout", "completeOnTimeout",
+            "toCompletableFuture", "copy");
 
     /** 式の要素の型。分からなければ null */
     private Type elementType(Expression e) {

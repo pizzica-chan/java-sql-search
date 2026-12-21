@@ -230,6 +230,8 @@ class WebServerTest {
         assertTrue(!stmt.contains("callersPending"), stmt);
         assertEquals(409, get("/api/callers?gen=999&idx=0", token).statusCode());
         assertEquals(404, get("/api/callers?gen=" + gen + "&idx=999999", token).statusCode());
+        // int に収まらない番号（2 の 32 乗）を 0 番の文にしない
+        assertEquals(404, get("/api/callers?gen=" + gen + "&idx=4294967296", token).statusCode());
     }
 
     private static String generation() throws Exception {
@@ -268,6 +270,14 @@ class WebServerTest {
         String none = get("/api/varvalues?gen=" + gen + "&idxs=" + idx.group(1), token).body();
         assertTrue(none.contains("\"off\":true"), none);
         assertTrue(post("/api/settings", "traceVariables=true", token).body().contains("\"traceVariables\":true"));
+        // 保存できない長さのエディタのコマンドは 400 で断り、値を返さない
+        String longCommand = "x".repeat(9000);
+        HttpResponse<String> tooLong = post("/api/settings", "editorCommand=" + longCommand, token);
+        assertEquals(400, tooLong.statusCode());
+        assertTrue(!tooLong.body().contains(longCommand), tooLong.body());
+        // 1 MB より大きい本文は、切り詰めて読まずに 413 で断る
+        assertEquals(413, post("/api/settings", "traceVariables=true&pad=" + "y".repeat(1024 * 1024), token)
+                .statusCode());
     }
 
     @Test
@@ -492,6 +502,9 @@ class WebServerTest {
                 EditorCommand.build("code -g \"{file}:{line}\"", "C:\\a b\\M.xml", 12));
         assertEquals(List.of("C:\\Program Files\\Notepad++\\notepad++.exe", "-n3", "x & y.xml"),
                 EditorCommand.build("\"C:\\Program Files\\Notepad++\\notepad++.exe\" -n{line} \"{file}\"", "x & y.xml", 3));
+        // パスの中の {line} という名前のフォルダは、行番号に置き換えない
+        assertEquals(List.of("code", "-g", "C:\\{line}\\M.xml:7"),
+                EditorCommand.build("code -g \"{file}:{line}\"", "C:\\{line}\\M.xml", 7));
     }
 
     @Test

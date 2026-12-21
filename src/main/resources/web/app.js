@@ -276,7 +276,12 @@ function setLoaded(loaded) {
 
 async function startLoad(folder) {
   // 読み込みの途中に最近のフォルダや Enter で読み込みを重ねて始めると、進み具合を 2 つの処理で読み合う
-  if (ui.loading) return;
+  if (ui.loading) {
+    // 読み込みの途中にほかのフォルダを選んだときは、読み込まなかったことを知らせる
+    const next = (folder || '').trim();
+    if (next && next !== ui.loadingFolder) toast('読み込みの途中なので、このフォルダは読み込んでいません。終わってからもう一度読み込んでください。', true);
+    return;
+  }
   folder = (folder || '').trim();
   if (!folder) {
     toast('フォルダを指定してください。', true);
@@ -285,6 +290,7 @@ async function startLoad(folder) {
   }
   // 読み込みを始める要求を送ったときから、重ねて始めないようにする（応答を待つあいだに Enter を続けて押しても送らない）
   ui.loading = true;
+  ui.loadingFolder = folder;
   try {
     try {
       await api('load', { folder }, 'POST');
@@ -597,9 +603,10 @@ async function loadTables() {
     if (seq === ui.tablesSeq) toast(e.message, true);
     return;
   }
-  if (seq !== ui.tablesSeq || r.error) return;
+  if (seq !== ui.tablesSeq) return;
   // ほかのタブで読み込み直したあとの応答は、前のフォルダの結果の横に出さず、検索からやり直す
   if (r.generation !== ui.generation) return runSearch();
+  if (r.error) return;
   ui.crud = r;
   renderTables();
 }
@@ -682,8 +689,9 @@ async function loadColumns() {
     if (seq === ui.columnsSeq) toast(e.message, true);
     return;
   }
-  if (seq !== ui.columnsSeq || r.error) return;
+  if (seq !== ui.columnsSeq) return;
   if (r.generation !== ui.generation) return runSearch();
+  if (r.error) return;
   ui.colview = r;
   renderColumns();
 }
@@ -1425,12 +1433,14 @@ function describeCondition(c) {
   // 空欄と「*」は、どれかのテーブルや列
   const any = (v) => v.trim() === '*' ? '' : v.trim();
   const table = any(c.table).split('|').join(' か ');
+  // table:* や col:* のように * と書いたときは、空欄と違って条件を書き終えている
+  const star = c.table.trim() === '*' || (c.target === 'col' && c.col.trim() === '*');
   if (c.target === 'table') {
     if (table) return `${table} テーブル${OP_PHRASES[c.op]}`;
-    return c.op === 'table' ? '' : `どれかのテーブル${OP_PHRASES[c.op]}`;
+    return c.op === 'table' && !star ? '' : `どれかのテーブル${OP_PHRASES[c.op]}`;
   }
   const col = any(c.col).split('|').join(' か ');
-  if (!table && !col && !c.clauses.length) return '';
+  if (!table && !col && !c.clauses.length && !star) return '';
   const target = table ? `${table} テーブルの${col ? ` ${col} 列` : 'どれかの列'}` : col ? `${col} 列` : 'どれかの列';
   const ks = CLAUSE_KEYS.filter((k) => c.clauses.includes(k)).map((k) => CLAUSE_NAMES[k]);
   const where = ks.length === 0 ? '' : ks.length === 1 ? withParticle(ks[0], 'で') : `${ks.join('・')} のどれかで`;
@@ -1954,10 +1964,12 @@ function varTag(idx, v) {
 呼び出し元をさかのぼって見つけた値: ${v.upValues.map(varValueText).join(' | ')}` : '');
   const go = (e) => { e.stopPropagation(); revealVariable(idx, v.name); };
   return el('span', {
-    class: 'tag var' + (v.values.length ? '' : ' open'), role: 'button', text,
+    class: 'tag var' + (v.values.length ? '' : ' open'), role: 'button', tabindex: '0', text,
     'data-tip': `${tip}\n押すと、詳細の欄の「\${...} の値」で、呼び出し元ごとの値を表示します。`,
     act: { kind: 'var', idx, name: v.name, values: v.values, click: 'show' },
     onclick: go,
+    // ほかの札と同じく、キーボードの Enter でも押せるようにする
+    onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); go(e); } },
   });
 }
 
@@ -2189,6 +2201,8 @@ async function loadDetail(idx) {
   try {
     d = await api('statement', { idx, gen: ui.generation, ...searchParams() });
   } catch (e) {
+    // あとから選んだ文の要求があれば、前の要求の誤りは捨てる（古い 409 で検索をやり直して、選択を先頭に戻さない）
+    if (seq !== ui.detailSeq) return;
     if (e.status === 409) {
       const s = await refreshState();
       ui.generation = s.generation || 0;
@@ -2212,6 +2226,8 @@ async function loadGraphCallers(idx, seq) {
     try {
       r = await api('callers', { idx, gen: ui.generation });
     } catch (e) {
+      // ほかのタブで読み込み直したときは、呼び出し元を欠けたまま表示せず、詳細から取り直す
+      if (e.status === 409 && seq === ui.detailSeq) return loadDetail(idx);
       r = { pending: false, callers: [] };
     }
     if (seq !== ui.detailSeq || !ui.detail) return;
@@ -2655,8 +2671,13 @@ function fileTreeKeydown(e) {
 }
 
 /** ファイルの全体を右に表示する。ファイルの中の、検索に一致した最初の文（無ければ最初の文）を選ぶ */
+let showFileSeq = 0;
+
 async function showFile(path) {
+  const seq = ++showFileSeq;
   const data = await ensureFile(path);
+  // 続けてほかのファイルを押したときは、前に押したファイルの遅れた応答で選択を変えない
+  if (seq !== showFileSeq) return;
   if (!data || !data.statements.length) return;
   const s = data.statements.find((x) => x.match) || data.statements[0];
   ui.view = 'file';
@@ -4938,6 +4959,14 @@ async function exportCsv() {
   }
 }
 
+/** 表の見出しを、クリックとキーボードの Enter で並べ替えられるようにする */
+function sortableHeader(th, sort) {
+  if (!th.dataset.sort) return;
+  th.tabIndex = 0;
+  th.addEventListener('click', sort);
+  th.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sort(); } });
+}
+
 function timestamp() {
   const d = new Date();
   const p = (x) => String(x).padStart(2, '0');
@@ -5380,7 +5409,7 @@ function bindEvents() {
   });
   $('crud-filter').addEventListener('input', renderTables);
   for (const th of document.querySelectorAll('#crud th')) {
-    th.addEventListener('click', () => {
+    sortableHeader(th, () => {
       const key = th.dataset.sort;
       ui.crudSort = { key, desc: ui.crudSort.key === key ? !ui.crudSort.desc : key !== 'name' };
       renderTables();
@@ -5392,7 +5421,7 @@ function bindEvents() {
     columnsTimer = setTimeout(loadColumns, 200);
   });
   for (const th of document.querySelectorAll('#colview th')) {
-    th.addEventListener('click', () => {
+    sortableHeader(th, () => {
       const key = th.dataset.sort;
       ui.colSort = { key, desc: ui.colSort.key === key ? !ui.colSort.desc : key !== 'name' };
       renderColumns();

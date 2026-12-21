@@ -538,7 +538,24 @@ public final class SqlAnalyzer {
                 // ALTER TABLE は、テーブルの定義を変えるので更新にする（CREATE TABLE を作成、DROP TABLE を削除にするのと同じ）
                 names = new LinkedHashSet<>(names);
                 names.add(alter.getTable().getFullyQualifiedName());
-                addOp(writes, alter.getTable(), Op.U, aliases);
+                String renamed = null;
+                if (alter.getAlterExpressions() != null) {
+                    for (var e : alter.getAlterExpressions()) {
+                        if (e.getOperation() == net.sf.jsqlparser.statement.alter.AlterOperation.RENAME_TABLE
+                                && e.getNewTableName() != null) {
+                            renamed = e.getNewTableName();
+                        }
+                    }
+                }
+                if (renamed != null) {
+                    // ALTER TABLE a RENAME TO b は、RENAME TABLE a TO b と同じく、a の削除と b の作成にする
+                    Table to = new Table(renamed);
+                    names.add(to.getFullyQualifiedName());
+                    addOp(writes, alter.getTable(), Op.D, aliases);
+                    addOp(writes, to, Op.C, aliases);
+                } else {
+                    addOp(writes, alter.getTable(), Op.U, aliases);
+                }
             } else if (st instanceof net.sf.jsqlparser.statement.create.index.CreateIndex ci && ci.getTable() != null) {
                 // CREATE INDEX ... ON t の t。索引の名前はテーブルにしない
                 names = new LinkedHashSet<>(names);

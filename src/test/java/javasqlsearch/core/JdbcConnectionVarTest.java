@@ -1,10 +1,12 @@
 package javasqlsearch.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.TreeMap;
 import javasqlsearch.model.LoadResult;
 import javasqlsearch.model.SqlStatement;
@@ -71,5 +73,29 @@ class JdbcConnectionVarTest {
         }
         assertEquals("{reset@7-1=carts(D), reset@7-2=stock(U), reset@8-1=items(D), reset@8-2=logs(D)}",
                 tables.toString());
+    }
+
+    @Test
+    void batchUpdateWithUnknownOrNoSql() throws Exception {
+        // 値の分からない String の引数が混ざっても、ほかの SQL は文にして、分からない引数は警告に出す。
+        // 空の配列は何も実行しないので、警告に出さない
+        Path p = dir.resolve("d/MixDao.java");
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, """
+                package d;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                public class MixDao {
+                    private JdbcTemplate jdbcTemplate;
+                    public void run(String extra) {
+                        jdbcTemplate.batchUpdate("DELETE FROM a1", extra);
+                        jdbcTemplate.batchUpdate(new String[] {});
+                    }
+                }
+                """, StandardCharsets.UTF_8);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        assertEquals("[a1(D)]", r.statements().stream().map(SqlStatement::tables).toList().toString());
+        List<String> warned = r.warnings().stream().filter(w -> w.startsWith("JDBC、JdbcTemplate")).toList();
+        assertEquals(1, warned.size(), r.warnings()::toString);
+        assertTrue(warned.get(0).contains("合わせて 1 か所") && warned.get(0).contains("MixDao.java:6"), warned.get(0));
     }
 }

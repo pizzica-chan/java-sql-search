@@ -1598,6 +1598,17 @@ public final class VariableTracer {
         if ((s.equals("String") || s.equals("java.lang.String")) && name.equals("format") && !m.getArguments().isEmpty()) {
             return format(m);
         }
+        boolean stringType = s.equals("String") || s.equals("java.lang.String");
+        if (stringType && name.equals("join") && m.getArguments().size() >= 3) {
+            // String.join(", ", a, b) の可変長の引数。Provider の SQL の評価（ExprEvaluator）と同じく値をつなぐ。
+            // リストを渡す String.join(", ", list) は、ここではたどらない
+            Val delimiter = eval(m.getArgument(0));
+            Val joined = eval(m.getArgument(1));
+            for (Expression a : m.getArguments().subList(2, m.getArguments().size())) {
+                joined = concat(concat(joined, delimiter), eval(a));
+            }
+            return joined;
+        }
         if ((s.equals("String") || s.equals("java.lang.String")) && name.equals("valueOf") && m.getArguments().size() == 1) {
             Val v = eval(m.getArgument(0));
             return v.kind() == Kind.CONSTANT ? new Val(Kind.CONSTANT, v.values(), "", true, v.originPath(), v.originLine())
