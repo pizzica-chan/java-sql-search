@@ -74,6 +74,8 @@ public final class JdbcQueryReader {
             "executeAndReturnKeyHolder", "executeBatch");
     private static final Set<String> CALL_TYPES = Set.of("SimpleJdbcCall", "SimpleJdbcCallOperations");
     private static final Set<String> CALL_METHODS = Set.of("execute", "executeFunction", "executeObject");
+    /** create メソッドで作る型 */
+    private static final Set<String> CLIENT_TYPES = Set.of("JdbcClient", "DatabaseClient");
     /** 宣言の見つからない変数の名前から、Spring の型を推定する */
     private static final Pattern TEMPLATE_NAME = Pattern.compile(
             "(?i).*(jdbcTemplate|jdbcOperations|jdbcClient|databaseClient)");
@@ -227,6 +229,16 @@ public final class JdbcQueryReader {
 
     /** 呼んだ式の型の単純名。分からなければ null */
     private String scopeType(Expression scope) {
+        while (scope instanceof com.github.javaparser.ast.expr.EnclosedExpr en) {
+            scope = en.getInner();
+        }
+        if (scope instanceof com.github.javaparser.ast.expr.CastExpr c) {
+            return simpleName(Declarations.typeName(c.getType()));
+        }
+        if (scope instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o) {
+            // new JdbcTemplate(dataSource).update(...)
+            return o.getType().getNameAsString();
+        }
         String name;
         boolean fieldsOnly = false;
         if (scope instanceof NameExpr n) {
@@ -237,26 +249,28 @@ public final class JdbcQueryReader {
         } else if (scope instanceof MethodCallExpr m && JDBC_RETURNS.containsKey(m.getNameAsString())) {
             // ds.getConnection().prepareStatement(sql) のように、つないだ式で受けた Connection
             return JDBC_RETURNS.get(m.getNameAsString());
-        } else if (scope instanceof MethodCallExpr m && m.getArguments().isEmpty()
-                && (m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr)) {
+        } else if (scope instanceof MethodCallExpr m && m.getNameAsString().equals("create")
+                && m.getScope().orElse(null) instanceof NameExpr factory
+                && CLIENT_TYPES.contains(factory.getNameAsString())) {
+            // JdbcClient.create(dataSource).sql(...)
+            return factory.getNameAsString();
+        } else if (scope instanceof MethodCallExpr m && m.getArguments().isEmpty()) {
             String known = TEMPLATE_GETTERS.get(m.getNameAsString());
-            return known != null ? known : getterType(m);
+            if (known == null && (m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr)) {
+                known = getterType(m);
+            }
+            // ほかのクラスの getter（holder.getJdbcTemplate()、named.getJdbcOperations()）は、名前から決める
+            return known != null ? known : m.getNameAsString().startsWith("get") ? typeByName(m.getNameAsString()) : null;
+        } else if (scope instanceof FieldAccessExpr f) {
+            // ほかのオブジェクトのフィールド（holder.jdbcTemplate）は、名前から決める
+            return typeByName(f.getNameAsString());
         } else {
             return null;
         }
         Declarations.Found found = declarations.find(scope, name, fieldsOnly);
         if (found == null) {
             // 親クラスで宣言したフィールドなど。jdbcTemplate のような名前から決める
-            java.util.regex.Matcher m = TEMPLATE_NAME.matcher(name);
-            if (!m.matches()) {
-                return null;
-            }
-            String word = m.group(1).toLowerCase(Locale.ROOT);
-            boolean named = name.toLowerCase(Locale.ROOT).contains("named");
-            if (word.equals("databaseclient")) {
-                return "DatabaseClient";
-            }
-            return word.equals("jdbcclient") ? "JdbcClient" : named ? "NamedParameterJdbcTemplate" : "JdbcTemplate";
+            return typeByName(name);
         }
         String type = found.type();
         if (type.isEmpty() || type.equals(Declarations.VAR_UNKNOWN)) {
@@ -265,7 +279,25 @@ public final class JdbcQueryReader {
         if (type == null || type.isEmpty()) {
             type = connectionOfCallback(scope, name);
         }
-        return type == null || type.isEmpty() ? null : type.substring(type.lastIndexOf('.') + 1);
+        return type == null || type.isEmpty() ? null : simpleName(type);
+    }
+
+    private static String simpleName(String type) {
+        return type.substring(type.lastIndexOf('.') + 1);
+    }
+
+    /** jdbcTemplate のような変数か getter の名前から決めた型。名前から決まらなければ null */
+    private static String typeByName(String name) {
+        java.util.regex.Matcher m = TEMPLATE_NAME.matcher(name);
+        if (!m.matches()) {
+            return null;
+        }
+        String word = m.group(1).toLowerCase(Locale.ROOT);
+        boolean named = name.toLowerCase(Locale.ROOT).contains("named");
+        if (word.equals("databaseclient")) {
+            return "DatabaseClient";
+        }
+        return word.equals("jdbcclient") ? "JdbcClient" : named ? "NamedParameterJdbcTemplate" : "JdbcTemplate";
     }
 
     /**
@@ -586,8 +618,26 @@ public final class JdbcQueryReader {
                 && Set.of("Mockito", "ArgumentMatchers", "Matchers", "BDDMockito").contains(n.getNameAsString());
     }
 
-    /** 呼んだ場所を namespace と id と呼び出し元にした文を作る */
-    /** idSuffix は、1 つの呼び出しから SQL を 2 つ以上作るときに、文の id の後ろに付ける番号（-1、-2） */
+    /** 作った文の、ファイルと namespace と id */
+    private final Set<String> ids = new java.util.HashSet<>();
+
+    /**
+     * 同じ行に 2 つ以上の呼び出しがあるとき、2 つめからの id に #2、#3 を付けて、文を区別できるようにする。
+     * ほかのファイルに複写した同じ名前のクラスの文には付けず、id の重複を警告に出す
+     */
+    static String uniqueId(Set<String> used, Path file, String namespace, String id) {
+        String unique = id;
+        for (int n = 2; !used.add(file + "|" + namespace + "." + unique); n++) {
+            unique = id + "#" + n;
+        }
+        return unique;
+    }
+
+    /**
+     * 呼んだ場所を namespace と id と呼び出し元にした文を作る
+     *
+     * @param idSuffix 1 つの呼び出しから SQL を 2 つ以上作るときに、文の id の後ろに付ける番号（-1、-2）
+     */
     private void add(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, String idSuffix,
                      List<String> variants, List<String> notes, List<ResolvedStatement> out) {
         int line = call.getBegin().map(p -> p.line).orElse(1);
@@ -596,7 +646,7 @@ public final class JdbcQueryReader {
         String methodName = call.findAncestor(CallableDeclaration.class).map(c -> c.getNameAsString()).orElse("<init>");
         String sql = variants.get(0);
         String namespace = type == null ? "" : JavaMapperReader.namespace(unit, type);
-        String id = methodName + "@" + line + idSuffix;
+        String id = uniqueId(ids, file, namespace, methodName + "@" + line + idSuffix);
         ResolvedStatement s = new ResolvedStatement(file, sources.relative(file), namespace, id,
                 JpaQueryReader.statementType(sql), "", SqlStatement.Source.JDBC, line, endLine,
                 new SqlResolver.Resolved(sql, sql, variants), JavaMapperReader.extractCall(lines, call), notes);

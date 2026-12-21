@@ -52,6 +52,8 @@ public final class Jpql {
     private static final class Item {
         int itemIndex;
         int aliasIndex = -1;
+        /** INSERT INTO の後ろに書いたエンティティか */
+        boolean insert;
         boolean join;
         String alias;
         /** 別名を書いていないので、ほかのテーブルと結合するために付けた別名か */
@@ -69,6 +71,11 @@ public final class Jpql {
     private final List<Token> tokens;
     private final Map<String, Item> aliases = new LinkedHashMap<>();
     private final List<Item> items = new ArrayList<>();
+    /** 別名を書いていないエンティティ（UPDATE User SET name = ... の User） */
+    private final List<Item> unaliased = new ArrayList<>();
+    /** トークンごとの、いちばん内側の問い合わせの番号と、問い合わせごとの外側の問い合わせ（無ければ -1） */
+    private int[] scopes;
+    private final List<Integer> outerScopes = new ArrayList<>();
     private final Set<String> notes = new LinkedHashSet<>();
     /** トークンの番号ごとに、その後ろに足す文字列（暗黙の結合） */
     private final Map<Integer, StringBuilder> after = new HashMap<>();
@@ -178,15 +185,18 @@ public final class Jpql {
 
     private Result translate() {
         Token first = firstWord(0);
-        select = first != null && (first.is("SELECT") || first.is("FROM"));
+        select = first != null && !first.is("UPDATE") && !first.is("DELETE");
         declare();
         for (Item item : items) {
             resolveItem(item);
         }
-        Item unaliased = unaliasedItem();
+        findScopes();
         for (Item item : items) {
-            if (item.alias == null && item.relation == null && item.entity != null
-                    && !entities.otherTables(item.entity).isEmpty()) {
+            if (item.alias == null && item.relation == null) {
+                unaliased.add(item);
+            }
+            if (item.alias == null && item.relation == null && item.entity != null && !item.insert
+                    && (!entities.otherTables(item.entity).isEmpty() || !entities.childTables(item.entity).isEmpty())) {
                 item.alias = "j" + (++counter);
                 item.madeAlias = true;
             }
@@ -205,6 +215,9 @@ public final class Jpql {
         for (int i = 0; i < tokens.size(); i++) {
             Token t = tokens.get(i);
             String text = t.text();
+            if (versioned(i)) {
+                continue;
+            }
             if (t.kind() == Kind.OTHER && text.equals("(")) {
                 depth++;
             } else if (t.kind() == Kind.OTHER && text.equals(")")) {
@@ -275,7 +288,7 @@ public final class Jpql {
                     appendOn(out, declared, i);
                 }
             } else if (t.kind() == Kind.WORD) {
-                out.append(rewriteWord(i, t, inSelectList && depth == selectDepth, unaliased));
+                out.append(rewriteWord(i, t, inSelectList && depth == selectDepth));
             } else {
                 out.append(text);
             }
@@ -372,7 +385,7 @@ public final class Jpql {
     }
 
     /** 語（別名.フィールド、別名だけ、別名の無いエンティティのフィールド）を置き換える */
-    private String rewriteWord(int index, Token t, boolean inSelectList, Item unaliased) {
+    private String rewriteWord(int index, Token t, boolean inSelectList) {
         String text = t.text();
         String[] parts = text.split("\\.", -1);
         Item item = aliases.get(parts[0].toLowerCase(Locale.ROOT));
@@ -389,11 +402,30 @@ public final class Jpql {
             }
             return path(item.alias, item, item.entity, parts, 1);
         }
-        if (unaliased != null && unaliased.entity != null && parts.length >= 1 && !t.text().contains(":")
-                && !KEYWORDS.contains(t.upper()) && !followedBy(index, "(") && !precededByDot(index)) {
-            JpaEntities.Field f = unaliased.entity.field(parts[0]);
-            if (f != null && unaliased.madeAlias) {
-                return path(unaliased.alias, unaliased, unaliased.entity, parts, 0);
+        if (!KEYWORDS.contains(t.upper()) && !followedBy(index, "(") && !precededByDot(index)) {
+            Item bare = unaliasedItem(index, parts);
+            if (bare == null) {
+                return text;
+            }
+            if (!bare.entity.entityName().equals(parts[0])) {
+                // 別名の無いエンティティのフィールド
+            } else if (parts.length > 1) {
+                // エンティティの名前を別名の代わりに書いた式（Savings.owner）
+                parts = java.util.Arrays.copyOfRange(parts, 1, parts.length);
+            } else {
+                return text;
+            }
+            JpaEntities.Field f = bare.entity.field(parts[0]);
+            if (f != null && bare.madeAlias) {
+                return path(bare.alias, bare, bare.entity, parts, 0);
+            }
+            if (f != null && bare.insert && entities.tableOf(f) != null) {
+                notes.add("INSERT する " + bare.entity.entityName() + "." + f.name() + " の列は、テーブル "
+                        + entities.tableOf(f) + " に入ります。ここではテーブル " + bare.entity.table()
+                        + " の列として数えています。");
+            }
+            if (f != null && parts.length == 1 && f.relation() && f.column() != null) {
+                return f.column();
             }
             if (f != null && !f.relation() && !f.embedded() && f.column() != null && parts.length == 1) {
                 return f.column();
@@ -487,13 +519,17 @@ public final class Jpql {
     }
 
     /**
-     * エンティティのテーブルの別名。継承の JOINED の親のテーブルと @SecondaryTable のテーブルも主キーで結合し、その別名を
-     * 後ろに並べる
+     * エンティティのテーブルの別名。継承の JOINED の親と子のテーブルと、@SecondaryTable のテーブルも主キーで結合し、
+     * その別名を後ろに並べる
      */
     private List<String> allAliases(Item item) {
         List<String> out = new ArrayList<>(List.of(item.alias));
         for (String table : entities.otherTables(item.entity).keySet()) {
             out.add(tableAlias(item, item.alias, item.entity, table));
+        }
+        for (String table : entities.childTables(item.entity)) {
+            // 子のエンティティとは限らないので、子のテーブルは外部結合にする
+            out.add(tableAlias(item, item.alias, item.entity, table, " LEFT JOIN "));
         }
         return out;
     }
@@ -507,17 +543,21 @@ public final class Jpql {
     }
 
     /**
-     * DELETE で行を消すテーブルの別名の並び。エンティティを削除すると、継承の JOINED の親のテーブルと @SecondaryTable の
-     * テーブルの行も消える。消すテーブルが 1 つなら null
+     * DELETE で行を消すテーブルの別名の並び。エンティティを削除すると、継承の JOINED の親と子のテーブルと、
+     * @SecondaryTable のテーブルの行も消える。消すテーブルが 1 つなら null
      */
     private String deleteTargets() {
         Item main = items.isEmpty() ? null : items.get(0);
-        if (main == null || main.alias == null || main.entity == null
-                || entities.otherTables(main.entity).isEmpty()) {
+        if (main == null || main.alias == null || main.entity == null) {
+            return null;
+        }
+        List<String> tables = new ArrayList<>(entities.otherTables(main.entity).keySet());
+        tables.addAll(entities.childTables(main.entity));
+        if (tables.isEmpty()) {
             return null;
         }
         notes.add("エンティティ " + main.entity.entityName() + " の行は、継承の JOINED か @SecondaryTable で "
-                + String.join("、", entities.otherTables(main.entity).keySet()) + " にもあります。JPA の実装は"
+                + String.join("、", tables) + " にもあります。JPA の実装は"
                 + "テーブルごとに DELETE を実行しますが、ここでは 1 つの DELETE にまとめて書いています。");
         return String.join(", ", allAliases(main));
     }
@@ -529,6 +569,11 @@ public final class Jpql {
      * @param table 主なテーブルとは別のテーブル。主なテーブルの列なら null で、alias をそのまま返す
      */
     private String tableAlias(Item owner, String alias, JpaEntities.Entity entity, String table) {
+        return tableAlias(owner, alias, entity, table, implicitJoin);
+    }
+
+    /** join は、テーブルを結合する語（INNER JOIN か LEFT JOIN） */
+    private String tableAlias(Item owner, String alias, JpaEntities.Entity entity, String table, String join) {
         if (table == null) {
             return alias;
         }
@@ -547,7 +592,7 @@ public final class Jpql {
         implicitJoins.put(key, joined);
         String id = idColumn(entity);
         int at = owner.aliasIndex >= 0 ? owner.aliasIndex : owner.itemIndex;
-        after.computeIfAbsent(at, k -> new StringBuilder()).append(implicitJoin).append(table).append(' ')
+        after.computeIfAbsent(at, k -> new StringBuilder()).append(join).append(table).append(' ')
                 .append(joined).append(" ON ").append(joined).append('.').append(id).append(" = ").append(alias)
                 .append('.').append(id);
         return joined;
@@ -597,7 +642,7 @@ public final class Jpql {
                 continue;
             }
             boolean join = t.is("JOIN");
-            boolean starts = t.is("FROM") || t.is("UPDATE") || join
+            boolean starts = t.is("FROM") || t.is("UPDATE") || t.is("INTO") || join
                     || t.is("DELETE") && (firstWordAfter(i) == null || !firstWordAfter(i).is("FROM"))
                     || fromList && t.text().equals(",");
             if (!starts) {
@@ -607,7 +652,7 @@ public final class Jpql {
                 continue;
             }
             int j = nextNonSpace(i + 1);
-            if (j >= 0 && tokens.get(j).is("FETCH")) {
+            if (j >= 0 && (tokens.get(j).is("FETCH") || versioned(j))) {
                 j = nextNonSpace(j + 1);
             }
             if (j < 0 || tokens.get(j).kind() != Kind.WORD
@@ -618,6 +663,7 @@ public final class Jpql {
             Item item = new Item();
             item.itemIndex = j;
             item.join = join;
+            item.insert = t.is("INTO");
             int k = nextNonSpace(j + 1);
             if (k >= 0 && tokens.get(k).is("AS")) {
                 k = nextNonSpace(k + 1);
@@ -706,21 +752,71 @@ public final class Jpql {
         if (note != null) {
             notes.add(note);
         }
+        String union = e == null ? null : entities.unionNote(e);
+        if (union != null) {
+            notes.add(union);
+        }
         return e;
     }
 
-    /** 別名の無いエンティティ（UPDATE User SET name = ... の User）。1 つだけのときに返す */
-    private Item unaliasedItem() {
-        Item found = null;
-        for (Item item : items) {
-            if (item.alias == null && item.relation == null) {
-                if (found != null) {
-                    return null;
+    /** Hibernate の UPDATE VERSIONED の VERSIONED か */
+    private boolean versioned(int index) {
+        Token prev = previousWord(index);
+        Token next = firstWordAfter(index);
+        return tokens.get(index).is("VERSIONED") && prev != null && prev.is("UPDATE") && next != null
+                && !next.is("SET");
+    }
+
+    /** トークンを問い合わせごとに分ける。副問い合わせと、UNION や INSERT の後ろの SELECT は、別の問い合わせにする */
+    private void findScopes() {
+        scopes = new int[tokens.size()];
+        outerScopes.add(-1);
+        java.util.Deque<Integer> stack = new java.util.ArrayDeque<>();
+        int current = 0;
+        // いまの問い合わせに、もう語を書いているか
+        boolean started = false;
+        for (int i = 0; i < tokens.size(); i++) {
+            Token t = tokens.get(i);
+            if (t.is("SELECT") && started) {
+                outerScopes.add(outerScopes.get(current));
+                current = outerScopes.size() - 1;
+            }
+            scopes[i] = current;
+            if (t.kind() == Kind.WORD) {
+                started = true;
+            } else if (t.text().equals("(")) {
+                stack.push(current);
+                Token next = firstWordAfter(i);
+                if (next != null && (next.is("SELECT") || next.is("FROM"))) {
+                    outerScopes.add(current);
+                    current = outerScopes.size() - 1;
+                    started = false;
                 }
-                found = item;
+            } else if (t.text().equals(")") && !stack.isEmpty()) {
+                current = stack.pop();
+                started = true;
             }
         }
-        return found;
+    }
+
+    /**
+     * 別名を付けずに書いた語が指す、別名の無いエンティティ。内側の問い合わせから順に、その名前のフィールドを持つ
+     * エンティティを探す。1 つに決まらなければ null
+     */
+    private Item unaliasedItem(int index, String[] parts) {
+        for (int scope = scopes[index]; scope >= 0; scope = outerScopes.get(scope)) {
+            List<Item> found = new ArrayList<>();
+            for (Item item : unaliased) {
+                if (item.entity != null && scopes[item.itemIndex] == scope
+                        && (item.entity.field(parts[0]) != null || item.entity.entityName().equals(parts[0]))) {
+                    found.add(item);
+                }
+            }
+            if (!found.isEmpty()) {
+                return found.size() == 1 ? found.get(0) : null;
+            }
+        }
+        return null;
     }
 
     private Item itemAt(int index) {

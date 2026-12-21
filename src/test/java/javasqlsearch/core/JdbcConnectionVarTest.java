@@ -196,4 +196,58 @@ class JdbcConnectionVarTest {
         assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("JDBC、JdbcTemplate")
                 && w.contains("GenericDao.java:13")), r.warnings()::toString);
     }
+
+    @Test
+    void templatesWithoutVariable() throws Exception {
+        // 変数に入れない JdbcTemplate と、ほかのオブジェクトから取り出した JdbcTemplate
+        Path p = dir.resolve("d/Direct.java");
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, """
+                package d;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                import org.springframework.jdbc.core.simple.JdbcClient;
+                public class Direct {
+                    void run(Holder h, javax.sql.DataSource ds, Object o) {
+                        new JdbcTemplate(ds).update("DELETE FROM a1");
+                        ((JdbcTemplate) o).update("DELETE FROM a2");
+                        JdbcClient.create(ds).sql("DELETE FROM a3").update();
+                        h.getJdbcTemplate().update("DELETE FROM a4");
+                        h.jdbcTemplate.update("DELETE FROM a5");
+                        h.namedTemplate.getJdbcOperations().update("DELETE FROM a6");
+                        h.getOther().update("DELETE FROM no");
+                        new Other().update("DELETE FROM no");
+                    }
+                }
+                """, StandardCharsets.UTF_8);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        assertEquals("[a1(D), a2(D), a3(D), a4(D), a5(D), a6(D)]",
+                r.statements().stream().map(SqlStatement::tables).sorted().toList().toString());
+    }
+
+    @Test
+    void callsOnSameLineHaveDifferentIds() throws Exception {
+        Path p = dir.resolve("d/Same.java");
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, """
+                package d;
+                public class Same {
+                    void run(org.springframework.jdbc.core.JdbcTemplate t, boolean b) {
+                        if (b) t.update("DELETE FROM a1"); else t.update("DELETE FROM a2");
+                    }
+                }
+                """, StandardCharsets.UTF_8);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        assertEquals("[run@4=a1(D), run@4#2=a2(D)]",
+                r.statements().stream().map(s -> s.id() + "=" + s.tables()).toList().toString());
+        assertTrue(r.statements().stream().allMatch(s -> s.callers().size() == 1));
+        assertEquals(List.of(), r.warnings());
+        // ほかのフォルダに複写した同じクラスの文には付けず、id の重複を警告に出す
+        Path copy = dir.resolve("copy/d/Same.java");
+        Files.createDirectories(copy.getParent());
+        Files.copy(p, copy);
+        r = MapperScanner.load(dir, null, false);
+        assertEquals("[run@4, run@4, run@4#2, run@4#2]",
+                r.statements().stream().map(SqlStatement::id).sorted().toList().toString());
+        assertEquals(2, r.warnings().stream().filter(w -> w.contains("文の id が重複しています")).count());
+    }
 }

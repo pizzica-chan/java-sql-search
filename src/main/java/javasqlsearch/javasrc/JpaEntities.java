@@ -124,6 +124,11 @@ public final class JpaEntities {
     private final Map<Field, String> fieldTables = new java.util.IdentityHashMap<>();
     /** フィールドを書いたクラス（JOINED の継承で、どのエンティティのテーブルに入るかを決めるのに使う） */
     private final Map<Field, TypeDeclaration<?>> declaredIn = new java.util.IdentityHashMap<>();
+    /** 継承の JOINED の子のエンティティ（完全な名前）から、親のエンティティのテーブル */
+    private final Map<String, Set<String>> joinedParents = new HashMap<>();
+    /** 継承の JOINED と TABLE_PER_CLASS の親のエンティティ（完全な名前）から、子のエンティティ（孫を含む） */
+    private final Map<String, Set<String>> joinedChildren = new HashMap<>();
+    private final Map<String, Set<String>> unionChildren = new HashMap<>();
 
     /**
      * @param snakeCase 名前を書いていないテーブルと列を、userName から user_name のように作るか
@@ -521,7 +526,7 @@ public final class JpaEntities {
         }
         Map<String, Field> fields = new LinkedHashMap<>();
         collectFields(loc, fields, new java.util.HashSet<>());
-        joinedTables(loc, fields);
+        joinedTables(loc, className, fields);
         return new Entity(className, entityName, table, named, fields, loc.file(), false, List.of());
     }
 
@@ -529,16 +534,26 @@ public final class JpaEntities {
      * 継承の JOINED では、親のエンティティ（とその上の @MappedSuperclass）に書いたフィールドは、親のテーブルに入る。
      * 主キーは子のテーブルにもあるので、子のテーブルのままにする
      */
-    private void joinedTables(JavaSources.TypeLocation loc, Map<String, Field> fields) {
+    private void joinedTables(JavaSources.TypeLocation loc, String className, Map<String, Field> fields) {
         List<JavaSources.TypeLocation> chain = new ArrayList<>();
         Set<TypeDeclaration<?>> seen = new java.util.HashSet<>();
         for (JavaSources.TypeLocation cur = loc; cur != null && seen.add(cur.type()) && chain.size() < 10;
                 cur = parent(cur).orElse(null)) {
             chain.add(cur);
         }
-        boolean joined = chain.stream().anyMatch(c -> annotation(c.type().getAnnotations(), "Entity").isPresent()
-                && annotation(c.type().getAnnotations(), "Inheritance").map(a -> a.toString().contains("JOINED"))
-                        .orElse(false));
+        boolean joined = strategy(chain, "JOINED");
+        if (joined || strategy(chain, "TABLE_PER_CLASS")) {
+            for (JavaSources.TypeLocation p : chain.subList(1, chain.size())) {
+                if (annotation(p.type().getAnnotations(), "Entity").isPresent()) {
+                    (joined ? joinedChildren : unionChildren).computeIfAbsent(JavaMapperReader.namespace(p.unit(),
+                            p.type()).replace('$', '.'), k -> new java.util.LinkedHashSet<>()).add(className);
+                    if (joined) {
+                        joinedParents.computeIfAbsent(className, k -> new java.util.LinkedHashSet<>())
+                                .add(read(p).table());
+                    }
+                }
+            }
+        }
         if (!joined) {
             return;
         }
@@ -562,6 +577,39 @@ public final class JpaEntities {
                 }
             }
         }
+    }
+
+    /** 継承の連なりのエンティティのどれかに、その継承の方式を書いているか */
+    private static boolean strategy(List<JavaSources.TypeLocation> chain, String name) {
+        return chain.stream().anyMatch(c -> annotation(c.type().getAnnotations(), "Entity").isPresent()
+                && annotation(c.type().getAnnotations(), "Inheritance").map(a -> a.toString().contains(name))
+                        .orElse(false));
+    }
+
+    /**
+     * 継承の JOINED の子のエンティティのテーブル。親のエンティティを読むと、子のテーブルも外部結合で読み、削除すると
+     * 子のテーブルの行も消える。子が無ければ空
+     */
+    public List<String> childTables(Entity e) {
+        Set<String> out = new java.util.LinkedHashSet<>();
+        for (String name : joinedChildren.getOrDefault(e.className(), Set.of())) {
+            Entity child = byClass.get(name);
+            if (child != null) {
+                out.add(child.table());
+                out.addAll(otherTables(child).keySet());
+            }
+        }
+        out.remove(e.table());
+        out.removeAll(otherTables(e).keySet());
+        return List.copyOf(out);
+    }
+
+    /** 継承の TABLE_PER_CLASS の親のエンティティで、入っていない子のテーブルを知らせる注意。子が無ければ null */
+    public String unionNote(Entity e) {
+        List<String> tables = unionChildren.getOrDefault(e.className(), Set.of()).stream().map(byClass::get)
+                .filter(java.util.Objects::nonNull).map(Entity::table).distinct().toList();
+        return tables.isEmpty() ? null : "エンティティ " + e.entityName() + " は継承の TABLE_PER_CLASS の親なので、"
+                + "JPA の実装は子のテーブル（" + String.join("、", tables) + "）も使います。子のテーブルは入っていません。";
     }
 
     /** フィールドが入る、エンティティの主なテーブルとは別のテーブル。主なテーブルに入るなら null */
@@ -886,7 +934,10 @@ public final class JpaEntities {
         return columns(fields);
     }
 
-    /** 継承の JOINED の親のテーブルと @SecondaryTable のテーブルの列。テーブルごとに、主キーの列を除いて返す */
+    /**
+     * 継承の JOINED の親のテーブルと @SecondaryTable のテーブルの列。テーブルごとに、主キーの列を除いて返す。
+     * 親に主キーのほかの列が無ければ、列は空になる
+     */
     public Map<String, List<String>> otherTables(Entity e) {
         Map<String, List<String>> out = new LinkedHashMap<>();
         for (Map.Entry<String, Field> f : e.fields().entrySet()) {
@@ -898,6 +949,11 @@ public final class JpaEntities {
                         cols.add(c);
                     }
                 }
+            }
+        }
+        for (String table : joinedParents.getOrDefault(e.className(), Set.of())) {
+            if (!table.equals(e.table())) {
+                out.computeIfAbsent(table, k -> new ArrayList<>());
             }
         }
         return out;

@@ -99,7 +99,7 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 
 | 書き方 | 扱い |
 |---|---|
-| `@Entity`、`@Table`、`@Column`、`@JoinColumn`、`@JoinTable` | テーブルと列の名前を読む。`@MappedSuperclass` と、継承の親クラスのフィールドも読む。`JOINED` の継承では、親のクラスに書いたフィールドを親のテーブルの列にし、そのテーブルを主キーで結合する。`@SecondaryTable` と `@Column(table = ...)` の列も同じく、そのテーブルの列にする。`JOINED` の継承か `@SecondaryTable` のあるエンティティの DELETE では、これらのテーブルの行も削除するものとし、UPDATE では、列を書き換えるテーブルだけを更新するものとする。`@Embedded` と `@Embeddable` のフィールドは、埋め込んだエンティティの列にする。`@Transient` と `static` のフィールドは列にしない。JPA の規則と同じく、`@Id` を getter に書いたエンティティ（と `@Access(AccessType.PROPERTY)` のクラス）は、`getTitle()` や `isActive()` の getter のアノテーションで列を決める |
+| `@Entity`、`@Table`、`@Column`、`@JoinColumn`、`@JoinTable` | テーブルと列の名前を読む。`@MappedSuperclass` と、継承の親クラスのフィールドも読む。`JOINED` の継承では、親のクラスに書いたフィールドを親のテーブルの列にし、そのテーブルを主キーで結合する。`@SecondaryTable` と `@Column(table = ...)` の列も同じく、そのテーブルの列にする。`JOINED` の親のエンティティを読むときは、子のエンティティのテーブルも外部結合で読む。`JOINED` の継承か `@SecondaryTable` のあるエンティティの DELETE では、親と子と二次のテーブルの行も削除するものとし、UPDATE では、列を書き換えるテーブルだけを更新するものとする。`TABLE_PER_CLASS` の親のエンティティでは、子のテーブルを文に入れず、「注意」に表示する。`@Embedded` と `@Embeddable` のフィールドは、埋め込んだエンティティの列にする。`@Transient` と `static` のフィールドは列にしない。JPA の規則と同じく、`@Id` を getter に書いたエンティティ（と `@Access(AccessType.PROPERTY)` のクラス）は、`getTitle()` や `isActive()` の getter のアノテーションで列を決める |
 | テーブルと列の名前を書かないとき | 読み込むフォルダに Spring Boot の設定ファイル（application.properties や application.yml）があれば、Spring Boot の既定の規則で `userName` を `user_name` にする。設定ファイルに `PhysicalNamingStrategyStandardImpl` を書いたときと、設定ファイルが無いときは、クラスとフィールドの名前のままにする。テーブルの名前をこの規則で決めたときは、どちらの規則を使ったかを「注意」に表示する |
 | `@Query` の JPQL | エンティティをテーブルに、`u.name` のようなフィールドを列に書き換える。`u.department.name` のように関連をたどる式は、JPA の決まりのとおり、関連のテーブルを INNER JOIN でつなぐ（メソッドの名前から作るクエリでは LEFT JOIN でつなぐ。Spring Data JPA は、null にできる関連を LEFT JOIN でつなぐ）。`JOIN u.roles r` のような関連の JOIN は、`@JoinColumn` の列か、`@ManyToMany` の中間のテーブルでつなぐ。`mappedBy` を書かない `@OneToMany` に `@JoinColumn` を書いたときは、関連先のテーブルのその列でつなぐ。中間のテーブルの名前を書いていなければ、Spring Boot の規則では「テーブル_フィールド」（`owners_clubs`）、そうでなければ「テーブル_テーブル」にする。`JOIN FETCH` の `FETCH`、`SELECT new Dto(...)` のクラス名は取り除く。Hibernate で書ける埋め込みのフィールドの結合（`LEFT JOIN FETCH c.billing cb`）は取り除き、`cb.country` のような式は元のテーブルの列でつなぐ。`Order` のように JPQL のキーワードと同じ名前のエンティティも読む。値が 1 つの埋め込みのクラスと比べる式（`o.customer = ?1`）は、その列と比べる。`IS EMPTY` は `IS NULL` に、`MEMBER OF` は `=` に書き換えて構文解析する。このとき関連のテーブルは文のテーブルに入らないので、「注意」に表示する。`like %:name%` のように Spring Data が値に % を付けて渡す書き方は、% を外して構文解析する |
 | `@Query(nativeQuery = true)` | SQL をそのまま使う。Hibernate の `{h-schema}` は外す。`countQuery` に書いた SQL も、同じ文の SQL として検索とテーブルの対象にする |
@@ -150,7 +150,7 @@ Spring Data JDBC と Spring Data R2DBC のリポジトリも、JPA のリポジ�
 
 ## 対応する JDBC の書き方
 
-mapper も JPA も使わず、JDBC や Spring の `JdbcTemplate` に SQL を渡すコードも読み込みます。一覧では `source:jdbc` で絞り込めます。文の namespace は呼んだクラス、id は `findAll@42` のように「メソッドの名前@行」になり、SQL を渡したメソッドが呼び出し元になります。そこから影響範囲もたどれます。
+mapper も JPA も使わず、JDBC や Spring の `JdbcTemplate` に SQL を渡すコードも読み込みます。一覧では `source:jdbc` で絞り込めます。文の namespace は呼んだクラス、id は `findAll@42` のように「メソッドの名前@行」（同じ行の 2 つめからは `findAll@42#2`）になり、SQL を渡したメソッドが呼び出し元になります。そこから影響範囲もたどれます。
 
 | 書き方 | 扱い |
 |---|---|
@@ -160,7 +160,7 @@ mapper も JPA も使わず、JDBC や Spring の `JdbcTemplate` に SQL を渡�
 | Spring の `SimpleJdbcInsert` と `SimpleJdbcCall` の `execute`、`executeAndReturnKey` など | SQL を書かないので、変数に入れたところ（フィールドの初期値か、コンストラクターなどでの代入）で呼んだ `withTableName`、`withSchemaName`、`usingColumns`、`withProcedureName` から、Spring が作る SQL を推定する。`usingColumns` が無ければ、INSERT の列は実行するときに決まるので入らない（「注意」に表示する）。テーブルの名前が分からないときは警告に出す |
 | `jdbcTemplate.update(con -> con.prepareStatement(sql, ...), keyHolder)` | 型を書かないラムダの引数を `Connection` として、`prepareStatement` に渡した SQL を読む |
 | 渡す文字列 | `EntityManager` の `createNativeQuery` と同じく、定数、`+` でつないだ文字列、`StringBuilder` の `append` から読む。初期値を書かないフィールドは、コンストラクターなどで代入した値から読む（引数を代入したものは読まない）。`if` と `else` か、条件演算子（`条件 ? a : b`）で文字列が分かれるときは、分かれ道の側ごとに SQL を作る。`CREATE TABLE` などのテーブルを作る SQL は、mapper XML の `<update>` と同じく UPDATE の文にする |
-| 呼んだ変数の型 | 変数やフィールドの宣言から決める。親クラスで宣言したフィールドのように宣言が見つからないときは、`jdbcTemplate` のような名前から決める |
+| 呼んだ変数の型 | 変数やフィールドの宣言から決める。親クラスで宣言したフィールドのように宣言が見つからないときと、`holder.getJdbcTemplate()` のようにほかのオブジェクトから取り出したときは、`jdbcTemplate` のような名前から決める。`new JdbcTemplate(dataSource).update(...)` のように、変数に入れずに呼んだものも読む |
 | SQL を渡さない呼び出し | `execute((StatementCallback<T>) stmt -> ...)` のようにコールバックを渡す呼び出し、`SET search_path TO public` のようなテーブルを使わない文、テストで Mockito の `anyString()` などを渡して置き換える式（`when(jdbcTemplate.query(anyString(), ...))`）は、文にせず、警告にも出さない |
 
 次のものはまだ読みません。

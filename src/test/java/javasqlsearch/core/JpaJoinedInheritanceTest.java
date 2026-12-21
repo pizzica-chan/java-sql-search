@@ -236,4 +236,90 @@ class JpaJoinedInheritanceTest {
                 statement(r, "entityJoin").plainSql() + entityJoin);
         check(r, "bare", read, "accounts.owner(WHERE)");
     }
+
+    @Test
+    void namesWithoutAliasAreResolvedByQuery() throws Exception {
+        // 副問い合わせにも別名の無いエンティティがあるとき、語を書いた問い合わせのエンティティのフィールドにする
+        write("d/Log.java", """
+                package d;
+                import jakarta.persistence.*;
+                @Entity @Table(name = "logs")
+                public class Log { @Id private Long id; @Column(name = "account_no") private Long accountId;
+                    private String msg; }
+                """);
+        LoadResult r = savings("""
+                @Query("update Savings set owner = ?1 where id in (select accountId from Log where msg = ?2)") int sub(String a, String b);
+                @Query("select l from Log l where l.accountId in (select id from Savings where owner = ?1)") List<Object> inner(String a);
+                @Query("select Savings.owner from Savings where Savings.memo = ?1") List<String> entityName(String a);
+                @Query("update versioned Savings s set s.owner = ?1") int versioned(String a);
+                @Query("insert into Log (id, accountId) select s.id, s.id from Savings s where s.memo = ?1") int insert(String a);
+                """);
+        check(r, "sub", "savings(R), accounts(U), logs(R)",
+                "accounts.owner(SET) savings.id(JOIN,WHERE) logs.account_no(SELECT logs.msg(WHERE)");
+        check(r, "inner", "logs(R), savings(R), accounts(R)", "logs.account_no(WHERE) accounts.owner(WHERE)");
+        check(r, "entityName", "savings(R), accounts(R), savings_detail(R)", "accounts.owner(SELECT) savings_detail.memo");
+        check(r, "versioned", "savings(R), accounts(U)", "accounts.owner(SET)");
+        check(r, "insert", "logs(C), savings(R), savings_detail(R)", "logs.account_no(SET) savings_detail.memo(WHERE)");
+    }
+
+    @Test
+    void parentReadsAndDeletesChildTables() throws Exception {
+        write("d/Gold.java", """
+                package d;
+                import jakarta.persistence.*;
+                @Entity @Table(name = "golds") public class Gold extends Savings { private int bonus; }
+                """);
+        write("d/Shape.java", """
+                package d;
+                import jakarta.persistence.*;
+                @Entity @Table(name = "shapes") @Inheritance(strategy = InheritanceType.TABLE_PER_CLASS)
+                public class Shape { @Id private Long id; }
+                """);
+        write("d/Circle.java", """
+                package d;
+                import jakarta.persistence.*;
+                @Entity @Table(name = "circles") public class Circle extends Shape { private int radius; }
+                """);
+        write("r/AccountRepository.java", """
+                package r;
+                import d.Account;
+                import org.springframework.data.jpa.repository.*;
+                public interface AccountRepository extends JpaRepository<Account, Long> { }
+                """);
+        write("s/S.java", "package s; class S { r.AccountRepository a; void f() { a.findAll(); a.deleteById(1L); } }");
+        LoadResult r = savings("""
+                @Query("select a from Account a where a.owner = ?1") List<Object> read(String a);
+                @Query("delete from Account a where a.owner = ?1") int del(String a);
+                @Query("select s from Shape s") List<Object> shapes();
+                """);
+        check(r, "read", "accounts(R), savings(R), savings_detail(R), golds(R)", "golds.*(SELECT)");
+        check(r, "del", "accounts(D), savings(D), savings_detail(D), golds(D)", "accounts.owner(WHERE)");
+        check(r, "findAll", "accounts(R), savings(R), savings_detail(R), golds(R)", "golds.*(SELECT)");
+        check(r, "deleteById", "accounts(RD), savings(RD), savings_detail(RD), golds(RD)", "golds.id(");
+        assertTrue(statement(r, "shapes").notes().stream().anyMatch(n -> n.contains("子のテーブル（circles）")),
+                statement(r, "shapes").notes()::toString);
+    }
+
+    @Test
+    void parentWithOnlyId() throws Exception {
+        write("d/Party.java", """
+                package d;
+                import jakarta.persistence.*;
+                @Entity @Table(name = "parties") @Inheritance(strategy = InheritanceType.JOINED)
+                public class Party { @Id private Long id; }
+                """);
+        write("d/Company.java", """
+                package d;
+                import jakarta.persistence.*;
+                @Entity @Table(name = "companies") public class Company extends Party { private String name; }
+                """);
+        write("r/CompanyRepository.java", """
+                package r;
+                import d.Company;
+                import org.springframework.data.jpa.repository.*;
+                public interface CompanyRepository extends JpaRepository<Company, Long> { }
+                """);
+        write("s/S.java", "package s; class S { r.CompanyRepository a; void f(d.Company c) { a.save(c); } }");
+        assertEquals("companies(CU), parties(C)", statement(MapperScanner.load(dir, null, true), "save").tables());
+    }
 }

@@ -127,7 +127,18 @@ public final class SpringDataMethods {
             from.append(" JOIN ").append(other).append(' ').append(a).append(" ON ").append(String.join(" AND ",
                     ids.stream().map(c -> a + "." + c + " = x." + c).toList()));
         }
-        String select = all.append(" FROM ").append(from).toString();
+        // 継承の JOINED の子のテーブルは、外部結合で読む
+        List<String> children = entities.childTables(e);
+        StringBuilder readFrom = new StringBuilder(from);
+        for (String child : children) {
+            String a = "x" + (++n);
+            all.append(", ").append(a).append(".*");
+            readFrom.append(" LEFT JOIN ").append(child).append(' ').append(a).append(" ON ").append(String.join(" AND ",
+                    ids.stream().map(c -> a + "." + c + " = x." + c).toList()));
+        }
+        List<String> deleted = new ArrayList<>(others.keySet());
+        deleted.addAll(children);
+        String select = all.append(" FROM ").append(readFrom).toString();
         List<String> sqls = new ArrayList<>();
         List<String> notes = new ArrayList<>();
         boolean dynamic = interfaces.stream().anyMatch(DYNAMIC_SOURCES::contains);
@@ -158,6 +169,10 @@ public final class SpringDataMethods {
                 joinTables(e, entities, sqls, notes, true);
                 notes.add("Spring Data JPA の save は、新しいエンティティなら INSERT を、そうでなければ UPDATE を実行します。"
                         + "その前に主キーで SELECT することもあります。cascade を書いた関連のエンティティの書き込みは入っていません。");
+                if (!children.isEmpty()) {
+                    notes.add("子のエンティティを渡すと、子のテーブル（" + String.join("、", children)
+                            + "）にも書き込みます。このテーブルへの書き込みは入っていません。");
+                }
             }
             case "findById", "getOne", "getById", "getReferenceById" -> {
                 sqls.add(select + " WHERE " + byIdAliased);
@@ -186,7 +201,7 @@ public final class SpringDataMethods {
             }
             case "deleteById", "delete", "deleteAllById", "deleteAll" -> {
                 sqls.add("DELETE FROM " + t + " WHERE " + byId);
-                others.keySet().forEach(other -> sqls.add("DELETE FROM " + other + " WHERE " + byId));
+                deleted.forEach(other -> sqls.add("DELETE FROM " + other + " WHERE " + byId));
                 sqls.add(select + " WHERE " + byIdAliased);
                 joinTables(e, entities, sqls, notes, false);
                 notes.add("Spring Data JPA は、削除するエンティティを読んでから 1 件ずつ削除します。"
@@ -225,7 +240,7 @@ public final class SpringDataMethods {
             }
             case "deleteInBatch", "deleteAllInBatch", "deleteAllByIdInBatch" -> {
                 sqls.add("DELETE FROM " + t + " WHERE " + (ids.size() == 1 ? ids.get(0) + " IN (?)" : byId));
-                others.keySet().forEach(other -> sqls.add("DELETE FROM " + other + " WHERE "
+                deleted.forEach(other -> sqls.add("DELETE FROM " + other + " WHERE "
                         + (ids.size() == 1 ? ids.get(0) + " IN (?)" : byId)));
                 if (method.equals("deleteAllInBatch")) {
                     sqls.add("DELETE FROM " + t);
@@ -236,9 +251,10 @@ public final class SpringDataMethods {
                 return null;
             }
         }
-        String note = entities.tableNote(e);
-        if (note != null) {
-            notes.add(note);
+        for (String note : new String[] {entities.tableNote(e), entities.unionNote(e)}) {
+            if (note != null) {
+                notes.add(note);
+            }
         }
         return new Query(sqls, notes);
     }

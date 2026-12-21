@@ -1000,3 +1000,18 @@
   - `batchUpdate` に、型変数を返すメソッド（`<T> T pick(T a)`）の値を渡すか、1 つめにほかのクラスの定数を渡すと、2 つめから先を警告なしに落としていた。SQL か分からない値として警告に出す（`JdbcQueryReader`、`JdbcConnectionVarTest`）
   - 入れ子の mapper（`Outer$InnerMapper`）が 1 つあると、すべての mapper の名前を正規表現で探していた。`$` を含む名前も語に分けて引く（`WordSet`、`WordSetTest`）
   - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道の文、テーブル、列、呼び出し元、警告は、直す前と同じだった
+
+## 2026-12-22 全体のセルフレビューとデバッグ（67d272e）
+
+- 観点: 直前の対応（018e0a5）で試していない書き方、JPA と JDBC の漏れ、画面の動き、API の変則的な入力
+- 範囲: JPQL の書き換え（27 とおり）、JDBC と JdbcTemplate の呼び出し方（約 30 とおり）、SQL の解析（26 とおり）、API の誤った引数（19 とおり）。画面はサンプルを読み込んで Edge で操作した（検索、CRUD 表、列の使われ方の表、影響範囲、呼び出しの流れ、102 件の文の詳細）。MyBatis の動的 SQL、`${...}` の値、MyBatis-Plus の推定、CLI、起動と終了は対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 指摘 7 件。すべて直した。SQL の解析、API、画面では誤りは見つからなかった
+  - 別名の無いエンティティが副問い合わせにもあると、別名の無い語を列に置き換えていなかった。`update Savings set owner = ?1 where id in (select ...)` で、書き換える親のテーブルが出なかった。語を書いた問い合わせから外側へ順に、その名前のフィールドを持つエンティティを探す（`Jpql`、`JpaJoinedInheritanceTest`）
+  - 継承の JOINED の親のエンティティを読むか削除するときに、子のテーブルが注意も無く欠けていた。TABLE_PER_CLASS の親は、子のテーブルが入っていないことを注意に出す（`JpaEntities`、`Jpql`、`SpringDataMethods`、`JpaJoinedInheritanceTest`）
+  - 継承の JOINED の親に主キーのほかのフィールドが無いと、親のテーブルが欠けていた（`JpaEntities`、`JpaJoinedInheritanceTest`）
+  - HQL の `insert into エンティティ` と `update versioned` のエンティティを、テーブルの名前にしていなかった（`Jpql`、`JpaJoinedInheritanceTest`）
+  - エンティティの名前を別名の代わりに書いた式（`Savings.owner`）を、列に置き換えていなかった（`Jpql`、`JpaJoinedInheritanceTest`）
+  - `new JdbcTemplate(ds).update(...)`、`JdbcClient.create(ds).sql(...)`、キャストした式、`holder.getJdbcTemplate()` と `holder.jdbcTemplate` からの呼び出しを、警告なしに落としていた（`JdbcQueryReader`、`JdbcConnectionVarTest`）
+  - 同じ行の 2 つの呼び出しが同じ id の文になり、id の重複の警告が出ていた。2 つめからの id に `#2` を付ける（`JdbcQueryReader`、`JpaQueryReader`、`JdbcConnectionVarTest`）
+  - サンプル、RuoYi-Vue-Plus、spring-data-examples の結果は直す前と同じだった。芋道では、`new JdbcTemplate(...)` から呼んだ 23 件の文が増え、ほかは同じだった

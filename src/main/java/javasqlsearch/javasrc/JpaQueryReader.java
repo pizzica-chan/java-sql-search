@@ -284,6 +284,9 @@ public final class JpaQueryReader {
         return String.join("、", list.subList(0, Math.min(3, list.size()))) + (list.size() > 3 ? " ほか" : "");
     }
 
+    /** EntityManager の呼び出しから作った文の、ファイルと namespace と id */
+    private final java.util.Set<String> callIds = new java.util.HashSet<>();
+
     private void readEntityManagerCall(Path file, String[] lines, CompilationUnit unit,
                                        com.github.javaparser.ast.expr.MethodCallExpr call, List<ResolvedStatement> out,
                                        java.util.Set<Path> files, List<String> unreadable, List<String> unknownNames) {
@@ -332,7 +335,7 @@ public final class JpaQueryReader {
         }
         boolean nativeQuery = !JPQL_METHODS.contains(call.getNameAsString());
         String namespace = type == null ? "" : JavaMapperReader.namespace(unit, type);
-        String id = methodName + "@" + line;
+        String id = JdbcQueryReader.uniqueId(callIds, file, namespace, methodName + "@" + line);
         List<String> notes = new ArrayList<>();
         // createSQLQuery と Hibernate 6 のメソッドは Hibernate の Session のもの
         String owner = HIBERNATE_METHODS.contains(call.getNameAsString()) ? "Hibernate の Session の " : "EntityManager の ";
