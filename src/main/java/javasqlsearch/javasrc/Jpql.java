@@ -181,6 +181,9 @@ public final class Jpql {
         if (first != null && first.is("FROM")) {
             Item main = items.isEmpty() ? null : items.get(0);
             out.append("SELECT ").append(main != null && main.alias != null ? main.alias + ".*" : "*").append(' ');
+            if (main != null && main.alias != null) {
+                otherTables(main);
+            }
         }
         boolean inSelectList = false;
         int depth = 0;
@@ -345,9 +348,12 @@ public final class Jpql {
                 }
                 Token prev = previousWord(index);
                 // SELECT u、SELECT DISTINCT u は u.*、COUNT(u) などそのほかの場所の u は主キーの列
-                boolean bareSelect = inSelectList && !insideCall(index);
-                return bareSelect && (prev == null || prev.is("SELECT") || prev.is("DISTINCT") || isComma(index))
-                        ? item.alias + ".*" : item.alias + "." + idColumn(item.entity);
+                boolean bareSelect = inSelectList && !insideCall(index)
+                        && (prev == null || prev.is("SELECT") || prev.is("DISTINCT") || isComma(index));
+                if (bareSelect) {
+                    otherTables(item);
+                }
+                return bareSelect ? item.alias + ".*" : item.alias + "." + idColumn(item.entity);
             }
             return path(item.alias, item, item.entity, parts, 1);
         }
@@ -403,12 +409,12 @@ public final class Jpql {
                     notes.add("要素のコレクション " + name + " は別のテーブルに入るので、そのテーブルと列は入っていません。");
                     return curAlias + "." + idColumn(cur);
                 }
-                return join(curAlias, f.column(), parts, i + 1);
+                return join(tableAlias(owner, curAlias, cur, f), f.column(), parts, i + 1);
             }
             JpaEntities.Entity target = entities.byClass(f.target());
             if (last) {
                 if (f.column() != null) {
-                    return curAlias + "." + f.column();
+                    return tableAlias(owner, curAlias, cur, f) + "." + f.column();
                 }
                 if (f.collection() && items.stream().noneMatch(it -> it.entity != null && it.entity == target)) {
                     notes.add("コレクションの関連 " + name + " を式に書いています（IS EMPTY、MEMBER OF、SIZE など）。"
@@ -436,6 +442,47 @@ public final class Jpql {
             cur = target;
         }
         return curAlias;
+    }
+
+    /** エンティティを読む SELECT では、継承の JOINED の親のテーブルと @SecondaryTable のテーブルも結合する */
+    private void otherTables(Item item) {
+        if (item.entity == null || !select) {
+            return;
+        }
+        for (JpaEntities.Field f : item.entity.fields().values()) {
+            if (entities.tableOf(f) != null) {
+                tableAlias(item, item.alias, item.entity, f);
+            }
+        }
+    }
+
+    /**
+     * フィールドの列が入るテーブルの別名。継承の JOINED で親のエンティティに書いたフィールドと、@SecondaryTable の
+     * テーブルの列は、そのテーブルを主キーで結合して、その別名を返す。ほかは alias のまま
+     */
+    private String tableAlias(Item owner, String alias, JpaEntities.Entity entity, JpaEntities.Field f) {
+        String table = entities.tableOf(f);
+        if (table == null) {
+            return alias;
+        }
+        if (!select) {
+            notes.add("フィールド " + f.name() + " の列は、継承の JOINED か @SecondaryTable でテーブル " + table
+                    + " にあります。UPDATE と DELETE では、テーブル " + entity.table() + " の列として数えています。");
+            return alias;
+        }
+        String key = alias + "#" + table;
+        String existing = implicitJoins.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        String joined = (alias + "_" + table).replaceAll("[^A-Za-z0-9_]", "_");
+        implicitJoins.put(key, joined);
+        String id = idColumn(entity);
+        int at = owner.aliasIndex >= 0 ? owner.aliasIndex : owner.itemIndex;
+        after.computeIfAbsent(at, k -> new StringBuilder()).append(implicitJoin).append(table).append(' ')
+                .append(joined).append(" ON ").append(joined).append('.').append(id).append(" = ").append(alias)
+                .append('.').append(id);
+        return joined;
     }
 
     /** 関連をたどる式のために、関連先のテーブルを JOIN で足し、その別名を返す */

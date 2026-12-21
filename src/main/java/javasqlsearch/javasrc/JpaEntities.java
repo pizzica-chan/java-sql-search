@@ -117,6 +117,13 @@ public final class JpaEntities {
      * フィールドの joinTable と joinColumn には、@CollectionTable に書いた名前を入れる
      */
     private final Map<Field, String> elementCollections = new HashMap<>();
+    /**
+     * エンティティの主なテーブルとは別のテーブルに入るフィールドと、そのテーブル。JOINED の継承で親のエンティティに
+     * 書いたフィールドは親のテーブル、@Column(table = ...) で @SecondaryTable のテーブルを書いたフィールドはそのテーブル
+     */
+    private final Map<Field, String> fieldTables = new java.util.IdentityHashMap<>();
+    /** フィールドを書いたクラス（JOINED の継承で、どのエンティティのテーブルに入るかを決めるのに使う） */
+    private final Map<Field, TypeDeclaration<?>> declaredIn = new java.util.IdentityHashMap<>();
 
     /**
      * @param snakeCase 名前を書いていないテーブルと列を、userName から user_name のように作るか
@@ -514,7 +521,52 @@ public final class JpaEntities {
         }
         Map<String, Field> fields = new LinkedHashMap<>();
         collectFields(loc, fields, new java.util.HashSet<>());
+        joinedTables(loc, fields);
         return new Entity(className, entityName, table, named, fields, loc.file(), false, List.of());
+    }
+
+    /**
+     * 継承の JOINED では、親のエンティティ（とその上の @MappedSuperclass）に書いたフィールドは、親のテーブルに入る。
+     * 主キーは子のテーブルにもあるので、子のテーブルのままにする
+     */
+    private void joinedTables(JavaSources.TypeLocation loc, Map<String, Field> fields) {
+        List<JavaSources.TypeLocation> chain = new ArrayList<>();
+        Set<TypeDeclaration<?>> seen = new java.util.HashSet<>();
+        for (JavaSources.TypeLocation cur = loc; cur != null && seen.add(cur.type()) && chain.size() < 10;
+                cur = parent(cur).orElse(null)) {
+            chain.add(cur);
+        }
+        boolean joined = chain.stream().anyMatch(c -> annotation(c.type().getAnnotations(), "Entity").isPresent()
+                && annotation(c.type().getAnnotations(), "Inheritance").map(a -> a.toString().contains("JOINED"))
+                        .orElse(false));
+        if (!joined) {
+            return;
+        }
+        Field id = fields.get(ID_KEY);
+        for (Field f : fields.values()) {
+            TypeDeclaration<?> owner = declaredIn.get(f);
+            if (f == id || owner == null || owner == loc.type() || fieldTables.containsKey(f)) {
+                continue;
+            }
+            // フィールドを書いたクラスから子の側へたどって、いちばん近いエンティティのテーブルに入る
+            int at = -1;
+            for (int i = 0; i < chain.size(); i++) {
+                if (chain.get(i).type() == owner) {
+                    at = i;
+                }
+            }
+            for (int i = at; i > 0; i--) {
+                if (annotation(chain.get(i).type().getAnnotations(), "Entity").isPresent()) {
+                    fieldTables.put(f, read(chain.get(i)).table());
+                    break;
+                }
+            }
+        }
+    }
+
+    /** フィールドが入る、エンティティの主なテーブルとは別のテーブル。主なテーブルに入るなら null */
+    public String tableOf(Field f) {
+        return fieldTables.get(f);
     }
 
     /** 親のエンティティが継承の SINGLE_TABLE（既定）なら、そのテーブル。そうでなければ null */
@@ -571,7 +623,9 @@ public final class JpaEntities {
                 if (name == null || annotation(m.getAnnotations(), "Transient").isPresent()) {
                     continue;
                 }
-                put(out, field(m.getAnnotations(), name, m.getType(), loc.unit(), ctx), m.getAnnotations());
+                Field f = field(m.getAnnotations(), name, m.getType(), loc.unit(), ctx);
+                declaredIn.put(f, loc.type());
+                put(out, f, m.getAnnotations());
             }
             return;
         }
@@ -580,8 +634,9 @@ public final class JpaEntities {
                 continue;
             }
             for (VariableDeclarator v : fd.getVariables()) {
-                put(out, field(fd.getAnnotations(), v.getNameAsString(), v.getType(), loc.unit(), ctx),
-                        fd.getAnnotations());
+                Field f = field(fd.getAnnotations(), v.getNameAsString(), v.getType(), loc.unit(), ctx);
+                declaredIn.put(f, loc.type());
+                put(out, f, fd.getAnnotations());
             }
         }
     }
@@ -722,7 +777,12 @@ public final class JpaEntities {
         String column = annotation(anns, "Column").flatMap(a -> JavaMapperReader.member(a, "name"))
                 .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank()).orElse(physical(name));
         // @ElementCollection などの要素のコレクションは、ほかのテーブルに入る
-        return new Field(name, collection ? null : column, null, collection, false, null, null, null, null, null);
+        Field f = new Field(name, collection ? null : column, null, collection, false, null, null, null, null, null);
+        // @Column(table = "user_detail") は、@SecondaryTable に書いたほかのテーブルの列
+        annotation(anns, "Column").flatMap(a -> JavaMapperReader.member(a, "table"))
+                .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank())
+                .ifPresent(secondary -> fieldTables.put(f, secondary));
+        return f;
     }
 
     /** @JoinTable の joinColumns か inverseJoinColumns に書いた、1 つめの @JoinColumn の name。無ければ null */
@@ -815,11 +875,32 @@ public final class JpaEntities {
         return List.of(idColumn(e));
     }
 
-    /** エンティティの行の列（埋め込みのクラスの列と、ManyToOne などの外部キーの列を含む） */
+    /**
+     * エンティティの主なテーブルの行の列（埋め込みのクラスの列と、ManyToOne などの外部キーの列を含む）。継承の JOINED
+     * の親のテーブルと @SecondaryTable のテーブルの列は {@link #otherTables} で返す
+     */
     public List<String> columns(Entity e) {
         Map<String, Field> fields = new LinkedHashMap<>(e.fields());
         fields.remove(ID_KEY);
+        fields.values().removeIf(f -> fieldTables.containsKey(f));
         return columns(fields);
+    }
+
+    /** 継承の JOINED の親のテーブルと @SecondaryTable のテーブルの列。テーブルごとに、主キーの列を除いて返す */
+    public Map<String, List<String>> otherTables(Entity e) {
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Field> f : e.fields().entrySet()) {
+            String table = f.getKey().equals(ID_KEY) ? null : fieldTables.get(f.getValue());
+            if (table != null) {
+                List<String> cols = out.computeIfAbsent(table, k -> new ArrayList<>());
+                for (String c : columns(Map.of(f.getKey(), f.getValue()))) {
+                    if (!cols.contains(c)) {
+                        cols.add(c);
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     private List<String> columns(Map<String, Field> fields) {

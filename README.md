@@ -99,7 +99,7 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 
 | 書き方 | 扱い |
 |---|---|
-| `@Entity`、`@Table`、`@Column`、`@JoinColumn`、`@JoinTable` | テーブルと列の名前を読む。`@MappedSuperclass` と、`SINGLE_TABLE` の継承の親クラスのフィールドも読む。`@Embedded` と `@Embeddable` のフィールドは、埋め込んだエンティティの列にする。`@Transient` と `static` のフィールドは列にしない。JPA の規則と同じく、`@Id` を getter に書いたエンティティ（と `@Access(AccessType.PROPERTY)` のクラス）は、`getTitle()` や `isActive()` の getter のアノテーションで列を決める |
+| `@Entity`、`@Table`、`@Column`、`@JoinColumn`、`@JoinTable` | テーブルと列の名前を読む。`@MappedSuperclass` と、継承の親クラスのフィールドも読む。`JOINED` の継承では、親のクラスに書いたフィールドを親のテーブルの列にし、そのテーブルを主キーで結合する。`@SecondaryTable` と `@Column(table = ...)` の列も同じく、そのテーブルの列にする。`@Embedded` と `@Embeddable` のフィールドは、埋め込んだエンティティの列にする。`@Transient` と `static` のフィールドは列にしない。JPA の規則と同じく、`@Id` を getter に書いたエンティティ（と `@Access(AccessType.PROPERTY)` のクラス）は、`getTitle()` や `isActive()` の getter のアノテーションで列を決める |
 | テーブルと列の名前を書かないとき | 読み込むフォルダに Spring Boot の設定ファイル（application.properties や application.yml）があれば、Spring Boot の既定の規則で `userName` を `user_name` にする。設定ファイルに `PhysicalNamingStrategyStandardImpl` を書いたときと、設定ファイルが無いときは、クラスとフィールドの名前のままにする。テーブルの名前をこの規則で決めたときは、どちらの規則を使ったかを「注意」に表示する |
 | `@Query` の JPQL | エンティティをテーブルに、`u.name` のようなフィールドを列に書き換える。`u.department.name` のように関連をたどる式は、JPA の決まりのとおり、関連のテーブルを INNER JOIN でつなぐ（メソッドの名前から作るクエリでは LEFT JOIN でつなぐ。Spring Data JPA は、null にできる関連を LEFT JOIN でつなぐ）。`JOIN u.roles r` のような関連の JOIN は、`@JoinColumn` の列か、`@ManyToMany` の中間のテーブルでつなぐ。`mappedBy` を書かない `@OneToMany` に `@JoinColumn` を書いたときは、関連先のテーブルのその列でつなぐ。中間のテーブルの名前を書いていなければ、Spring Boot の規則では「テーブル_フィールド」（`owners_clubs`）、そうでなければ「テーブル_テーブル」にする。`JOIN FETCH` の `FETCH`、`SELECT new Dto(...)` のクラス名は取り除く。Hibernate で書ける埋め込みのフィールドの結合（`LEFT JOIN FETCH c.billing cb`）は取り除き、`cb.country` のような式は元のテーブルの列でつなぐ。`Order` のように JPQL のキーワードと同じ名前のエンティティも読む。値が 1 つの埋め込みのクラスと比べる式（`o.customer = ?1`）は、その列と比べる。`IS EMPTY` は `IS NULL` に、`MEMBER OF` は `=` に書き換えて構文解析する。このとき関連のテーブルは文のテーブルに入らないので、「注意」に表示する。`like %:name%` のように Spring Data が値に % を付けて渡す書き方は、% を外して構文解析する |
 | `@Query(nativeQuery = true)` | SQL をそのまま使う。Hibernate の `{h-schema}` は外す。`countQuery` に書いた SQL も、同じ文の SQL として検索とテーブルの対象にする |
@@ -166,7 +166,7 @@ mapper も JPA も使わず、JDBC や Spring の `JdbcTemplate` に SQL を渡�
 次のものはまだ読みません。
 
 - 引数で受け取った SQL や、ファイルから読んだ SQL のように、ソースから値の分からない文字列。呼んでいる所を警告に出す
-- R2DBC の `DatabaseClient` と、jOOQ のように Java のコードで SQL を組み立てるライブラリ
+- jOOQ のように、Java のコードで SQL を組み立てるライブラリ（R2DBC の `DatabaseClient` の `sql` に渡した文字列は、上の表のとおり読む）
 
 ## 起動と終了
 

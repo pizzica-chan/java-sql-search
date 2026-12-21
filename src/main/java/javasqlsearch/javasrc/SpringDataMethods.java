@@ -116,6 +116,15 @@ public final class SpringDataMethods {
         String byId = String.join(" AND ", ids.stream().map(c -> c + " = ?").toList());
         String byIdAliased = String.join(" AND ", ids.stream().map(c -> "x." + c + " = ?").toList());
         String inIds = ids.size() == 1 ? "x." + ids.get(0) + " IN (?)" : byIdAliased;
+        Map<String, List<String>> others = entities.otherTables(e);
+        // 継承の JOINED の親のテーブルと @SecondaryTable のテーブルは、主キーで結合して読む
+        StringBuilder from = new StringBuilder(t).append(" x");
+        int n = 0;
+        for (String other : others.keySet()) {
+            String a = "x" + (++n);
+            from.append(" JOIN ").append(other).append(' ').append(a).append(" ON ").append(String.join(" AND ",
+                    ids.stream().map(c -> a + "." + c + " = x." + c).toList()));
+        }
         List<String> sqls = new ArrayList<>();
         List<String> notes = new ArrayList<>();
         boolean dynamic = interfaces.stream().anyMatch(DYNAMIC_SOURCES::contains);
@@ -134,12 +143,21 @@ public final class SpringDataMethods {
                 if (!sets.isEmpty()) {
                     sqls.add("UPDATE " + t + " SET " + String.join(", ", sets) + " WHERE " + byId);
                 }
+                others.forEach((other, c) -> {
+                    List<String> all = new ArrayList<>(ids);
+                    c.stream().filter(col -> !ids.contains(col)).forEach(all::add);
+                    sqls.add(insert(other, all));
+                    if (all.size() > ids.size()) {
+                        sqls.add("UPDATE " + other + " SET " + String.join(", ", all.subList(ids.size(), all.size())
+                                .stream().map(col -> col + " = ?").toList()) + " WHERE " + byId);
+                    }
+                });
                 joinTables(e, entities, sqls, notes, true);
                 notes.add("Spring Data JPA の save は、新しいエンティティなら INSERT を、そうでなければ UPDATE を実行します。"
                         + "その前に主キーで SELECT することもあります。cascade を書いた関連のエンティティの書き込みは入っていません。");
             }
             case "findById", "getOne", "getById", "getReferenceById" -> {
-                sqls.add("SELECT x.* FROM " + t + " x WHERE " + byIdAliased);
+                sqls.add("SELECT x.* FROM " + from + " WHERE " + byIdAliased);
                 elementSelects(e, entities, sqls, notes);
                 if (!method.equals("findById")) {
                     notes.add("Spring Data JPA は、エンティティの値を初めて読むときに SELECT を実行します。");
@@ -147,25 +165,26 @@ public final class SpringDataMethods {
             }
             case "existsById" -> sqls.add("SELECT COUNT(*) FROM " + t + " x WHERE " + byIdAliased);
             case "findAllById" -> {
-                sqls.add("SELECT x.* FROM " + t + " x WHERE " + inIds);
+                sqls.add("SELECT x.* FROM " + from + " WHERE " + inIds);
                 elementSelects(e, entities, sqls, notes);
             }
             case "findAll", "findOne", "findBy" -> {
-                sqls.add("SELECT x.* FROM " + t + " x");
+                sqls.add("SELECT x.* FROM " + from);
                 elementSelects(e, entities, sqls, notes);
                 if (dynamic) {
                     notes.add(dynamicNote);
                 }
             }
             case "count", "exists" -> {
-                sqls.add("SELECT COUNT(*) FROM " + t + " x");
+                sqls.add("SELECT COUNT(*) FROM " + from);
                 if (dynamic) {
                     notes.add(dynamicNote);
                 }
             }
             case "deleteById", "delete", "deleteAllById", "deleteAll" -> {
                 sqls.add("DELETE FROM " + t + " WHERE " + byId);
-                sqls.add("SELECT x.* FROM " + t + " x WHERE " + byIdAliased);
+                others.keySet().forEach(other -> sqls.add("DELETE FROM " + other + " WHERE " + byId));
+                sqls.add("SELECT x.* FROM " + from + " WHERE " + byIdAliased);
                 joinTables(e, entities, sqls, notes, false);
                 notes.add("Spring Data JPA は、削除するエンティティを読んでから 1 件ずつ削除します。"
                         + "cascade を書いた関連のエンティティの削除は入っていません。");
@@ -176,10 +195,19 @@ public final class SpringDataMethods {
             case "update" -> {
                 List<String> sets = entities.columns(e).stream().filter(c -> !ids.contains(c)).map(c -> c + " = ?")
                         .toList();
-                if (sets.isEmpty()) {
+                if (!sets.isEmpty()) {
+                    sqls.add("UPDATE " + t + " SET " + String.join(", ", sets));
+                }
+                others.forEach((other, c) -> {
+                    List<String> otherSets = c.stream().filter(col -> !ids.contains(col)).map(col -> col + " = ?")
+                            .toList();
+                    if (!otherSets.isEmpty()) {
+                        sqls.add("UPDATE " + other + " SET " + String.join(", ", otherSets));
+                    }
+                });
+                if (sqls.isEmpty()) {
                     return null;
                 }
-                sqls.add("UPDATE " + t + " SET " + String.join(", ", sets));
                 notes.add("Specification を渡す update（Spring Data JPA 4）は、UpdateSpecification に書いた列を更新します。"
                         + "書いた列は読まないので、主キーのほかのすべての列を更新する列の候補にしています。条件に書いた列は入っていません。");
             }
@@ -194,6 +222,8 @@ public final class SpringDataMethods {
             }
             case "deleteInBatch", "deleteAllInBatch", "deleteAllByIdInBatch" -> {
                 sqls.add("DELETE FROM " + t + " WHERE " + (ids.size() == 1 ? ids.get(0) + " IN (?)" : byId));
+                others.keySet().forEach(other -> sqls.add("DELETE FROM " + other + " WHERE "
+                        + (ids.size() == 1 ? ids.get(0) + " IN (?)" : byId)));
                 if (method.equals("deleteAllInBatch")) {
                     sqls.add("DELETE FROM " + t);
                     notes.add("引数を渡さない deleteAllInBatch は、テーブルのすべての行を 1 つの DELETE で削除します。");
