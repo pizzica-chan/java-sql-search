@@ -13,7 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * javax.sql.DataSource だけを import したファイルで、var に入れた Connection と、つないだ式で受けた Connection か
- * Statement に渡した SQL も、JDBC の文にすることを確かめる
+ * Statement に渡した SQL も、JDBC の文にすることを確かめる。JdbcTemplate の batchUpdate に並べた SQL は 1 つずつ文にする
  */
 class JdbcConnectionVarTest {
 
@@ -45,5 +45,31 @@ class JdbcConnectionVarTest {
             tables.merge(s.callers().get(0).method(), s.tables(), (a, b) -> a + " / " + b);
         }
         assertEquals("{ItemDao.byVar=items(R), ItemDao.chained=carts(D) / stock(U)}", tables.toString());
+    }
+
+    @Test
+    void batchUpdateWithSeveralSqls() throws Exception {
+        // JdbcTemplate の batchUpdate に並べた SQL は、つなげずに 1 つずつ文にする
+        Path p = dir.resolve("d/BatchDao.java");
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, """
+                package d;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                public class BatchDao {
+                    private JdbcTemplate jdbcTemplate;
+                    private static final String CLEAR = "DELETE FROM logs";
+                    public void reset() {
+                        jdbcTemplate.batchUpdate(new String[] {"DELETE FROM carts", "UPDATE stock SET n = 0"});
+                        jdbcTemplate.batchUpdate("DELETE FROM items", CLEAR);
+                    }
+                }
+                """, StandardCharsets.UTF_8);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        TreeMap<String, String> tables = new TreeMap<>();
+        for (SqlStatement s : r.statements()) {
+            tables.put(s.id(), s.tables());
+        }
+        assertEquals("{reset@7-1=carts(D), reset@7-2=stock(U), reset@8-1=items(D), reset@8-2=logs(D)}",
+                tables.toString());
     }
 }

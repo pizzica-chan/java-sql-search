@@ -81,8 +81,9 @@ public final class MapperScanner {
     private record Mapper(Path file, String relativePath, String namespace, XNode root, String[] lines) {
     }
 
+    /** otherJvm は読まない Groovy と Scala のソース */
     private record Files3(List<Path> xml, List<Path> java, List<Path> properties, List<String> failed,
-                          List<Path> kotlin) {
+                          List<Path> kotlin, List<Path> otherJvm) {
         List<Path> all() {
             List<Path> all = new ArrayList<>(xml);
             all.addAll(java);
@@ -116,6 +117,12 @@ public final class MapperScanner {
             warnings.add("Kotlin のソース（.kt）が " + files.kotlin().size() + " 個あります（"
                     + root.relativize(files.kotlin().get(0)) + (files.kotlin().size() > 1 ? " ほか" : "")
                     + "）。Kotlin のソースは読まないので、その中に書いた mapper の SQL と、mapper の呼び出しは、"
+                    + "一覧、呼び出し元、影響範囲に出ません");
+        }
+        if (!files.otherJvm().isEmpty()) {
+            warnings.add("Groovy か Scala のソース（.groovy、.scala）が " + files.otherJvm().size() + " 個あります（"
+                    + root.relativize(files.otherJvm().get(0)) + (files.otherJvm().size() > 1 ? " ほか" : "")
+                    + "）。これらのソースは読まないので、その中に書いた mapper の SQL と、mapper の呼び出しは、"
                     + "一覧、呼び出し元、影響範囲に出ません");
         }
 
@@ -748,6 +755,7 @@ public final class MapperScanner {
         List<Path> java = new ArrayList<>();
         List<Path> properties = new ArrayList<>();
         List<Path> kotlin = new ArrayList<>();
+        List<Path> otherJvm = new ArrayList<>();
         List<String> failed = new ArrayList<>();
         // シンボリックリンクのフォルダとファイルもたどる。リンクが輪になっていれば visitFileFailed で警告に出す。
         // リンクの先がフォルダの中のほかの場所と同じなら、同じファイルを 2 回読まないように、あとから見つけたほうを読まない
@@ -781,6 +789,7 @@ public final class MapperScanner {
                 }
                 String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
                 boolean read = name.endsWith(".xml") || name.endsWith(".java") || name.endsWith(".kt")
+                        || name.endsWith(".groovy") || name.endsWith(".scala")
                         || name.endsWith(".properties")
                         || (name.startsWith("application") || name.startsWith("bootstrap"))
                                 && (name.endsWith(".yml") || name.endsWith(".yaml"));
@@ -823,6 +832,8 @@ public final class MapperScanner {
                     java.add(file);
                 } else if (name.endsWith(".kt")) {
                     kotlin.add(file);
+                } else if (name.endsWith(".groovy") || name.endsWith(".scala")) {
+                    otherJvm.add(file);
                 } else if (name.endsWith(".properties")
                         || (name.startsWith("application") || name.startsWith("bootstrap"))
                                 && (name.endsWith(".yml") || name.endsWith(".yaml"))) {
@@ -842,7 +853,8 @@ public final class MapperScanner {
         java.sort(byName);
         properties.sort(byName);
         kotlin.sort(byName);
-        return new Files3(xml, java, properties, failed, kotlin);
+        otherJvm.sort(byName);
+        return new Files3(xml, java, properties, failed, kotlin, otherJvm);
     }
 
     private static final Set<String> SHIFT_JIS_NAMES = Set.of("Shift_JIS", "windows-31j");

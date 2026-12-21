@@ -883,3 +883,34 @@
   - 条件演算子の分岐がつないだ式（`(f ? svc.lambdaQuery() : w.eq(...)).apply(...)`）だと、Wrapper かを決めていなかった。分岐もつないだ式として見る
   - 直さないもの:
     - 文字列のリテラルに MyBatis-Plus のパッケージの名前を書いただけのファイルも、名前を書いたファイルとする。推定をやめる側に倒れるだけで、漏れにはならない
+
+## 2026-12-22 外部の全体デバッグ（3dbb89a）の指摘への対応
+
+- 観点: 調べ漏れ、画面の古い応答、打ち切りの知らせ、遅さ
+- 範囲: 3dbb89a の全体デバッグで出た指摘。指摘ごとに、直す前のコードで再現するテストを書いてから直した。画面は動かして確かめていない（`app.js` は構文と、色付けの速さを node で確かめた）
+- モデル: claude-opus-5-5（エフォート: 不明）
+- 結果:
+  - 検索が 0 件か誤りで選択を消しても、待っている詳細の応答を捨てていなかった。遅れて返った前の文の詳細を表示し、コピーもその文にしていた（`app.js`）
+  - CRUD 表、列の使われ方の表、ファイルの一覧は、ほかのタブで読み込み直したあとの応答も表示していた。`/api/files` は正しくない正規表現で、すべての文を一致したものとして数えていた（`app.js`、`WebServer`、`WebServerTest`）
+  - `@jakarta.persistence.Entity` のようにパッケージから書いた JPA の注釈のエンティティと名前付きクエリを、ファイルを選ぶ段階で落としていた（`JpaEntities`、`JpaQueryReader`、`JpaQueryTest`）
+  - `var c = ds.getConnection()` と `ds.getConnection().prepareStatement(sql)` に渡した SQL を読んでいなかった。`javax.sql` だけを import したファイルも読んでいなかった（`JdbcQueryReader`、`JdbcConnectionVarTest`）
+  - `Function<String, UserMapper>` の `apply(x)`、`CompletableFuture<UserMapper>` の `join()` と `thenAccept(m -> ...)` で受けた mapper の呼び出しを、呼び出し元と呼び出しの木に入れていなかった（`Declarations`、`FutureAndFunctionTypeTest`）
+  - 同じ変数を何度も使う式（`s1 = s0 + s0; s2 = s1 + s1; ...`）の評価が倍々に増え、30 段で 30 秒ほどかかった。たどる回数と値の長さに上限を設けた（`ExprEvaluator`、`ExprBudgetTest`）
+  - `REPLACE INTO` の列を記録せず、`TRUNCATE TABLE a, b` は最後のテーブルだけにしていた。`CREATE VIEW` のビューを読む、MySQL の `DROP INDEX ... ON t` の t を落とす、`RENAME TABLE` の両方を読む、としていた（`ColumnUsages`、`SqlAnalyzer`、`SqlAnalyzerTest`）
+  - 影響範囲の CSV に、経路とメソッドの上限でたどるのをやめたことを書いていなかった（`ImpactJson`、`ImpactCsvTest`）
+  - 定義の候補を 50 個で黙って打ち切っていた。全体の数を返して、画面に残りの数を書く（`CallGraph`、`WebServer`、`app.js`、README）
+  - コマンドラインで `--regex` を検索語のあとに書くと、空白を含む語を引用符で囲んでいた（`Cli`、`CliTest`）
+  - 条件を組み立てる画面で `col:users.` を読み戻すと `col:users.*` に変わっていた（`app.js`）
+  - Java の色付けで、文字列ごとにファイルの終わりまでエスケープを探していた。2 万行で 3.6 秒かかっていたのが 0.07 秒になった（`app.js`）
+  - Spring の XML のコメントに `<mapper ...>` と書くと、mapper と読み違えて bean を読まなかった（`MapperScanner`、`FileFormatsTest`）
+  - CSV の出力と警告の画面は、ほかのタブで読み込み直したあとでも前の結果のまま出していた（`WebServer`、`app.js`、`WebServerTest`）
+  - JdbcTemplate の `batchUpdate` に並べた SQL を空白でつないで 1 つの文にしていた。SQL ごとに文にする（`JdbcQueryReader`、`JdbcConnectionVarTest`）
+  - Groovy と Scala のソースを、警告を出さずに読んでいなかった（`MapperScanner`、`FileFormatsTest`）
+  - 芋道、RuoYi-Vue-Plus、JeecgBoot、サンプルの文と呼び出し元の数は、直す前と同じだった
+  - 直さないもの:
+    - 自前のジェネリックな型をつないだ式と、ジェネリックなメソッドの戻り値の型。型引数を置き換える処理が要り、`Declarations` の作りを変えるので、別に直す
+    - 長い `append` のつなぎ（約 35 回より多いもの）。深さの上限はスタックがあふれるのを防ぐためのもので、超えた部分は値の決まらない部分として注記に出る
+    - 引数の数が違う呼び出しも、同じ名前の mapper のメソッドの呼び出し元にすること。親のインターフェースや default のメソッドの多重定義を見落とすと漏れになるので、候補として残す
+    - DDL の列（`ALTER TABLE ... ADD COLUMN` など）。列の使われ方の表は句ごとの表で、DDL の列を入れる句が無い
+    - `application.properties` を ISO-8859-1 で読むこと。MyBatis と同じ読み方で、Spring Boot に合わせるかはバージョンごとの読み方を確かめてから決める
+    - YAML の 1 行に書いた文書と `!!map`、ほかのクラスの定数で書いた文の id、深い入れ子の StackOverflowError。まだ確かめていない

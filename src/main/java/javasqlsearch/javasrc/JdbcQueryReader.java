@@ -11,6 +11,7 @@ import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.type.UnknownType;
 import java.nio.file.Path;
@@ -322,7 +323,51 @@ public final class JdbcQueryReader {
 
     private void readCall(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, Kind kind,
                           List<ResolvedStatement> out, List<String> unreadable) {
-        Expression arg = call.getArgument(0);
+        List<Expression> batch = batchSqls(call, kind);
+        if (batch.size() > 1) {
+            // batchUpdate("INSERT ...", "DELETE ...") と batchUpdate(new String[] {...}) は、SQL ごとに文にする。
+            // つなげると、どの SQL も構文解析できない
+            for (int i = 0; i < batch.size(); i++) {
+                readSql(file, lines, unit, call, kind, batch.get(i), "-" + (i + 1), out, unreadable);
+            }
+            return;
+        }
+        readSql(file, lines, unit, call, kind, call.getArgument(0), "", out, unreadable);
+    }
+
+    /**
+     * JdbcTemplate の batchUpdate に並べて渡した SQL（可変長の引数か、配列の初期値）。ほかの呼び出しと、
+     * SQL を 1 つだけ渡す batchUpdate(sql, args) は空
+     */
+    private List<Expression> batchSqls(MethodCallExpr call, Kind kind) {
+        if (kind != Kind.SPRING || !call.getNameAsString().equals("batchUpdate")) {
+            return List.of();
+        }
+        Expression first = call.getArgument(0);
+        if (first instanceof com.github.javaparser.ast.expr.ArrayCreationExpr a && a.getInitializer().isPresent()) {
+            return a.getInitializer().get().getValues();
+        }
+        if (first instanceof com.github.javaparser.ast.expr.ArrayInitializerExpr init) {
+            return init.getValues();
+        }
+        if (call.getArguments().size() < 2) {
+            return List.of();
+        }
+        // batchUpdate(String... sql) の可変長の引数。batchUpdate(sql, List<Object[]>) の 2 つめは SQL ではない
+        TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
+        MethodDeclaration method = call.findAncestor(MethodDeclaration.class).orElse(null);
+        CompilationUnit unit = call.findCompilationUnit().orElse(null);
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
+        boolean allSql = call.getArguments().stream().allMatch(x -> x instanceof StringLiteralExpr
+                || x instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr
+                || x instanceof NameExpr && SQL_WORD.matcher(evaluator.eval(x, ctx).trim()).find());
+        evaluator.takeGuessed();
+        evaluator.takeBranched();
+        return allSql ? call.getArguments() : List.of();
+    }
+
+    private void readSql(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, Kind kind,
+                         Expression arg, String idSuffix, List<ResolvedStatement> out, List<String> unreadable) {
         if (arg instanceof LambdaExpr || arg instanceof com.github.javaparser.ast.expr.MethodReferenceExpr
                 || arg instanceof com.github.javaparser.ast.expr.ObjectCreationExpr) {
             // JdbcTemplate の update(PreparedStatementCreator) や execute(ConnectionCallback) に渡したコールバック。
@@ -369,7 +414,7 @@ public final class JdbcQueryReader {
         if (variants.size() > 1) {
             notes.add(ExprEvaluator.ifBranchesNote(variants.size()));
         }
-        add(file, lines, unit, call, variants, notes, out);
+        add(file, lines, unit, call, idSuffix, variants, notes, out);
     }
 
     /**
@@ -412,15 +457,16 @@ public final class JdbcQueryReader {
     }
 
     /** 呼んだ場所を namespace と id と呼び出し元にした文を作る */
-    private void add(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, List<String> variants,
-                     List<String> notes, List<ResolvedStatement> out) {
+    /** idSuffix は、1 つの呼び出しから SQL を 2 つ以上作るときに、文の id の後ろに付ける番号（-1、-2） */
+    private void add(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, String idSuffix,
+                     List<String> variants, List<String> notes, List<ResolvedStatement> out) {
         int line = call.getBegin().map(p -> p.line).orElse(1);
         int endLine = call.getEnd().map(p -> p.line).orElse(line);
         TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
         String methodName = call.findAncestor(CallableDeclaration.class).map(c -> c.getNameAsString()).orElse("<init>");
         String sql = variants.get(0);
         String namespace = type == null ? "" : JavaMapperReader.namespace(unit, type);
-        String id = methodName + "@" + line;
+        String id = methodName + "@" + line + idSuffix;
         ResolvedStatement s = new ResolvedStatement(file, sources.relative(file), namespace, id,
                 JpaQueryReader.statementType(sql), "", SqlStatement.Source.JDBC, line, endLine,
                 new SqlResolver.Resolved(sql, sql, variants), JavaMapperReader.extract(lines, line, endLine), notes);
@@ -473,7 +519,7 @@ public final class JdbcQueryReader {
             notes.add("Spring の SimpleJdbcCall の " + call.getNameAsString() + " で、ストアドプロシージャ " + qualified
                     + " を呼びます。プロシージャの中で使うテーブルは分かりません。");
         }
-        add(file, lines, unit, call, List.of(SqlText.format(sql)), notes, out);
+        add(file, lines, unit, call, "", List.of(SqlText.format(sql)), notes, out);
     }
 
     /** テーブル、列、プロシージャの名前に使える文字だけか（値の分からない ${式} を除く） */

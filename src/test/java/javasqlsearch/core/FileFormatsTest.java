@@ -126,4 +126,14 @@ class FileFormatsTest {
         LoadResult r = MapperScanner.load(dir, null, false);
         assertEquals(1, r.xmlBeans().size(), r.warnings().toString());
     }
+
+    @Test
+    void groovyAndScalaSourcesAreWarned() throws Exception {
+        // 読まない Groovy と Scala のソースがあれば、Kotlin と同じく警告に出す
+        Files.writeString(dir.resolve("Dao.groovy"), "class Dao {}", StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve("Repo.scala"), "class Repo", StandardCharsets.UTF_8);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("Groovy か Scala のソース（.groovy、.scala）が 2 個")),
+                r.warnings().toString());
+    }
 }
