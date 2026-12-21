@@ -1599,9 +1599,7 @@ public final class VariableTracer {
             return format(m);
         }
         boolean stringType = s.equals("String") || s.equals("java.lang.String");
-        if (stringType && name.equals("join") && m.getArguments().size() == 2
-                && (m.getArgument(1) instanceof StringLiteralExpr
-                        || m.getArgument(1) instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr)) {
+        if (stringType && name.equals("join") && m.getArguments().size() == 2 && singleString(m.getArgument(1))) {
             // String.join("_", "only_table") のように、可変長の引数が 1 つなら、その値のまま
             return eval(m.getArgument(1));
         }
@@ -2000,5 +1998,25 @@ public final class VariableTracer {
 
     private static long position(Node n) {
         return n.getBegin().map(p -> p.line * 100000L + p.column).orElse(0L);
+    }
+
+    /**
+     * String.join の 2 つめの引数が文字列 1 つか（リテラル、+ でつないだ式、String と宣言した変数）。
+     * リストや配列を渡す形と見分ける
+     */
+    private static boolean singleString(Expression e) {
+        while (e instanceof com.github.javaparser.ast.expr.EnclosedExpr en) {
+            e = en.getInner();
+        }
+        if (e instanceof StringLiteralExpr || e instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr
+                || e instanceof com.github.javaparser.ast.expr.BinaryExpr b
+                        && b.getOperator() == com.github.javaparser.ast.expr.BinaryExpr.Operator.PLUS) {
+            return true;
+        }
+        if (e instanceof NameExpr n) {
+            String type = new Declarations().declaredType(n, n.getNameAsString(), false);
+            return "String".equals(type) || "java.lang.String".equals(type);
+        }
+        return false;
     }
 }

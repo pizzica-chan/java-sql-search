@@ -68,6 +68,11 @@ public final class SearchQuery {
                 return new ColumnGlob(null, globToPattern(v), false);
             }
             String table = v.substring(0, dot);
+            if (table.equals("?")) {
+                // ?.email は どのテーブルの列かが決まらない列（列の使われ方の表の「?.email」の行）。1 文字の
+                // テーブルの名前には一致させない
+                return new ColumnGlob(Pattern.compile("\\?"), globToPattern(v.substring(dot + 1)), false);
+            }
             return new ColumnGlob(globToPattern(table), globToPattern(v.substring(dot + 1)),
                     table.indexOf('*') >= 0 || table.indexOf('?') >= 0);
         }
@@ -226,6 +231,95 @@ public final class SearchQuery {
             }
         }
         return new SearchQuery(options, includes, excludes, filters, highlights);
+    }
+
+    /**
+     * 絞り込みの条件のつもりで書いたらしいが、条件として読めない語と、値の打ち間違いの案内。col@foo: の句の名前、
+     * table: の空の値、source: と parse: と called: の決まった値のほかの値。案内が無ければ空。
+     * 句と値の打ち間違いは、案内が無いと 0 件になる理由が分からない
+     */
+    public static List<String> problems(String query, Mode mode) {
+        List<String> out = new ArrayList<>();
+        if (query == null || mode == Mode.REGEX) {
+            return out;
+        }
+        for (String term : tokenize(query.trim())) {
+            String t = term.startsWith("-") ? term.substring(1) : term;
+            int colon = t.indexOf(':');
+            if (colon <= 0) {
+                continue;
+            }
+            String kind = t.substring(0, colon).toLowerCase(Locale.ROOT);
+            String value = t.substring(colon + 1);
+            if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+                value = value.substring(1, value.length() - 1);
+            }
+            int at = kind.indexOf('@');
+            String base = at >= 0 ? kind.substring(0, at) : kind;
+            if (at >= 0 && COLUMN_KINDS.contains(base)) {
+                List<String> bad = new ArrayList<>();
+                for (String c : kind.substring(at + 1).split(",", -1)) {
+                    if (!CLAUSE_KINDS.containsKey(c.trim())) {
+                        bad.add(c.trim().isEmpty() ? "（空）" : c.trim());
+                    }
+                }
+                if (!bad.isEmpty()) {
+                    out.add("「" + term + "」の @ のあとの " + String.join("、", bad) + " は句の名前ではないので、この語は"
+                            + "条件にせず、SQL の中の文字として探しています。句の名前は "
+                            + String.join("、", CLAUSE_KINDS.keySet()) + " です（例: col@where,order:users.email）。");
+                    continue;
+                }
+            } else if (at >= 0 || !FILTER_KINDS.contains(kind) && !CLAUSE_KINDS.containsKey(kind)) {
+                continue;
+            }
+            List<String> values = java.util.Arrays.stream(value.split("\\|")).map(String::trim)
+                    .filter(v -> !v.isEmpty()).toList();
+            if (values.isEmpty()) {
+                out.add("「" + term + "」に値が無いので、この語は条件にせず、SQL の中の文字として探しています。"
+                        + "「:」のあとに名前を書きます（どれでもよいときは * と書きます）。");
+                continue;
+            }
+            List<String> allowed = allowedValues(kind);
+            if (allowed.isEmpty()) {
+                continue;
+            }
+            List<String> bad = values.stream().filter(v -> !allowed.contains(v.toLowerCase(Locale.ROOT))).toList();
+            if (!bad.isEmpty()) {
+                out.add("「" + term + "」の " + String.join("、", bad) + " に一致する文はありません。" + kind + ": の値は "
+                        + String.join("、", allowed) + " のどれかです。");
+            } else if (allowed.size() == 2
+                    && values.stream().map(v -> v.toLowerCase(Locale.ROOT)).distinct().count() == 2) {
+                out.add("「" + term + "」は、どの文にも当てはまるので、絞り込みません。");
+            }
+        }
+        return out;
+    }
+
+    /** 決まった値だけを書く条件の、その値。どの値でも書ける条件は空 */
+    private static List<String> allowedValues(String kind) {
+        return switch (kind) {
+            case "source" -> {
+                List<String> list = new ArrayList<>(List.of("mybatis"));
+                for (SqlStatement.Source s : SqlStatement.Source.values()) {
+                    list.add(s.keyword());
+                }
+                list.addAll(List.of("anno", "mp", "java"));
+                yield list;
+            }
+            case "parse" -> List.of("ok", "ng");
+            case "called" -> List.of("yes", "no");
+            default -> List.of();
+        };
+    }
+
+    /**
+     * 語の「:」の前が絞り込みの条件の名前か（col@where: のような句の指定も含む）。値は見ない。
+     * 先頭の - は条件に合わない文を探す印として除く
+     */
+    public static boolean conditionName(String term) {
+        String t = term.startsWith("-") ? term.substring(1) : term;
+        int colon = t.indexOf(':');
+        return colon > 0 && parseFilter(t.substring(0, colon + 1) + "x", false) != null;
     }
 
     private static Filter parseFilter(String term, boolean negate) {
@@ -668,7 +762,7 @@ public final class SearchQuery {
             if (c == '"') {
                 quoted = !quoted;
                 current.append(c);
-            } else if (Character.isWhitespace(c) && !quoted) {
+            } else if (isSeparator(c) && !quoted) {
                 if (current.length() > 0) {
                     terms.add(current.toString());
                     current.setLength(0);
@@ -686,6 +780,14 @@ public final class SearchQuery {
             terms.add(current.toString());
         }
         return terms;
+    }
+
+    /**
+     * 語を区切る空白か。画面（JavaScript の \\s）と同じく、改行しない空白（NBSP）と全角の空白でも区切る。
+     * Java の Character.isWhitespace は NBSP を空白としない
+     */
+    static boolean isSeparator(char c) {
+        return Character.isWhitespace(c) || Character.isSpaceChar(c) || c == '\uFEFF';
     }
 
     /**

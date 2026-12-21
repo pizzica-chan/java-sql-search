@@ -131,4 +131,35 @@ class JdbcConnectionVarTest {
         assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("JDBC、JdbcTemplate")
                 && w.contains("MixedDao.java:9")), r.warnings()::toString);
     }
+
+    @Test
+    void batchUpdateWithTrailingUnknownArgument() throws Exception {
+        // 2 つめから先に SQL のリテラルが無くても、String を返す自分のメソッドと String のフィールドは SQL として読む。
+        // SQL か SQL の引数か分からない値は、1 つめだけを文にして警告に出す
+        Path p = dir.resolve("d/TailDao.java");
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, """
+                package d;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                public class TailDao {
+                    private JdbcTemplate jdbcTemplate;
+                    private String clear = "DELETE FROM c2";
+                    private String makeSql() { return "DELETE FROM b2"; }
+                    public void run(Helper h) {
+                        jdbcTemplate.batchUpdate("DELETE FROM b1", makeSql());
+                        jdbcTemplate.batchUpdate("DELETE FROM c1", this.clear);
+                        jdbcTemplate.batchUpdate("DELETE FROM d1", h.unknown());
+                    }
+                }
+                """, StandardCharsets.UTF_8);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        TreeMap<String, String> tables = new TreeMap<>();
+        for (SqlStatement s : r.statements()) {
+            tables.put(s.id(), s.tables());
+        }
+        assertEquals("{run@10=d1(D), run@8-1=b1(D), run@8-2=b2(D), run@9-1=c1(D), run@9-2=c2(D)}",
+                tables.toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("JdbcTemplate の batchUpdate")
+                && w.contains("TailDao.java:10")), r.warnings()::toString);
+    }
 }

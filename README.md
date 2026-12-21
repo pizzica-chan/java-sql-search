@@ -155,7 +155,7 @@ mapper も JPA も使わず、JDBC や Spring の `JdbcTemplate` に SQL を渡�
 | 書き方 | 扱い |
 |---|---|
 | `java.sql` の `Connection` の `prepareStatement`、`prepareCall` と、`Statement` の `executeQuery`、`executeUpdate`、`execute`、`addBatch` | 渡した文字列を SQL にする。`ps.executeQuery()` のように引数の無い呼び出しは、`prepareStatement` で読んだので数えない |
-| Spring の `JdbcTemplate`、`NamedParameterJdbcTemplate` の `query`、`queryForObject`、`queryForList`、`update`、`batchUpdate`、`execute` など | 最初の引数の文字列を SQL にする。`:name` のパラメーターもそのまま読む。`JdbcDaoSupport` の `getJdbcTemplate()` から呼んだものも読む |
+| Spring の `JdbcTemplate`、`NamedParameterJdbcTemplate` の `query`、`queryForObject`、`queryForList`、`update`、`batchUpdate`、`execute` など | 最初の引数の文字列を SQL にする。`:name` のパラメーターもそのまま読む。`JdbcDaoSupport` の `getJdbcTemplate()` から呼んだものも読む。`batchUpdate("DELETE ...", "UPDATE ...")` のように並べた SQL は 1 つずつ文にする。2 つめから先に、SQL か SQL の引数か分からない値を渡しているときは、1 つめだけを文にして警告に出す |
 | Spring の `JdbcClient` の `sql`、R2DBC の `DatabaseClient` の `sql` | 渡した文字列を SQL にする |
 | Spring の `SimpleJdbcInsert` と `SimpleJdbcCall` の `execute`、`executeAndReturnKey` など | SQL を書かないので、変数に入れたところ（フィールドの初期値か、コンストラクターなどでの代入）で呼んだ `withTableName`、`withSchemaName`、`usingColumns`、`withProcedureName` から、Spring が作る SQL を推定する。`usingColumns` が無ければ、INSERT の列は実行するときに決まるので入らない（「注意」に表示する）。テーブルの名前が分からないときは警告に出す |
 | `jdbcTemplate.update(con -> con.prepareStatement(sql, ...), keyHolder)` | 型を書かないラムダの引数を `Connection` として、`prepareStatement` に渡した SQL を読む |
@@ -288,7 +288,7 @@ SQL の中の改行や連続する空白は 1 つの空白として扱うので�
 
 一覧の上の「テーブル（CRUD）」を押すと、検索に一致した文が使うテーブルの表に切り替わります。C / R / U / D の列はそのテーブルを作る・読む・更新する・削除する文の数です。数を押すと `update:users` のような条件を検索欄に足して、SQL の一覧に戻ります。列の見出しを押すと並び順が変わります。
 
-MySQL の `UPDATE users u JOIN orders o ON ... SET total = 1` のように、SET の列にテーブルの名前を付けていない文は、どのテーブルを更新するかが SQL だけでは決まりません。調べ漏れを出さないように、この文は UPDATE の後ろに書いたテーブルのどれもが更新する候補として `update:` の検索と CRUD 表の U に数えます。`-update:orders` のように除く条件にしたときは、候補として数えた文も除きます。更新しないテーブルは結合して読むので、R にも数えます。一覧と詳細の札では、候補の操作を枠だけの「U?」で表示し、CRUD 表では、確定した文の数と候補として数えた文の数を分け、`9+1?` のように候補の数のあとに「?」を付けます（すべて候補なら `1?`）。CSV では CRUD 表に候補として数えた文の数の列を足し、SQL の一覧のテーブルの欄に `orders(RU?)` のように「?」を付けて書きます。SET に書いた列もどのテーブルの列かが決まらないので、列の使われ方の表には `?.total` の行として数えます。`set:users.total` のようにテーブルを付けた条件では見つからないので、`set:total` のようにテーブルを付けずに探してください。
+MySQL の `UPDATE users u JOIN orders o ON ... SET total = 1` のように、SET の列にテーブルの名前を付けていない文は、どのテーブルを更新するかが SQL だけでは決まりません。調べ漏れを出さないように、この文は UPDATE の後ろに書いたテーブルのどれもが更新する候補として `update:` の検索と CRUD 表の U に数えます。`-update:orders` のように除く条件にしたときは、候補として数えた文も除きます。更新しないテーブルは結合して読むので、R にも数えます。一覧と詳細の札では、候補の操作を枠だけの「U?」で表示し、CRUD 表では、確定した文の数と候補として数えた文の数を分け、`9+1?` のように候補の数のあとに「?」を付けます（すべて候補なら `1?`）。CSV では CRUD 表に候補として数えた文の数の列を足し、SQL の一覧のテーブルの欄に `orders(RU?)` のように「?」を付けて書きます。SET に書いた列もどのテーブルの列かが決まらないので、列の使われ方の表には `?.total` の行として数えます。`set:users.total` のようにテーブルを付けた条件では見つからないので、`set:total` のようにテーブルを付けずに探してください。`set:?.total` と書くと、どのテーブルの列かが決まらない total の列だけを探します（列の使われ方の表の行を押したときと同じです）。
 
 `${table}` のように `${...}` で受け取る名前の行には「変数」の札を付けます。実際のテーブルの名前ではありません。呼び出し元が渡す値の分かった文は、その値のテーブルの行にも数えます（[`${...}` に入る値](#-に入る値)）。列の使われ方の表の `${...}` の名前の行も同じです。
 

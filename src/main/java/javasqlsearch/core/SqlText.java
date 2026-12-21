@@ -14,6 +14,45 @@ public final class SqlText {
         return dedent(sql, false);
     }
 
+    /** 文の元の記述として切り取る長さの上限。1 行に多くの文を並べたファイルで、文ごとに長い行を写さないようにする */
+    static final int MAX_SOURCE_LENGTH = 20_000;
+
+    /**
+     * 文の元の記述を、ファイルの行から切り取る。
+     *
+     * @param startColumn 始めの行で切り取りを始める位置（0 から数える）。行の始めからなら -1
+     * @param endColumn   終わりの行で切り取りを終える位置（その位置の文字は含めない）。行の終わりまでなら -1
+     */
+    public static String source(String[] lines, int startLine, int startColumn, int endLine, int endColumn) {
+        int first = Math.max(1, startLine);
+        int last = Math.min(endLine, lines.length);
+        StringBuilder sb = new StringBuilder();
+        for (int i = first; i <= last; i++) {
+            String line = lines[i - 1];
+            int to = i == last && endColumn >= 0 ? Math.min(endColumn, line.length()) : line.length();
+            int from = 0;
+            if (i == first && startColumn > 0 && startColumn < to && !line.substring(0, startColumn).isBlank()) {
+                // 同じ行の前にほかの文があるときは、その文を除き、行の字下げだけを残す
+                int indent = 0;
+                while (indent < startColumn && Character.isWhitespace(line.charAt(indent))) {
+                    indent++;
+                }
+                sb.append(line, 0, indent);
+                from = startColumn;
+            }
+            if (i > first) {
+                sb.append('\n');
+            }
+            sb.append(line, from, Math.max(from, to));
+            if (sb.length() > MAX_SOURCE_LENGTH) {
+                sb.setLength(MAX_SOURCE_LENGTH);
+                sb.append("\n（長いので、ここまでを表示しています）");
+                break;
+            }
+        }
+        return dedent(sb.toString());
+    }
+
     /** 行末の空白と、全行に共通する字下げを取り除く。空行は残す。 */
     public static String dedent(String text) {
         return dedent(text, true);

@@ -745,7 +745,19 @@ final class Declarations {
         if (m.getScope().isEmpty() || !ELEMENT_GETTERS.contains(name) && !FUNCTION_CALLS.contains(name)) {
             return null;
         }
-        List<Type> args = typeArguments(declaredTypeNode(m.getScope().get()));
+        // future.exceptionally(...).join() のように、結果の型を変えないメソッドをつないだ式は、元の変数の型で決める
+        Expression scope = m.getScope().get();
+        for (int depth = 0; depth < 20; depth++) {
+            if (scope instanceof EnclosedExpr en) {
+                scope = en.getInner();
+            } else if (scope instanceof MethodCallExpr s && s.getScope().isPresent()
+                    && SAME_ELEMENT.contains(s.getNameAsString())) {
+                scope = s.getScope().get();
+            } else {
+                break;
+            }
+        }
+        List<Type> args = typeArguments(declaredTypeNode(scope));
         if (FUNCTION_CALLS.contains(name)) {
             return args.isEmpty() ? null : typeName(args.get(args.size() - 1));
         }

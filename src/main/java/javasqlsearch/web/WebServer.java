@@ -397,6 +397,7 @@ final class WebServer {
         m.put("all", list.size());
         m.put("typeCounts", typeCounts);
         m.put("truncated", total > hits.size());
+        m.put("problems", SearchQuery.problems(params.getOrDefault("q", ""), options(params).mode()));
         m.put("hits", hits);
         return m;
     }

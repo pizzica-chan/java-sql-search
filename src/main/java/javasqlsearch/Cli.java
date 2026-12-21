@@ -48,9 +48,19 @@ final class Cli {
     private Cli() {
     }
 
-    /** 空白を含む引数は、1 つの語として探すように引用符で囲む（正規表現のときはそのまま）。 */
-    private static String quoteIfSpaced(String a, SearchQuery.Mode mode) {
-        return a.contains(" ") && !a.startsWith("\"") && mode != SearchQuery.Mode.REGEX ? "\"" + a + "\"" : a;
+    /**
+     * 空白を含む引数は 1 つの語として探すように引用符で囲む。絞り込みの条件（table:my table）は値だけを囲む。
+     * 引用符を書いた引数（table:"my table"）と、正規表現のときはそのまま
+     */
+    static String quoteIfSpaced(String a, SearchQuery.Mode mode) {
+        if (!a.contains(" ") || a.contains("\"") || mode == SearchQuery.Mode.REGEX) {
+            return a;
+        }
+        if (SearchQuery.conditionName(a)) {
+            int colon = a.indexOf(':');
+            return a.substring(0, colon + 1) + "\"" + a.substring(colon + 1) + "\"";
+        }
+        return "\"" + a + "\"";
     }
 
     static int run(String[] args) throws Exception {
@@ -129,6 +139,9 @@ final class Cli {
         } catch (PatternSyntaxException e) {
             System.err.println("正規表現が正しくありません: " + e.getDescription());
             return 2;
+        }
+        for (String p : SearchQuery.problems(String.join(" ", quoted), mode)) {
+            System.err.println("検索語: " + p);
         }
 
         // ${...} の値もたどる。FROM ${table} の文を、呼び出し元が渡す値（table:sales）でも探せるようにするため

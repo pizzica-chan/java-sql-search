@@ -26,4 +26,6 @@ public class VSvc {
     public void c16() { m.byTable(String.format("log_%d", 2024), 1); }
     public void c19() { m.byTable(String.join("_", "sales", "2025"), 1); }
     public void c20() { m.byTable(String.join("_", "only_table"), 1); }
+    public void c21() { String one = "one_var"; m.byTable(String.join("_", one), 1); }
+    public void c22() { m.byTable(String.join("_", "a" + "_plus"), 1); }
 }

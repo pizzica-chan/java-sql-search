@@ -14,6 +14,9 @@ public final class XNode {
     private final List<XNode> children;
     private final int startLine;
     private int endLine;
+    /** 開始タグの終わりの列と、終了タグの終わりの列（SAX の列。1 から数え、タグの後ろの文字を指す）。分からなければ 0 */
+    private int startColumn;
+    private int endColumn;
 
     private XNode(String name, String text, Map<String, String> attributes, int startLine) {
         this.name = name;
@@ -80,5 +83,18 @@ public final class XNode {
 
     void setEndLine(int endLine) {
         this.endLine = endLine;
+    }
+
+    public int startColumn() {
+        return startColumn;
+    }
+
+    public int endColumn() {
+        return endColumn;
+    }
+
+    void setColumns(int startColumn, int endColumn) {
+        this.startColumn = startColumn;
+        this.endColumn = endColumn;
     }
 }

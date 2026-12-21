@@ -1,5 +1,6 @@
 package javasqlsearch.javasrc;
 
+import com.github.javaparser.Position;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
@@ -194,7 +195,7 @@ public final class JavaMapperReader {
         addMethodNotes(method, notes);
         return new ResolvedStatement(file, sources.relative(file), namespace, method.getNameAsString(), sqlType,
                 databaseId, SqlStatement.Source.ANNOTATION, start, line(method, false), resolved,
-                extract(lines, start, line(method, false)), notes);
+                extract(lines, method), notes);
     }
 
     /** MyBatis と同じく、「<script>」で始まる値は XML の動的 SQL として、それ以外は ${...} だけを置き換える。 */
@@ -254,7 +255,7 @@ public final class JavaMapperReader {
         int end = line(method, false);
         String location = sources.relative(file) + ":" + start;
         List<String> notes = new ArrayList<>();
-        StringBuilder raw = new StringBuilder(extract(lines, start, end));
+        StringBuilder raw = new StringBuilder(extract(lines, method));
 
         Optional<Expression> typeExpr = member(a, "type").or(() -> member(a, "value"));
         String sql = "";
@@ -305,9 +306,8 @@ public final class JavaMapperReader {
                             + (branched ? BRANCHED_NOTE : ""));
                     String[] providerLines = sources.text(p.file()).split("\\r\\n|\\n|\\r", -1);
                     int ps = line(body, true);
-                    int pe = line(body, false);
                     raw.append("\n\n// ---- Provider: ").append(sources.relative(p.file())).append(':').append(ps)
-                            .append(" ----\n").append(extract(providerLines, ps, pe));
+                            .append(" ----\n").append(extract(providerLines, body));
                 }
             }
         }
@@ -461,10 +461,25 @@ public final class JavaMapperReader {
     }
 
     static String extract(String[] lines, int start, int end) {
-        List<String> list = new ArrayList<>();
-        for (int i = Math.max(1, start); i <= Math.min(end, lines.length); i++) {
-            list.add(lines[i - 1]);
+        return SqlText.source(lines, start, -1, end, -1);
+    }
+
+    /**
+     * メソッドの元の記述（アノテーションを含む）。1 行にほかのメソッドも並べたファイルでは、このメソッドの所だけを
+     * 切り取る。JavaParser の列は 1 から数え、終わりの列はその文字を含む
+     */
+    static String extract(String[] lines, MethodDeclaration m) {
+        Position begin = m.getBegin().orElse(null);
+        for (AnnotationExpr a : m.getAnnotations()) {
+            Position p = a.getBegin().orElse(null);
+            if (p != null && (begin == null || p.isBefore(begin))) {
+                begin = p;
+            }
         }
-        return SqlText.dedent(String.join("\n", list));
+        Position end = m.getEnd().orElse(null);
+        if (begin == null || end == null) {
+            return extract(lines, line(m, true), line(m, false));
+        }
+        return SqlText.source(lines, begin.line, begin.column - 1, end.line, end.column);
     }
 }

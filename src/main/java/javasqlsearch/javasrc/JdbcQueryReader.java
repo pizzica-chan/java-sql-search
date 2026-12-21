@@ -127,9 +127,13 @@ public final class JdbcQueryReader {
     /** 呼び出しの種類（Spring の型か java.sql の型か） */
     private enum Kind { JDBC, SPRING, CLIENT, R2DBC_CLIENT, SIMPLE_INSERT, SIMPLE_CALL }
 
+    /** batchUpdate の 2 つめから先が SQL か分からない所（ファイル:行） */
+    private final List<String> unsureBatches = new ArrayList<>();
+
     public List<ResolvedStatement> read(List<Path> javaFiles) {
         List<ResolvedStatement> out = new ArrayList<>();
         List<String> unreadable = new ArrayList<>();
+        unsureBatches.clear();
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             // 親クラスのフィールドの jdbcTemplate を使うだけのファイルは、import が無い
@@ -172,6 +176,11 @@ public final class JdbcQueryReader {
             if (out.size() > before) {
                 files++;
             }
+        }
+        if (!unsureBatches.isEmpty()) {
+            warn.accept("JdbcTemplate の batchUpdate の 2 つめから先に、SQL か SQL の引数か分からない値を渡している所が "
+                    + unsureBatches.size() + " か所あります（" + JpaQueryReader.places(unsureBatches)
+                    + "）。1 つめの SQL だけを文にしました。2 つめから先が SQL なら、そのテーブルと列は検索と CRUD 表に出ません");
         }
         if (!unreadable.isEmpty()) {
             warn.accept("JDBC、JdbcTemplate、R2DBC の DatabaseClient などに値の分からない文字列を SQL として渡している所と、"
@@ -323,7 +332,7 @@ public final class JdbcQueryReader {
 
     private void readCall(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, Kind kind,
                           List<ResolvedStatement> out, List<String> unreadable) {
-        List<Expression> batch = batchSqls(call, kind);
+        List<Expression> batch = batchSqls(file, call, kind);
         if (batch != null && batch.isEmpty()) {
             // batchUpdate(new String[] {}) は何も実行しない
             return;
@@ -343,7 +352,7 @@ public final class JdbcQueryReader {
      * JdbcTemplate の batchUpdate に並べて渡した SQL（可変長の引数か、配列の初期値）。batchUpdate でないか、
      * SQL を 1 つだけ渡す batchUpdate(sql, args) なら null
      */
-    private List<Expression> batchSqls(MethodCallExpr call, Kind kind) {
+    private List<Expression> batchSqls(Path file, MethodCallExpr call, Kind kind) {
         if (kind != Kind.SPRING || !call.getNameAsString().equals("batchUpdate")) {
             return null;
         }
@@ -370,7 +379,14 @@ public final class JdbcQueryReader {
         evaluator.takeGuessed();
         evaluator.takeBranched();
         boolean nonString = call.getArguments().stream().anyMatch(this::isNonStringArgument);
-        return sqlAfterFirst && !nonString ? call.getArguments() : null;
+        if (sqlAfterFirst && !nonString) {
+            return call.getArguments();
+        }
+        if (!nonString && isStringArgument(first)) {
+            // batchUpdate("DELETE ...", makeSql()) は、2 つめが SQL でも SQL の引数でも書ける
+            unsureBatches.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
+        }
+        return null;
     }
 
     /** 文字列のリテラルか、+ でつないだ式か、String と宣言した変数か */
@@ -380,11 +396,43 @@ public final class JdbcQueryReader {
                         && b.getOperator() == com.github.javaparser.ast.expr.BinaryExpr.Operator.PLUS) {
             return true;
         }
+        return Boolean.TRUE.equals(stringType(x));
+    }
+
+    /**
+     * 変数、this のフィールド、同じクラスのメソッドの呼び出しの型が String か。String なら true、ほかの型なら false、
+     * 分からなければ null
+     */
+    private Boolean stringType(Expression x) {
+        String name = null;
+        boolean fieldsOnly = false;
         if (x instanceof NameExpr n) {
-            Declarations.Found found = declarations.find(n, n.getNameAsString(), false);
-            return found != null && (found.type().equals("String") || found.type().equals("java.lang.String"));
+            name = n.getNameAsString();
+        } else if (x instanceof com.github.javaparser.ast.expr.FieldAccessExpr f
+                && f.getScope() instanceof com.github.javaparser.ast.expr.ThisExpr) {
+            name = f.getNameAsString();
+            fieldsOnly = true;
         }
-        return false;
+        if (name != null) {
+            Declarations.Found found = declarations.find(x, name, fieldsOnly);
+            String t = found == null ? "" : found.type();
+            return t.isEmpty() || t.equals(Declarations.VAR_UNKNOWN) ? null
+                    : t.equals("String") || t.equals("java.lang.String");
+        }
+        if (x instanceof MethodCallExpr m && (m.getScope().isEmpty()
+                || m.getScope().get() instanceof com.github.javaparser.ast.expr.ThisExpr)) {
+            Set<Boolean> kinds = new java.util.HashSet<>();
+            m.findAncestor(TypeDeclaration.class).ifPresent(type -> {
+                for (Object o : type.getMethodsByName(m.getNameAsString())) {
+                    MethodDeclaration d = (MethodDeclaration) o;
+                    if (d.getParameters().size() == m.getArguments().size()) {
+                        kinds.add(d.getType().asString().matches("(java\\.lang\\.)?String"));
+                    }
+                }
+            });
+            return kinds.size() == 1 ? kinds.iterator().next() : null;
+        }
+        return null;
     }
 
     /**
@@ -407,13 +455,7 @@ public final class JdbcQueryReader {
         if (x instanceof com.github.javaparser.ast.expr.CastExpr c) {
             return !c.getType().asString().matches("(java\\.lang\\.)?String");
         }
-        if (x instanceof NameExpr n) {
-            Declarations.Found found = declarations.find(n, n.getNameAsString(), false);
-            String t = found == null ? "" : found.type();
-            return !t.isEmpty() && !t.equals(Declarations.VAR_UNKNOWN) && !t.equals("String")
-                    && !t.equals("java.lang.String");
-        }
-        return false;
+        return Boolean.FALSE.equals(stringType(x));
     }
 
     private void readSql(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, Kind kind,

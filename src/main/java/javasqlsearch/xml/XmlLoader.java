@@ -91,6 +91,10 @@ public final class XmlLoader {
             return locator == null ? 0 : locator.getLineNumber();
         }
 
+        private int column() {
+            return locator == null ? 0 : Math.max(0, locator.getColumnNumber());
+        }
+
         @Override
         public void startElement(String uri, String localName, String qName, Attributes atts) {
             flushText();
@@ -99,6 +103,7 @@ public final class XmlLoader {
                 map.put(atts.getQName(i), atts.getValue(i));
             }
             XNode node = XNode.element(qName, map, line());
+            node.setColumns(column(), 0);
             if (stack.isEmpty()) {
                 root = node;
             } else {
@@ -112,6 +117,7 @@ public final class XmlLoader {
             flushText();
             XNode node = stack.pop();
             node.setEndLine(line());
+            node.setColumns(node.startColumn(), column());
         }
 
         @Override

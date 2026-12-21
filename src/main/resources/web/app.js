@@ -37,6 +37,7 @@ const ui = {
   loading: false,       // 読み込みの進み具合を読んでいる途中か
   searchQ: null,        // 最後に送った検索の語
   searchGaps: null,     // 検索の結果に入っていない文の数（「ここに入っていません」の注記）
+  searchProblems: [],   // 条件の句や値の打ち間違いの案内（サーバーの SearchQuery.problems）
   impact: null,         // 影響範囲の結果
   impactQuery: null,    // 影響範囲を調べた語
   builder: null,        // 「条件を組み立てる」のダイアログの条件
@@ -520,6 +521,9 @@ async function renderTableHint(q) {
     return;
   }
   if ($('opt-word').checked) return;
+  // 「どれかの語」で探すときに語を table: の条件にすると、ほかの語とのどれかではなく、ほかの語とすべてを満たす文になり、
+  // ボタンの文言と違う結果になる
+  if (currentMode() === 'any' && includeTerms(q).length > 1) return;
   await ensureSchema();
   if (!ui.schema || q !== ui.searchQ) return;
   const names = ui.schema.tables.map((t) => t.name);
@@ -697,8 +701,10 @@ async function loadColumns() {
 }
 
 /** 「?.列」はテーブルが決まらない列。絞り込みの条件では、列の名前だけで探す */
+// 列の使われ方の表の行の名前を、col: の値にする。「?.email」は、サーバーがどのテーブルの列かが決まらない列だけに
+// 一致させるので、そのまま渡す（列の名前だけにすると、テーブルの決まった email の列も数え、表の件数と食い違う）
 function columnFilterValue(name) {
-  return name.startsWith('?.') ? name.slice(2) : name;
+  return name;
 }
 
 function renderColumns() {
@@ -1432,16 +1438,20 @@ function describeCondition(c) {
   // users|accounts は「users か accounts」と読む
   // 空欄と「*」は、どれかのテーブルや列
   const any = (v) => v.trim() === '*' ? '' : v.trim();
-  const table = any(c.table).split('|').join(' か ');
+  // table:users| のように空の選択肢があっても、「users か  テーブル」にしない（サーバーも空の選択肢を読まない）
+  const choices = (v) => any(v).split('|').map((x) => x.trim()).filter((x) => x).join(' か ');
+  const table = choices(c.table);
   // table:* や col:* のように * と書いたときは、空欄と違って条件を書き終えている
   const star = c.table.trim() === '*' || (c.target === 'col' && c.col.trim() === '*');
   if (c.target === 'table') {
     if (table) return `${table} テーブル${OP_PHRASES[c.op]}`;
     return c.op === 'table' && !star ? '' : `どれかのテーブル${OP_PHRASES[c.op]}`;
   }
-  const col = any(c.col).split('|').join(' か ');
+  const col = choices(c.col);
   if (!table && !col && !c.clauses.length && !star) return '';
-  const target = table ? `${table} テーブルの${col ? ` ${col} 列` : 'どれかの列'}` : col ? `${col} 列` : 'どれかの列';
+  // ?.email の「?」は、どのテーブルの列かが決まらない列
+  const target = table === '?' ? `どのテーブルか決まらない${col ? ` ${col} 列` : '列'}`
+    : table ? `${table} テーブルの${col ? ` ${col} 列` : 'どれかの列'}` : col ? `${col} 列` : 'どれかの列';
   const ks = CLAUSE_KEYS.filter((k) => c.clauses.includes(k)).map((k) => CLAUSE_NAMES[k]);
   const where = ks.length === 0 ? '' : ks.length === 1 ? withParticle(ks[0], 'で') : `${ks.join('・')} のどれかで`;
   return `${target}を${/^[A-Za-z]/.test(where) ? ' ' : ''}${where}使う`;
@@ -1644,7 +1654,10 @@ async function countBuilder(seq) {
     }
     const filled = conditions.filter((c) => conditionToken(c)).length;
     const label = !q ? 'すべての文' : filled > 1 || ui.builder.kept.length ? 'すべての条件に合う文' : '条件に合う文';
-    $('b-count').textContent = `${label}: ${all.total} 件`;
+    // 行ごとの件数も合わせた件数も、検索欄の下で選んだ文の種類の絞り込みを含めて数える
+    const off = TYPES.filter((ty) => typeChip(ty).getAttribute('aria-pressed') !== 'true');
+    $('b-count').textContent = `${label}: ${all.total} 件`
+      + (off.length ? `（行ごとの件数も、文の種類 ${off.join('・')} を除いて数えています）` : '');
     $('b-count').classList.toggle('zero', all.total === 0);
   } catch (e) {
     // 正規表現の検索を時間の上限で打ち切ったときは、そのことを件数の代わりに出す
@@ -1758,7 +1771,10 @@ function isFilterTerm(term) {
   if (colon <= 0 || colon === t.length - 1) return false;
   const kind = t.slice(0, colon).toLowerCase();
   const at = kind.indexOf('@');
-  return at >= 0 ? SYNTAX.columnKinds.includes(kind.slice(0, at)) : FILTER_KINDS.has(kind);
+  // col@foo: のように句の名前でないものを書いた語は、サーバーも条件にせず文字として探す
+  return at >= 0 ? SYNTAX.columnKinds.includes(kind.slice(0, at))
+    && kind.slice(at + 1).split(',').every((c) => Object.prototype.hasOwnProperty.call(SYNTAX.clauseKinds, c.trim()))
+    : FILTER_KINDS.has(kind);
 }
 
 function renderResults(r) {
@@ -1770,6 +1786,7 @@ function renderResults(r) {
   }
   $('result-summary').textContent = `${r.total} 件 / 全 ${r.all} 件`;
   ui.searchGaps = r.gaps;
+  ui.searchProblems = r.problems || [];
   renderResultsGap();
   setStatus($('q').value.trim() ? `「${$('q').value.trim()}」に一致する文: ${r.total} 件` : `すべての文: ${r.total} 件`);
 
@@ -4851,6 +4868,8 @@ function renderResultsGap() {
   const calledNo = (ui.searchQ || '').trim().split(/\s+/)
     .some((t) => ['called:no', '-called:yes'].includes(t.toLowerCase()));
   if (calledNo) parts.push(el('div', { text: `呼び出し元が見つからない文の一覧です。${CALLERS_NONE_NOTE}` }));
+  // 条件の句や値の打ち間違い。案内が無いと、0 件になった理由が分からない
+  for (const p of ui.searchProblems || []) parts.push(el('div', { class: 'problem', text: p }));
   box.replaceChildren(...parts);
   box.hidden = !parts.length;
 }
