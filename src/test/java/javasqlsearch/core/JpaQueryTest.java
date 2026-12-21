@@ -185,6 +185,20 @@ class JpaQueryTest {
     }
 
     @Test
+    void qualifiedAnnotations() throws Exception {
+        // import せずにパッケージから書いた注釈（@jakarta.persistence.Entity）のエンティティと名前付きクエリも読む
+        write("d/Order.java", "package d;\n"
+                + "@jakarta.persistence.Entity @jakarta.persistence.Table(name = \"orders\")\n"
+                + "@jakarta.persistence.NamedQuery(name = \"Order.open\",\n"
+                + "  query = \"select o from Order o where o.open = true\")\n"
+                + "public class Order { @jakarta.persistence.Id private Long id; private boolean open; }");
+        repository("@Query(\"select o from Order o\") List<Order> orders();");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("orders(R)", tables(r, "orders"));
+        assertEquals("orders(R)", statement(r, "d.Order.open").tables());
+    }
+
+    @Test
     void withoutSpringBootNamesStayAsWritten() throws Exception {
         Files.delete(dir.resolve("src/main/resources/application.properties"));
         repository("@Query(\"select u.displayName from User u join u.roles r\") List<String> names();");

@@ -135,7 +135,8 @@ public final class JpaQueryReader {
         List<JavaSources.TypeLocation> repositories = new ArrayList<>();
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
-            boolean namedQuery = text.contains("@Named") && text.contains("persistence");
+            // @jakarta.persistence.NamedQuery のようにパッケージから書いた注釈もあるので、@ を付けずに探す
+            boolean namedQuery = text.contains("Named") && text.contains("persistence");
             // 共通のリポジトリ（BaseRepository など）だけを継承したリポジトリは、Spring Data の名前を書かない
             boolean repository = text.contains("interface")
                     && (text.contains("springframework.data") || text.contains("Repository"));

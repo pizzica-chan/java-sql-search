@@ -757,7 +757,9 @@ final class WebServer {
         try {
             query = query(params);
         } catch (PatternSyntaxException e) {
+            // 正しくない正規表現は、どの文にも一致しないものとして数え、検索の一覧と同じく誤りを返す
             query = null;
+            m.put("error", "正規表現が正しくありません: " + e.getDescription());
         }
         Map<String, int[]> counts = new java.util.TreeMap<>(WebServer::compareNatural);
         // 文の無いファイルも、文の数を 0 にして並べる
@@ -768,7 +770,7 @@ final class WebServer {
         for (SqlStatement s : snap.result().statements()) {
             int[] c = counts.computeIfAbsent(s.relativePath(), k -> new int[2]);
             c[0]++;
-            if (query == null || query.matches(s)) {
+            if (query != null && query.matches(s)) {
                 c[1]++;
             }
         }

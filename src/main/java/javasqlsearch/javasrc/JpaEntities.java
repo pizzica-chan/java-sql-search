@@ -128,8 +128,9 @@ public final class JpaEntities {
         List<JavaSources.TypeLocation> entities = new ArrayList<>();
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
-            if (!text.contains("persistence") || !(text.contains("@Entity") || text.contains("@Embeddable")
-                    || text.contains("@MappedSuperclass"))) {
+            // @jakarta.persistence.Entity のようにパッケージから書いた注釈もあるので、@ を付けずに探す
+            if (!text.contains("persistence") || !(text.contains("Entity") || text.contains("Embeddable")
+                    || text.contains("MappedSuperclass"))) {
                 continue;
             }
             Optional<CompilationUnit> unit;

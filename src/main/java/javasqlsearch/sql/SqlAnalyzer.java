@@ -508,7 +508,17 @@ public final class SqlAnalyzer {
                 addOp(writes, upsert.getTable(), Op.C, aliases);
                 addOp(writes, upsert.getTable(), Op.U, aliases);
             } else if (st instanceof Truncate tr) {
-                addOp(writes, tr.getTable(), Op.D, aliases);
+                // TRUNCATE TABLE a, b のように並べた名前（getTable は最後の名前だけ）
+                List<Table> truncated = tr.getTables() != null && !tr.getTables().isEmpty()
+                        ? tr.getTables() : List.of(tr.getTable());
+                names = new LinkedHashSet<>(names);
+                for (Table t : truncated) {
+                    if (t != null) {
+                        names.add(t.getFullyQualifiedName());
+                        addOp(writes, t, Op.D, aliases);
+                        repeatedWrites.add(t);
+                    }
+                }
             } else if (st instanceof CreateTable ct) {
                 // CREATE TABLE a AS SELECT ...（一時テーブルを作る SQL）
                 addOp(writes, ct.getTable(), Op.C, aliases);

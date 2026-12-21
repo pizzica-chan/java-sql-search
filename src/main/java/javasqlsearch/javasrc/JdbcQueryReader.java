@@ -55,6 +55,10 @@ public final class JdbcQueryReader {
             "CallableStatement");
     private static final Set<String> JDBC_METHODS = Set.of("prepareStatement", "prepareCall", "executeQuery",
             "executeUpdate", "executeLargeUpdate", "execute", "addBatch");
+    /** Connection か Statement を返す JDBC のメソッドと、その型（DataSource の getConnection など） */
+    private static final Map<String, String> JDBC_RETURNS = Map.of("getConnection", "Connection",
+            "createStatement", "Statement", "prepareStatement", "PreparedStatement", "prepareCall",
+            "CallableStatement");
     /** Spring の型と、SQL を最初の引数に受け取るメソッド */
     private static final Set<String> SPRING_TYPES = Set.of("JdbcTemplate", "JdbcOperations",
             "NamedParameterJdbcTemplate", "NamedParameterJdbcOperations", "SimpleJdbcTemplate");
@@ -128,8 +132,9 @@ public final class JdbcQueryReader {
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             // 親クラスのフィールドの jdbcTemplate を使うだけのファイルは、import が無い
-            if (!(text.contains("java.sql") || text.contains("jdbc") || text.contains("Jdbc")
-                    || text.contains("DatabaseClient"))) {
+            // javax.sql.DataSource だけを import して getConnection() で接続を受けるファイルもある
+            if (!(text.contains("java.sql") || text.contains("javax.sql") || text.contains("jdbc")
+                    || text.contains("Jdbc") || text.contains("DatabaseClient"))) {
                 continue;
             }
             Optional<CompilationUnit> unit;
@@ -219,6 +224,9 @@ public final class JdbcQueryReader {
         } else if (scope instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr) {
             name = f.getNameAsString();
             fieldsOnly = true;
+        } else if (scope instanceof MethodCallExpr m && JDBC_RETURNS.containsKey(m.getNameAsString())) {
+            // ds.getConnection().prepareStatement(sql) のように、つないだ式で受けた Connection
+            return JDBC_RETURNS.get(m.getNameAsString());
         } else if (scope instanceof MethodCallExpr m && m.getArguments().isEmpty()
                 && (m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr)) {
             String known = TEMPLATE_GETTERS.get(m.getNameAsString());
@@ -241,7 +249,10 @@ public final class JdbcQueryReader {
             return word.equals("jdbcclient") ? "JdbcClient" : named ? "NamedParameterJdbcTemplate" : "JdbcTemplate";
         }
         String type = found.type();
-        if (type.isEmpty()) {
+        if (type.isEmpty() || type.equals(Declarations.VAR_UNKNOWN)) {
+            type = varOfJdbcCall(scope, name);
+        }
+        if (type == null || type.isEmpty()) {
             type = connectionOfCallback(scope, name);
         }
         return type == null || type.isEmpty() ? null : type.substring(type.lastIndexOf('.') + 1);
@@ -272,6 +283,21 @@ public final class JdbcQueryReader {
      * 型を書かないラムダの引数を、JdbcTemplate のメソッドに渡したコールバックの Connection とする
      * （jdbcTemplate.update(con -&gt; con.prepareStatement(sql, ...), keyHolder) の con）。違えば null
      */
+    /**
+     * var で宣言したローカル変数 name の初期値が、Connection か Statement を返す呼び出し（var c = ds.getConnection()）なら、
+     * その型の単純名。違えば null
+     */
+    private static String varOfJdbcCall(Node at, String name) {
+        CallableDeclaration<?> method = at.findAncestor(CallableDeclaration.class).orElse(null);
+        if (method == null) {
+            return null;
+        }
+        return Declarations.visibleLocal(method, at, name)
+                .flatMap(v -> v.getType().isVarType() ? v.getInitializer() : Optional.empty())
+                .map(i -> i instanceof MethodCallExpr m ? JDBC_RETURNS.get(m.getNameAsString()) : null)
+                .orElse(null);
+    }
+
     private String connectionOfCallback(Node at, String name) {
         Optional<LambdaExpr> lambda = at.findAncestor(LambdaExpr.class);
         while (lambda.isPresent()) {

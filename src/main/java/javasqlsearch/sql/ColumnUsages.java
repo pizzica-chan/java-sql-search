@@ -295,6 +295,23 @@ final class ColumnUsages {
             }
             nodes.add(returning(ins.getReturningClause()));
             scope.resolve(nodes);
+        } else if (st instanceof net.sf.jsqlparser.statement.upsert.Upsert up) {
+            // MySQL の REPLACE INTO t (x) VALUES ... と REPLACE INTO t SET x = ...、H2 などの UPSERT。INSERT と同じに読む
+            Scope scope = new Scope();
+            scope.add(up.getTable());
+            List<Object> nodes = new ArrayList<>();
+            nodes.add(tag(up.getColumns(), Clause.SET));
+            if ((up.getColumns() == null || up.getColumns().isEmpty())
+                    && (up.getUpdateSets() == null || up.getUpdateSets().isEmpty())
+                    && up.getTable() != null && up.getTable().getName() != null) {
+                nodes.add(tag(List.of(allColumns(up.getTable())), Clause.SET));
+            }
+            if (up.getSelect() instanceof Values values) {
+                tag(values.getExpressions(), Clause.VALUE);
+            }
+            sets(up.getUpdateSets(), nodes);
+            sets(up.getDuplicateUpdateSets(), nodes);
+            scope.resolve(nodes);
         } else if (st instanceof Merge merge) {
             Scope scope = new Scope();
             scope.add(merge.getTable());

@@ -149,6 +149,14 @@ class WebServerTest {
     }
 
     @Test
+    void filesWithBrokenRegexCountNoHits() throws Exception {
+        // 正しくない正規表現では、どのファイルにも一致した文を数えず、検索の一覧と同じく誤りを返す
+        String body = get("/api/files?mode=regex&q=" + enc("(abc"), token).body();
+        assertTrue(body.contains("\"error\":\"正規表現が正しくありません"), body);
+        assertTrue(!body.matches("(?s).*\"hits\":[1-9].*"), body);
+    }
+
+    @Test
     void fileFilterMatchesFilesAndFolders() throws Exception {
         String one = get("/api/search?q=" + enc("file:com/example/UserMapper.xml") + "&limit=0", token).body();
         String files = get("/api/files", token).body();

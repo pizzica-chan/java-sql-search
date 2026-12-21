@@ -1,0 +1,49 @@
+package javasqlsearch.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.TreeMap;
+import javasqlsearch.model.LoadResult;
+import javasqlsearch.model.SqlStatement;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * javax.sql.DataSource だけを import したファイルで、var に入れた Connection と、つないだ式で受けた Connection か
+ * Statement に渡した SQL も、JDBC の文にすることを確かめる
+ */
+class JdbcConnectionVarTest {
+
+    @TempDir
+    Path dir;
+
+    @Test
+    void varAndChainedConnections() throws Exception {
+        Path p = dir.resolve("d/ItemDao.java");
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, """
+                package d;
+                import javax.sql.DataSource;
+                public class ItemDao {
+                    private DataSource ds;
+                    public void byVar() throws Exception {
+                        var c = ds.getConnection();
+                        c.prepareStatement("SELECT * FROM items");
+                    }
+                    public void chained() throws Exception {
+                        ds.getConnection().prepareStatement("DELETE FROM carts");
+                        ds.getConnection().createStatement().executeUpdate("UPDATE stock SET n = 0");
+                    }
+                }
+                """, StandardCharsets.UTF_8);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        TreeMap<String, String> tables = new TreeMap<>();
+        for (SqlStatement s : r.statements()) {
+            tables.merge(s.callers().get(0).method(), s.tables(), (a, b) -> a + " / " + b);
+        }
+        assertEquals("{ItemDao.byVar=items(R), ItemDao.chained=carts(D) / stock(U)}", tables.toString());
+    }
+}

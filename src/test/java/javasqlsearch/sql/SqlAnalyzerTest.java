@@ -286,6 +286,17 @@ class SqlAnalyzerTest {
     }
 
     @Test
+    void truncateSeveralTablesAndReplaceColumns() {
+        // TRUNCATE TABLE に並べたテーブルは、どれも削除にする（直す前は最後の 1 つだけ）
+        assertEquals("users(D), orders(D)", analyze("TRUNCATE TABLE users, orders", "DELETE").tablesLabel());
+        // MySQL の REPLACE INTO の列も、INSERT と同じに値を入れる列にする（直す前は列が空）
+        SqlAnalysis replace = analyze("REPLACE INTO users (id, email) VALUES (1, 'a')", "INSERT");
+        assertEquals("{users.id=[SET], users.email=[SET]}", replace.columns().toString());
+        SqlAnalysis set = analyze("REPLACE INTO users SET id = 1, email = 'a'", "INSERT");
+        assertEquals("{users.id=[SET], users.email=[SET]}", set.columns().toString());
+    }
+
+    @Test
     void sameWithNameInSiblingSubqueriesIsUndetermined() {
         SqlAnalysis a = analyze("SELECT x.id FROM (WITH t AS (SELECT id FROM a_t) SELECT t.id FROM t) x "
                 + "JOIN (WITH t AS (SELECT id FROM b_t) SELECT t.id FROM t WHERE t.id > 0) y ON x.id = y.id", "SELECT");

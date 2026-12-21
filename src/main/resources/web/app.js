@@ -598,6 +598,8 @@ async function loadTables() {
     return;
   }
   if (seq !== ui.tablesSeq || r.error) return;
+  // ほかのタブで読み込み直したあとの応答は、前のフォルダの結果の横に出さず、検索からやり直す
+  if (r.generation !== ui.generation) return runSearch();
   ui.crud = r;
   renderTables();
 }
@@ -681,6 +683,7 @@ async function loadColumns() {
     return;
   }
   if (seq !== ui.columnsSeq || r.error) return;
+  if (r.generation !== ui.generation) return runSearch();
   ui.colview = r;
   renderColumns();
 }
@@ -2221,6 +2224,11 @@ async function loadGraphCallers(idx, seq) {
 }
 
 function showDetail(d) {
+  if (!d) {
+    // 選択を消したら、待っている詳細の応答を捨てる。遅れて返った前の文の詳細を表示したり、コピーしたりしない
+    ui.detailSeq++;
+    ui.detail = null;
+  }
   $('detail-empty').hidden = !!d;
   $('detail-body').hidden = !d;
   $('flow-tab').disabled = !d;
@@ -2447,6 +2455,7 @@ async function loadFiles() {
     return;
   }
   if (seq !== filesSeq) return;
+  if (r.generation !== ui.generation) return runSearch();
   ui.files = r.files;
   renderFileTree();
 }
