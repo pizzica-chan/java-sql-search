@@ -406,10 +406,10 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 一覧の上の「影響範囲」を押すと、検索に一致した文を呼び出している Java のメソッドから、呼び出し元を入口までさかのぼった結果を表示します。テーブルや列を変えるときに、影響する API や処理を調べるのに使います。たとえば検索欄に `update:users` と書くと、`users` を更新する文から、その文を使う API までの経路が分かります。
 
 - 入口は次のメソッド。テストは「テストも入口にする」を選んだときだけ表示する
-  - API: `@GetMapping` などを付けたメソッド（クラスの `@RequestMapping` のパスとつないで表示する）、JAX-RS の `@GET` などを付けたメソッド（クラスとメソッドの `@Path` をつなぐ）、サーブレットの `doGet` など
-  - 定期実行: `@Scheduled`、Quartz のジョブの `execute(JobExecutionContext)`
+  - API: `@GetMapping` などを付けたメソッド（クラスの `@RequestMapping` のパスとつないで表示する）、JAX-RS の `@GET` などを付けたメソッド（クラスとメソッドの `@Path` をつなぐ）、サーブレットの `doGet` など。Spring for GraphQL の `@QueryMapping` など、`@ExceptionHandler`、フィルターの `doFilter` と `doFilterInternal`、`HandlerInterceptor` の `preHandle` などもここに入れる。パスに書いた定数は値にし、値が決まらなければ式のまま表示する
+  - 定期実行: `@Scheduled`、XXL-JOB の `@XxlJob`、Quartz のジョブの `execute(JobExecutionContext)`
   - バッチ: Spring Batch の `Tasklet` の `execute`、`ItemReader`、`ItemProcessor`、`ItemWriter` の `read`、`process`、`write`
-  - イベント: `@EventListener`、`@KafkaListener` など
+  - イベント: `@EventListener`、`@KafkaListener` など。`MessageListener` や RocketMQ の `RocketMQListener` を実装したクラスの `onMessage`
   - 起動時: `@PostConstruct`、`CommandLineRunner` と `ApplicationRunner` の `run`、`InitializingBean` の `afterPropertiesSet`
   - `main`、テスト（`@Test` など）
 - 入口を開くと、入口から文までの呼び出しの経路を表示する。経路は文ごとにいちばん短いものを 1 つ表示する。メソッドを押すと、右の欄の「ソース」のタブにそのファイルを表示する。文を押すと、その文を右の欄の「SQL」のタブに表示する
@@ -604,7 +604,7 @@ MyBatis-Plus の型を継承した mapper とサービスのクラスでは、�
 - MyBatis Dynamic SQL の `SqlProviderAdapter` を使う文（MyBatis Generator の MyBatis3DynamicSql で作る `selectMany` など）は、呼び出し元が Java で組み立てた SQL を実行するので、SQL とテーブルを表示しない。「注意」にその旨を表示する
 - 継承元のインターフェースに書いたアノテーションの文は、MyBatis では継承した mapper ごとに `UserMapper.selectAll` のような id で登録されるが、ここでは継承元の namespace の文として 1 つだけ表示する。継承した mapper の型や文字列の id からの呼び出しは、この文の呼び出し元にまとめる
 - iBATIS 2 の SQL マップ（`<sqlMap>` の XML）は読まない。見つけたときは警告に出す
-- mapper XML は XML の宣言の `encoding` の文字コードで読む。UTF-16 のファイルは BOM か先頭の `<` のバイトの並びで見分けて読む。`Shift_JIS` と宣言したファイルは、Windows で書いた機種依存文字（`①`、`㈱` など）も読めるように Windows-31J として読む。Java のソースは UTF-8 として読み、読めなければ Windows-31J として読む
+- mapper XML は XML の宣言の `encoding` の文字コードで読む。UTF-16 のファイルは BOM か先頭の `<` のバイトの並びで見分けて読む。`Shift_JIS` と宣言したファイルは、Windows で書いた機種依存文字（`①`、`㈱` など）も読めるように Windows-31J として読む。UTF-8 と宣言したか宣言の無い mapper XML が UTF-8 として読めないときは、Java のソースと同じ決まりで読み、MyBatis では読めないことを警告に出す。Java のソースは、BOM のある UTF-16 のほかは UTF-8 として読み、読めなければ Windows-31J か EUC-JP として読む
 - Java のソースは、Java 21 までの書き方（パターンの switch、レコードのパターンなど）と、Java 22 の名前の無い変数（`catch (Exception _)`）を読む。解析できないファイルは警告に出し、そのファイルの中の呼び出しは数えない
 - `target`、`build`、`bin`、`out` のフォルダは読まない（ビルドの出力にある mapper のコピーを、二重に読まないため）。ただし、`src` の下にあるもの（`src/main/java/com/example/batch/out` のようなパッケージのフォルダ）は読む。`.git` などのフォルダは読まない。権限が無いなどで開けないフォルダがあれば、警告する
 - 一覧に表示するのは並べ替えた順で先頭の 1,000 件まで。それより多いときは、検索語を足して絞り込むか、CSV に出力する

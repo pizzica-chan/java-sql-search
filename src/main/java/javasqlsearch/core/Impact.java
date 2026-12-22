@@ -70,21 +70,29 @@ public final class Impact {
     private Impact() {
     }
 
+    /** 呼び出しの場所を見分ける文字列。1 行に収まるメソッドは、同じ行にほかのメソッドもあるかもしれないので、番号も付ける */
+    public static String siteKey(CallGraph.Method m, int line) {
+        return m.relativePath() + ":" + line + (m.line() == line && m.endLine() == line ? "#" + m.id() : "");
+    }
+
     /** 文を呼び出している場所。呼び出し元の検索で見つけた場所に、呼び出しの木で見つけた場所を足す */
     public static List<Start> starts(CallGraph graph, SqlStatement s) {
         List<Start> starts = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (Caller c : s.callers()) {
-            CallGraph.Method m = graph.methodAt(c.file(), c.line());
+            CallGraph.Method m = graph.methodAt(c.file(), c.line(), c.method());
             starts.add(new Start(m == null ? -1 : m.id(), c.line(), c.file(), c.relativePath(), c.code(), c.via(),
                     c.note()));
             seen.add(c.relativePath() + ":" + c.line());
+            if (m != null) {
+                seen.add(siteKey(m, c.line()));
+            }
         }
         // 呼び出し元の検索と呼び出しの木は、型の決め方が少し違う（呼び出しの木は static メソッドの呼び出しなども見る）ので、
         // 呼び出しの木で見つけた呼び出しも足す
         for (CallGraph.CallSite c : graph.callsTo(s.namespace(), s.id())) {
             CallGraph.Method m = graph.method(c.from());
-            if (seen.add(m.relativePath() + ":" + c.line())) {
+            if (seen.add(siteKey(m, c.line()))) {
                 starts.add(new Start(m.id(), c.line(), m.file(), m.relativePath(), "", ""));
             }
         }
@@ -94,7 +102,7 @@ public final class Impact {
             for (CallGraph.CallSite c : dot < 0 ? List.<CallGraph.CallSite>of()
                     : graph.callsTo(via.substring(0, dot), via.substring(dot + 1))) {
                 CallGraph.Method m = graph.method(c.from());
-                if (seen.add(m.relativePath() + ":" + c.line())) {
+                if (seen.add(siteKey(m, c.line()))) {
                     starts.add(new Start(m.id(), c.line(), m.file(), m.relativePath(), "", via));
                 }
             }

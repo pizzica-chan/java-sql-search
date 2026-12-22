@@ -1046,3 +1046,20 @@
   - レコードで書いた `@Embeddable` の列を読んでいなかった（`JpaEntities`、`JpaMappingVariantsTest`）
   - Spring Data JDBC で、埋め込みのフィールドを使う `findByDimWidth` の列に prefix が付かず、レコードの `@Transient` の成分を列にしていた（`JpaEntities`、`JpaMappingVariantsTest`）
   - サンプル、RuoYi-Vue-Plus、芋道の結果と、spring-data-examples の文、テーブル、列、呼び出し元は、直す前と同じだった（2 件の注意の文だけが変わった）。芋道の読み込みは 95 秒から 91 秒で、変わらなかった
+
+## 2026-12-22 続きのセルフレビューとデバッグ（926d43d）
+
+- 観点: 影響範囲の入口、文字コード、CSV の中身
+- 範囲: 入口になるメソッドの書き方（36 とおり）、mapper XML の文字コード（12 とおり）、Java のソースの文字コード（5 とおり）、画面の 4 つの表の CSV（件数、列の数、改行、数式になる値、長い値）。芋道と RuoYi-Vue-Plus では、すべての文の影響範囲を直す前と比べた。Markdown の出力は対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 指摘 9 件。すべて直した
+  - UTF-8 と宣言したか宣言の無い Shift_JIS の mapper XML を、警告なしに文字化けさせていた。読める文字コードで読み、MyBatis では読めないことを警告に出す（`MapperScanner`、`EncodingsTest`）
+  - BOM のある UTF-16 の Java のソースを、警告なしに読み飛ばしていた（`JavaSources`、`EncodingsTest`）
+  - EUC-JP の Java のソースを、Windows-31J として読んで文字化けさせていた（`JavaSources`、`EncodingsTest`）
+  - 1 行にいくつものメソッドを書いたファイルで、呼び出し元のメソッドを、その行の最後のメソッドにしていた（`CallGraph`、`Impact`、`FrameworkEntriesTest`）
+  - 同じ行の 2 つのメソッドが同じ文を呼ぶとき、呼び出し元を 1 つだけにしていた（`CallerFinder`、`Impact`、`FrameworkEntriesTest`）
+  - API のパスに書いた定数（`@GetMapping(ApiPaths.USERS)`）を、式のまま表示していた。README には書いていなかった（`CallGraph`、`FrameworkEntriesTest`）
+  - 同じファイルに書いたほかのクラスの定数を、構文木を残さずに読んだファイルでは解決できなかった（`JavaSources`、`FrameworkEntriesTest`）
+  - フィルター、インターセプター、`@ExceptionHandler`、GraphQL、`@XxlJob`、`RocketMQListener` などのメソッドを、呼び出し元が見つからないメソッドにしていた（`CallGraph`、`FrameworkEntriesTest`）
+  - CSV に、Excel の 1 つのセルの上限（32,767 字）を超える SQL を出していた。上限で打ち切り、そのことをセルに書く（`Csv`、`CsvCellTest`）
+  - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道の読み込みの結果は、直す前と同じだった。芋道の影響範囲では、フィルターなど 16 個のメソッドの入口の表示が変わった

@@ -53,6 +53,10 @@ public final class JavaSources {
         this.parser = new JavaParser(config);
     }
 
+    /** {@link #parseOnce} で読んだ構文木に付ける、ファイルの場所 */
+    private static final com.github.javaparser.ast.DataKey<Path> FILE = new com.github.javaparser.ast.DataKey<>() {
+    };
+
     public Path root() {
         return root;
     }
@@ -61,7 +65,7 @@ public final class JavaSources {
         return root.relativize(file).toString();
     }
 
-    /** ソースの文字列。UTF-8 として読めなければ、Windows-31J（Shift_JIS）として読む。 */
+    /** ソースの文字列。文字コードは {@link #decode} で決める。 */
     public String text(Path file) {
         return texts.computeIfAbsent(file, f -> {
             try {
@@ -87,17 +91,56 @@ public final class JavaSources {
         }
     }
 
+    /**
+     * 文字コードを書いていないファイルを文字列にする。BOM のある UTF-16 と、UTF-8 として読めるものはそのとおりに読む。
+     * 読めなければ Windows-31J（Shift_JIS）か EUC-JP として読む
+     */
     public static String decode(byte[] bytes) {
+        if (bytes.length >= 2 && ((bytes[0] & 0xFF) == 0xFE && (bytes[1] & 0xFF) == 0xFF
+                || (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xFE)) {
+            return new String(bytes, StandardCharsets.UTF_16);
+        }
         int offset = bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB
                 && (bytes[2] & 0xFF) == 0xBF ? 3 : 0;
-        CharsetDecoder utf8 = StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
+        String utf8 = strict(bytes, offset, StandardCharsets.UTF_8);
+        if (utf8 != null) {
+            return utf8;
+        }
+        String sjis = strict(bytes, 0, WINDOWS_31J);
+        String euc = strict(bytes, 0, Charset.forName("EUC-JP"));
+        // EUC-JP の漢字を Windows-31J として読むと、半角カナの並びになる
+        if (euc != null && (sjis == null || sjis.chars().anyMatch(c -> c >= 0xFF61 && c <= 0xFF9F))) {
+            return euc;
+        }
+        if (sjis != null) {
+            return sjis;
+        }
+        // 一部のバイトだけがおかしいファイルは、読めない文字の少ないほうにする
+        String brokenUtf8 = new String(bytes, offset, bytes.length - offset, StandardCharsets.UTF_8);
+        String brokenSjis = new String(bytes, WINDOWS_31J);
+        return unreadable(brokenUtf8) <= unreadable(brokenSjis) ? brokenUtf8 : brokenSjis;
+    }
+
+    private static final Charset WINDOWS_31J = Charset.forName("windows-31j");
+
+    private static long unreadable(String text) {
+        return text.chars().filter(c -> c == 0xFFFD).count();
+    }
+
+    /** その文字コードで読んだ文字列。読めない文字があれば null */
+    private static String strict(byte[] bytes, int offset, Charset charset) {
+        CharsetDecoder decoder = charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT);
         try {
-            return utf8.decode(ByteBuffer.wrap(bytes, offset, bytes.length - offset)).toString();
-        } catch (Exception e) {
-            return new String(bytes, Charset.forName("windows-31j"));
+            return decoder.decode(ByteBuffer.wrap(bytes, offset, bytes.length - offset)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return null;
         }
+    }
+
+    /** UTF-8 として読めないバイトがあるか */
+    public static boolean brokenUtf8(byte[] bytes) {
+        return strict(bytes, 0, StandardCharsets.UTF_8) == null;
     }
 
     /**
@@ -176,6 +219,7 @@ public final class JavaSources {
         }
         ParseResult<CompilationUnit> r = parseText(textOnce(file));
         if (r.isSuccessful() && r.getResult().isPresent()) {
+            r.getResult().get().setData(FILE, file);
             return r.getResult();
         }
         String problem = r.getProblems().isEmpty() ? "" : r.getProblems().get(0).getVerboseMessage();
@@ -328,9 +372,12 @@ public final class JavaSources {
         return unit.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
     }
 
-    /** 解析済みのファイルの中の型の場所。 */
+    /** 解析したファイルの中の型の場所。 */
     public Optional<TypeLocation> locate(CompilationUnit unit, TypeDeclaration<?> type) {
         Path file = fileOf.get(unit);
+        if (file == null && unit.containsData(FILE)) {
+            file = unit.getData(FILE);
+        }
         return file == null ? Optional.empty() : Optional.of(new TypeLocation(file, unit, type));
     }
 

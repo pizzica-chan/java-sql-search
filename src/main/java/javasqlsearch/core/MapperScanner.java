@@ -564,6 +564,10 @@ public final class MapperScanner {
             }
             return null;
         }
+        if (wrongEncoding(bytes, text)) {
+            warnings.add(relative + ": XML の宣言の文字コード（書いていなければ UTF-8）では読めない文字があるので、Windows-31J などとして"
+                    + "読みました。MyBatis では読み込みでエラーになります");
+        }
         XNode node;
         try {
             node = XmlLoader.parseText(text, file.toUri().toString());
@@ -904,7 +908,17 @@ public final class MapperScanner {
                 // 知らない文字コードは UTF-8 として読む
             }
         }
-        return new String(bytes, offset, bytes.length - offset, charset);
+        // UTF-8 と宣言した（宣言の無いものも含む）のに UTF-8 として読めないファイルは、Java のソースと同じ決まりで読む
+        return charset.equals(StandardCharsets.UTF_8) && JavaSources.brokenUtf8(bytes) ? JavaSources.decode(bytes)
+                : new String(bytes, offset, bytes.length - offset, charset);
+    }
+
+    /** XML の宣言の文字コード（書いていなければ UTF-8）が UTF-8 なのに、UTF-8 として読めないバイトがあるか */
+    private static boolean wrongEncoding(byte[] bytes, String text) {
+        Matcher m = XML_ENCODING.matcher(text.substring(0, Math.min(200, text.length())));
+        return (!m.find() || m.group(1).equalsIgnoreCase("UTF-8")) && !text.isEmpty()
+                && !(bytes.length >= 2 && (bytes[0] == 0 || bytes[1] == 0 || (bytes[0] & 0xFF) >= 0xFE))
+                && JavaSources.brokenUtf8(bytes);
     }
 
     private static String attr(XNode node, String key) {

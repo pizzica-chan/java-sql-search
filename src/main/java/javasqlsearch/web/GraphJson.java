@@ -191,7 +191,7 @@ final class GraphJson {
             cm.put("relativePath", st.relativePath());
             cm.put("line", st.line());
             cm.put("method", m.displayName());
-            cm.put("code", st.line() >= 1 && st.line() <= lines.length ? lines[st.line() - 1].strip() : "");
+            cm.put("code", javasqlsearch.core.SqlText.codeLine(lines, st.line()));
             if (!st.via().isEmpty()) {
                 cm.put("via", st.via());
             }

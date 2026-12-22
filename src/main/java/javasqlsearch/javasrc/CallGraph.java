@@ -260,7 +260,11 @@ public final class CallGraph {
     /** JAX-RS（javax.ws.rs と jakarta.ws.rs）の HTTP メソッドのアノテーション */
     private static final Set<String> JAX_RS_VERBS = Set.of("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS");
     private static final Set<String> LISTENERS = Set.of("EventListener", "TransactionalEventListener",
-            "KafkaListener", "JmsListener", "RabbitListener", "SqsListener", "StreamListener", "MessageMapping");
+            "KafkaListener", "KafkaHandler", "JmsListener", "RabbitListener", "RabbitHandler", "SqsListener",
+            "StreamListener", "MessageMapping", "SubscribeMapping", "ServiceActivator");
+    /** Spring for GraphQL の、問い合わせを受けるメソッドのアノテーション */
+    private static final Set<String> GRAPHQL_MAPPINGS = Set.of("QueryMapping", "MutationMapping", "SubscriptionMapping",
+            "SchemaMapping", "BatchMapping");
     private static final Set<String> TESTS = Set.of(
             "Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate");
     private static final Map<String, String> SERVLET_METHODS = Map.of(
@@ -341,6 +345,7 @@ public final class CallGraph {
             Declarations.collectClassTypedMethods(text, g.classTyped);
             Declarations.collectValueTypedMethods(text, g.valueTyped);
         }
+        g.pathEvaluator = new ExprEvaluator(sources);
         List<RawCall> raw = new ArrayList<>();
         int count = 0;
         for (Path file : files) {
@@ -364,6 +369,7 @@ public final class CallGraph {
         }
         // 木を作り終えたら、ファイルを読む部品を手放す
         g.memberTypes = null;
+        g.pathEvaluator = null;
         g.resolve(raw);
         return g;
     }
@@ -372,6 +378,8 @@ public final class CallGraph {
 
     /** ほかのファイルに書いた型のメンバーの型。木を作るあいだだけ使う */
     private MemberTypes memberTypes;
+    /** マッピングのパスに書いた定数を読む部品。木を作るあいだだけ使う */
+    private ExprEvaluator pathEvaluator;
 
     private void read(JavaSources sources, Path file, CompilationUnit unit, Set<String> projectNames,
                       List<RawCall> raw) {
@@ -1170,7 +1178,7 @@ public final class CallGraph {
     }
 
     /** クラスに付けた @RequestMapping か JAX-RS の @Path のパス。付けていなければ null */
-    private static List<String> classPaths(TypeDeclaration<?> t) {
+    private List<String> classPaths(TypeDeclaration<?> t) {
         for (AnnotationExpr a : t.getAnnotations()) {
             String n = a.getName().getIdentifier();
             if (n.equals("RequestMapping") || n.equals("Path")) {
@@ -1186,7 +1194,7 @@ public final class CallGraph {
     }
 
     /** メソッドに付けた @GetMapping などの中身。無ければ null */
-    private static HttpMapping httpMapping(CallableDeclaration<?> cd) {
+    private HttpMapping httpMapping(CallableDeclaration<?> cd) {
         for (AnnotationExpr a : cd.getAnnotations()) {
             String n = a.getName().getIdentifier();
             if (HTTP_MAPPINGS.contains(n)) {
@@ -1198,7 +1206,7 @@ public final class CallGraph {
             // JAX-RS の @GET は値を持たない。Retrofit のクライアントの @GET("users") は値を持つので、入口にしない
             if (JAX_RS_VERBS.contains(n) && a.isMarkerAnnotationExpr()) {
                 List<String> paths = cd.getAnnotations().stream().filter(p -> p.getName().getIdentifier().equals("Path"))
-                        .findFirst().map(CallGraph::annotationPaths).orElse(List.of());
+                        .findFirst().map(this::annotationPaths).orElse(List.of());
                 return new HttpMapping(n, paths.isEmpty() ? List.of("") : paths);
             }
         }
@@ -1212,11 +1220,17 @@ public final class CallGraph {
             if (n.equals("PostConstruct")) {
                 return new Entry(EntryKind.STARTUP, "@PostConstruct");
             }
-            if (n.equals("Scheduled")) {
+            if (n.equals("Scheduled") || n.equals("XxlJob")) {
                 return new Entry(EntryKind.SCHEDULED, shorten(a.toString()));
             }
             if (LISTENERS.contains(n)) {
                 return new Entry(EntryKind.LISTENER, shorten(a.toString()));
+            }
+            if (GRAPHQL_MAPPINGS.contains(n)) {
+                return new Entry(EntryKind.HTTP, "GraphQL " + shorten(a.toString()));
+            }
+            if (n.equals("ExceptionHandler")) {
+                return new Entry(EntryKind.HTTP, "（例外の処理）");
             }
             if (TESTS.contains(n)) {
                 return new Entry(EntryKind.TEST, "@" + n);
@@ -1240,7 +1254,8 @@ public final class CallGraph {
     }
 
     /**
-     * フレームワークが呼び出すメソッド。Spring Boot の起動時の処理、Quartz のジョブ、Spring Batch のステップ。
+     * フレームワークが呼び出すメソッド。Spring Boot の起動時の処理、Quartz のジョブ、Spring Batch のステップ、
+     * API の前後で動くフィルターとインターセプター、メッセージを受け取る onMessage。
      * 実装したインターフェースの名前か、引数の型で見分ける
      */
     private static Entry frameworkEntry(MethodDeclaration m, Set<String> supers) {
@@ -1260,6 +1275,24 @@ public final class CallGraph {
         if ((name.equals("execute") || name.equals("executeInternal")) && params.size() == 1
                 && params.get(0).endsWith("JobExecutionContext")) {
             return new Entry(EntryKind.SCHEDULED, "Quartz のジョブ");
+        }
+        if (params.size() == 3 && (name.equals("doFilterInternal") || name.equals("doFilter") && supers.stream()
+                .anyMatch(s -> s.endsWith("Filter") || s.equals("GenericFilterBean")))
+                || params.size() == 2 && name.equals("filter")
+                        && (supers.contains("WebFilter") || supers.contains("GlobalFilter"))) {
+            return new Entry(EntryKind.HTTP, "（フィルター）");
+        }
+        if (Set.of("preHandle", "postHandle", "afterCompletion").contains(name)
+                && supers.stream().anyMatch(s -> s.startsWith("HandlerInterceptor")
+                        || s.equals("AsyncHandlerInterceptor"))) {
+            return new Entry(EntryKind.HTTP, "（インターセプター）");
+        }
+        if (name.equals("onMessage")) {
+            // JMS、Redis、RabbitMQ の MessageListener や RocketMQ の RocketMQListener
+            Optional<String> listener = supers.stream().filter(s -> s.endsWith("Listener")).sorted().findFirst();
+            if (listener.isPresent()) {
+                return new Entry(EntryKind.LISTENER, listener.get());
+            }
         }
         if (name.equals("execute") && params.size() == 2 && params.get(0).endsWith("StepContribution")) {
             return new Entry(EntryKind.BATCH, "Tasklet");
@@ -1289,15 +1322,31 @@ public final class CallGraph {
         return "";
     }
 
-    /** マッピングのアノテーションのパス（value か path）。定数で書いたパスは式をそのまま返す */
-    private static List<String> annotationPaths(AnnotationExpr a) {
+    /** パスの式。定数（ApiPaths.USERS + "/list"）は値にし、値が決まらなければ式をそのまま返す */
+    private List<String> paths(Expression e) {
+        if (e instanceof ArrayInitializerExpr arr) {
+            return arr.getValues().stream().flatMap(v -> paths(v).stream()).toList();
+        }
+        if (!(e instanceof StringLiteralExpr) && pathEvaluator != null) {
+            CompilationUnit unit = e.findCompilationUnit().orElse(null);
+            TypeDeclaration<?> type = e.findAncestor(TypeDeclaration.class).orElse(null);
+            String value = unit == null ? "" : pathEvaluator.eval(e, new ExprEvaluator.Ctx(unit, type, null));
+            if (!value.isBlank() && !value.contains("${")) {
+                return List.of(value);
+            }
+        }
+        return values(e);
+    }
+
+    /** マッピングのアノテーションのパス（value か path） */
+    private List<String> annotationPaths(AnnotationExpr a) {
         if (a instanceof SingleMemberAnnotationExpr s) {
-            return values(s.getMemberValue());
+            return paths(s.getMemberValue());
         }
         if (a instanceof NormalAnnotationExpr n) {
             for (MemberValuePair p : n.getPairs()) {
                 if (p.getNameAsString().equals("value") || p.getNameAsString().equals("path")) {
-                    return values(p.getValue());
+                    return paths(p.getValue());
                 }
             }
         }
@@ -2024,6 +2073,21 @@ public final class CallGraph {
             }
         }
         return best;
+    }
+
+    /**
+     * 呼び出し元 name（「クラス.メソッド」）の、file の line 行を含むメソッド。1 行にいくつものメソッドを書いたファイルで、
+     * 名前の合うものを選ぶ。名前の合うものが無ければ {@link #methodAt(Path, int)} と同じ
+     */
+    public Method methodAt(Path file, int line, String name) {
+        Method best = null;
+        for (Method m : methodsByFile.getOrDefault(file, List.of())) {
+            if (m.line() <= line && line <= m.endLine() && (m.displayName().equals(name)
+                    || m.displayName().endsWith("." + name)) && (best == null || m.line() >= best.line())) {
+                best = m;
+            }
+        }
+        return best != null ? best : methodAt(file, line);
     }
 
     /**

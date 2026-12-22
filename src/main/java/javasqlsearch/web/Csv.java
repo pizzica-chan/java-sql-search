@@ -8,12 +8,19 @@ final class Csv {
     private Csv() {
     }
 
+    /** Excel の 1 つのセルに入る文字の数の上限 */
+    static final int MAX_CELL = 32_767;
+    private static final String CUT = "…（Excel のセルの上限を超えるので、ここまでを出しています）";
+
     static void row(StringBuilder sb, List<String> cells) {
         for (int i = 0; i < cells.size(); i++) {
             if (i > 0) {
                 sb.append(',');
             }
             String c = safe(cells.get(i)).replace("\r\n", "\n").replace("\n", "\r\n");
+            if (c.length() > MAX_CELL) {
+                c = c.substring(0, MAX_CELL - CUT.length()) + CUT;
+            }
             sb.append('"').append(c.replace("\"", "\"\"")).append('"');
         }
         sb.append("\r\n");

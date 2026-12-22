@@ -3176,7 +3176,8 @@ public final class CallerFinder {
     private static void addCaller(Map<String, List<Caller>> out, String fullId, Caller caller) {
         List<Caller> list = out.computeIfAbsent(fullId, k -> new ArrayList<>());
         for (Caller c : list) {
-            if (c.file().equals(caller.file()) && c.line() == caller.line()) {
+            // 1 行にいくつものメソッドを書いたファイルでは、同じ行でもメソッドが違えば別の呼び出し元にする
+            if (c.file().equals(caller.file()) && c.line() == caller.line() && c.method().equals(caller.method())) {
                 return;
             }
         }
