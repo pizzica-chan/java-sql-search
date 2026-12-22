@@ -75,4 +75,23 @@ class FrameworkEntriesTest {
                         + "void none() { }\n @PutMapping(unknown()) void c() { m.q(); } } "
                         + "class Own { static final String SAME = \"/same\"; }"));
     }
+
+    @Test
+    void micronautAndUnrelatedNames() throws Exception {
+        assertEquals("C.list=HTTP GET /users/{id}\nC.save=HTTP POST /users", entries("""
+                package b;
+                import a.M;
+                import io.micronaut.http.annotation.*;
+                @Controller("/users") class C { M m;
+                    @Get("/{id}") void list() { m.q(); } @Post void save() { m.q(); } }
+                """));
+        // API を呼ぶ側の @Get と、フィルターでないクラスの doFilterInternal は、入口にしない
+        assertEquals("F.call=NO_CALLER\nP.doFilterInternal=NO_CALLER", entries("""
+                package b;
+                import a.M;
+                import com.dtflys.forest.annotation.Get;
+                class F { M m; @Get("/users") void call() { m.q(); } }
+                class P { M m; void doFilterInternal(Object a, Object b, Object c) { m.q(); } }
+                """));
+    }
 }

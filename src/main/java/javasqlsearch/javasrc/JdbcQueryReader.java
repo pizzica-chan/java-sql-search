@@ -98,6 +98,7 @@ public final class JdbcQueryReader {
     private final Consumer<String> warn;
     private final ExprEvaluator evaluator;
     private final Declarations declarations = new Declarations();
+    private final MemberTypes members;
     private final Map<String, List<Caller>> callers = new LinkedHashMap<>();
     private final Set<ResolvedStatement> made = Collections.newSetFromMap(new IdentityHashMap<>());
     private int files;
@@ -106,6 +107,8 @@ public final class JdbcQueryReader {
         this.sources = sources;
         this.warn = warn;
         this.evaluator = new ExprEvaluator(sources);
+        this.members = sources.members();
+        this.declarations.members(members);
     }
 
     /** 文を読めた Java のソースの数 */
@@ -233,11 +236,11 @@ public final class JdbcQueryReader {
             scope = en.getInner();
         }
         if (scope instanceof com.github.javaparser.ast.expr.CastExpr c) {
-            return simpleName(Declarations.typeName(c.getType()));
+            return springType(scope, Declarations.typeName(c.getType()));
         }
         if (scope instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o) {
             // new JdbcTemplate(dataSource).update(...)
-            return o.getType().getNameAsString();
+            return springType(scope, o.getType().getNameWithScope());
         }
         String name;
         boolean fieldsOnly = false;
@@ -250,20 +253,24 @@ public final class JdbcQueryReader {
             // ds.getConnection().prepareStatement(sql) のように、つないだ式で受けた Connection
             return JDBC_RETURNS.get(m.getNameAsString());
         } else if (scope instanceof MethodCallExpr m && m.getNameAsString().equals("create")
-                && m.getScope().orElse(null) instanceof NameExpr factory
-                && CLIENT_TYPES.contains(factory.getNameAsString())) {
-            // JdbcClient.create(dataSource).sql(...)
-            return factory.getNameAsString();
+                && CLIENT_TYPES.contains(m.getScope().map(x -> simpleName(x.toString())).orElse(""))) {
+            // JdbcClient.create(dataSource).sql(...)。パッケージから書いたものも読む
+            return simpleName(m.getScope().get().toString());
         } else if (scope instanceof MethodCallExpr m && m.getArguments().isEmpty()) {
-            String known = TEMPLATE_GETTERS.get(m.getNameAsString());
-            if (known == null && (m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr)) {
-                known = getterType(m);
+            String declared = m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr ? getterType(m) : null;
+            if (declared == null) {
+                declared = declarations.expressionTypeName(m);
             }
-            // ほかのクラスの getter（holder.getJdbcTemplate()、named.getJdbcOperations()）は、名前から決める
+            if (declared != null && !declared.isEmpty()) {
+                return springType(scope, declared);
+            }
+            // 宣言の見えない getter（holder.getJdbcTemplate()、named.getJdbcOperations()）は、名前から決める
+            String known = TEMPLATE_GETTERS.get(m.getNameAsString());
             return known != null ? known : m.getNameAsString().startsWith("get") ? typeByName(m.getNameAsString()) : null;
         } else if (scope instanceof FieldAccessExpr f) {
-            // ほかのオブジェクトのフィールド（holder.jdbcTemplate）は、名前から決める
-            return typeByName(f.getNameAsString());
+            // ほかのオブジェクトのフィールド（holder.jdbcTemplate）は、宣言が見えなければ、名前から決める
+            String declared = declarations.expressionTypeName(f);
+            return declared != null ? springType(scope, declared) : typeByName(f.getNameAsString());
         } else {
             return null;
         }
@@ -279,7 +286,18 @@ public final class JdbcQueryReader {
         if (type == null || type.isEmpty()) {
             type = connectionOfCallback(scope, name);
         }
-        return type == null || type.isEmpty() ? null : simpleName(type);
+        return type == null || type.isEmpty() ? null : springType(scope, type);
+    }
+
+    /** SQL を受け取る型の単純名 */
+    private static final Set<String> KNOWN_TYPES = java.util.stream.Stream.of(JDBC_TYPES, SPRING_TYPES, INSERT_TYPES,
+            CALL_TYPES, CLIENT_TYPES).flatMap(Set::stream).collect(java.util.stream.Collectors.toUnmodifiableSet());
+
+    /** 型の単純名。JdbcTemplate などを継承した自分のクラスなら、継承した型の名前にする */
+    private String springType(Node at, String type) {
+        String written = type.replaceAll("<.*", "");
+        String kind = at.findCompilationUnit().map(u -> members.kindOf(u, written, KNOWN_TYPES)).orElse(null);
+        return kind != null ? kind : KNOWN_TYPES.contains(simpleName(written)) ? null : simpleName(written);
     }
 
     private static String simpleName(String type) {

@@ -565,8 +565,8 @@ public final class MapperScanner {
             return null;
         }
         if (wrongEncoding(bytes, text)) {
-            warnings.add(relative + ": XML の宣言の文字コード（書いていなければ UTF-8）では読めない文字があるので、Windows-31J などとして"
-                    + "読みました。MyBatis では読み込みでエラーになります");
+            warnings.add(relative + ": XML の宣言の文字コード（書いていなければ UTF-8）と中身の文字コードが違うので、中身に合わせて"
+                    + "読みました。MyBatis は宣言の文字コードで読むので、エラーになるか、文字化けします");
         }
         XNode node;
         try {
@@ -908,16 +908,23 @@ public final class MapperScanner {
                 // 知らない文字コードは UTF-8 として読む
             }
         }
+        // Shift_JIS などと宣言して UTF-8 で保存したファイル
+        if (!charset.equals(StandardCharsets.UTF_8) && JavaSources.japaneseUtf8(bytes)) {
+            return new String(bytes, offset, bytes.length - offset, StandardCharsets.UTF_8);
+        }
         // UTF-8 と宣言した（宣言の無いものも含む）のに UTF-8 として読めないファイルは、Java のソースと同じ決まりで読む
         return charset.equals(StandardCharsets.UTF_8) && JavaSources.brokenUtf8(bytes) ? JavaSources.decode(bytes)
                 : new String(bytes, offset, bytes.length - offset, charset);
     }
 
-    /** XML の宣言の文字コード（書いていなければ UTF-8）が UTF-8 なのに、UTF-8 として読めないバイトがあるか */
+    /** XML の宣言の文字コード（書いていなければ UTF-8）と、中身の文字コードが違うか */
     private static boolean wrongEncoding(byte[] bytes, String text) {
         Matcher m = XML_ENCODING.matcher(text.substring(0, Math.min(200, text.length())));
-        return (!m.find() || m.group(1).equalsIgnoreCase("UTF-8")) && !text.isEmpty()
-                && !(bytes.length >= 2 && (bytes[0] == 0 || bytes[1] == 0 || (bytes[0] & 0xFF) >= 0xFE))
+        boolean utf8 = !m.find() || m.group(1).equalsIgnoreCase("UTF-8");
+        if (!utf8 && !m.group(1).toUpperCase(Locale.ROOT).startsWith("UTF-16")) {
+            return JavaSources.japaneseUtf8(bytes);
+        }
+        return utf8 && !text.isEmpty() && !(bytes.length >= 2 && (bytes[0] == 0 || bytes[1] == 0 || (bytes[0] & 0xFF) >= 0xFE))
                 && JavaSources.brokenUtf8(bytes);
     }
 

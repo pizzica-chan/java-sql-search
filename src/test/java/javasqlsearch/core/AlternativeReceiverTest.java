@@ -104,13 +104,25 @@ class AlternativeReceiverTest {
                 package s;
                 class Svc {
                     Holder h;
+                    UserMapper own(String key) { return null; }
+                    OrderMapper own(Integer key) { return null; }
                     int run(String key) {
                         return h.mapper(key).find();
                     }
+                    int runOwn(int key) {
+                        return own(key).find();
+                    }
+                    int unknown(Lib lib) {
+                        return h.mapper(lib.key()).find();
+                    }
                 }
-                """);
+                """.replace("package s;", "package s; import m.*;"));
         LoadResult r = MapperScanner.load(dir, null, true);
-        assertEquals(List.of("Svc.run"), callers(r, "m.UserMapper.find"));
-        assertEquals(List.of("Svc.run"), callers(r, "m.OrderMapper.find"));
+        // 渡した値の型で決まれば、その型だけにする。値の型が分からなければ、候補をすべて残す
+        assertEquals(List.of("Svc.run", "Svc.unknown"), callers(r, "m.UserMapper.find"));
+        assertEquals(List.of("Svc.runOwn", "Svc.unknown"), callers(r, "m.OrderMapper.find"));
+        CallGraph g = CallGraph.build(new JavaSources(dir, r.sourceFiles(), w -> { }), r.sourceFiles(), n -> { });
+        assertEquals(List.of("Svc.run", "Svc.unknown"), from(g, "m.UserMapper", "find"));
+        assertEquals(List.of("Svc.runOwn", "Svc.unknown"), from(g, "m.OrderMapper", "find"));
     }
 }

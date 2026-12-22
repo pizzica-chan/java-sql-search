@@ -250,4 +250,39 @@ class JdbcConnectionVarTest {
                 r.statements().stream().map(SqlStatement::id).sorted().toList().toString());
         assertEquals(2, r.warnings().stream().filter(w -> w.contains("文の id が重複しています")).count());
     }
+
+    @Test
+    void declaredTypeWinsOverName() throws Exception {
+        // 型が分かるときは、jdbcTemplate という名前でも JdbcTemplate とはしない。JdbcTemplate を継承したクラスは読む
+        Files.createDirectories(dir.resolve("d"));
+        Files.writeString(dir.resolve("d/Hold.java"), """
+                package d;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                class Hold { MyTemplate jdbcTemplate; Unknown lib; Sub sub; JdbcTemplate real;
+                    String getJdbcTemplate() { return ""; } JdbcTemplate made() { return null; } }
+                class MyTemplate { int update(String s) { return 0; } }
+                class Sub extends JdbcTemplate { }
+                """, StandardCharsets.UTF_8);
+        Files.writeString(dir.resolve("d/Dao.java"), """
+                package d;
+                class Dao { Hold h; MyTemplate jdbcTemplate; Sub sub; javax.sql.DataSource ds;
+                    String getJdbcTemplate() { return ""; }
+                    void run() {
+                        h.jdbcTemplate.update("DELETE FROM no1");
+                        h.getJdbcTemplate().update("DELETE FROM no2");
+                        jdbcTemplate.update("DELETE FROM no3");
+                        getJdbcTemplate().update("DELETE FROM no4");
+                        h.lib.jdbcTemplate.update("DELETE FROM ok1");
+                        org.springframework.jdbc.core.simple.JdbcClient.create(ds).sql("DELETE FROM ok2").update();
+                        sub.update("DELETE FROM ok3");
+                        h.sub.update("DELETE FROM ok4");
+                        h.real.update("DELETE FROM ok5");
+                        h.made().update("DELETE FROM ok6");
+                    }
+                }
+                """, StandardCharsets.UTF_8);
+        LoadResult r = MapperScanner.load(dir, null, false);
+        assertEquals("[ok1(D), ok2(D), ok3(D), ok4(D), ok5(D), ok6(D)]",
+                r.statements().stream().map(SqlStatement::tables).sorted().toList().toString());
+    }
 }

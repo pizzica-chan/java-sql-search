@@ -47,4 +47,31 @@ class EncodingsTest {
         assertEquals(java.util.List.of("Liar.xml", "None.xml"), r.warnings().stream()
                 .filter(w -> w.contains("文字コード")).map(w -> w.substring(0, w.indexOf(':'))).toList());
     }
+
+    @Test
+    void encodingsAreNotConfused(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        // 半角カナだけの Shift_JIS を EUC-JP と読み違えない。BOM の無い UTF-16 と、宣言と違う UTF-8 も読む
+        String source = "package d; import org.apache.ibatis.annotations.*; "
+                + "public interface %s { @Select(\"SELECT '%s' FROM t\") int q(); }";
+        String[][] files = {{"K1", "ｱｲｳｴ", "windows-31j"}, {"K2", "ﾃｽﾄ ﾃﾞｰﾀ､ｶﾅ", "windows-31j"},
+                {"K3", "漢字ｶﾅ", "windows-31j"}, {"E1", "氏名", "EUC-JP"}, {"E2", "カナ", "EUC-JP"},
+                {"L", "氏名", "UTF-16LE"}, {"B", "氏名", "UTF-16BE"}};
+        for (String[] f : files) {
+            java.nio.file.Files.write(dir.resolve(f[0] + ".java"), source.formatted(f[0], f[1]).getBytes(f[2]));
+        }
+        java.nio.file.Files.writeString(dir.resolve("Rev.xml"), "<?xml version=\"1.0\" encoding=\"Shift_JIS\"?>"
+                + "<mapper namespace=\"rev\"><select id=\"q\">SELECT '氏名' FROM t</select></mapper>");
+        java.nio.file.Files.write(dir.resolve("Kana.xml"), ("<?xml version=\"1.0\" encoding=\"Shift_JIS\"?>"
+                + "<mapper namespace=\"kana\"><select id=\"q\">SELECT 'ﾂｱ' FROM t</select></mapper>").getBytes("windows-31j"));
+        LoadResult r = MapperScanner.load(dir, null, false);
+        java.util.Map<String, String> found = new java.util.TreeMap<>();
+        r.statements().forEach(s -> found.put(s.namespace().replace("d.", ""), s.plainSql()));
+        for (String[] f : files) {
+            assertEquals("SELECT '" + f[1] + "' FROM t", found.get(f[0]), f[0]);
+        }
+        assertEquals("SELECT '氏名' FROM t", found.get("rev"));
+        assertEquals("SELECT 'ﾂｱ' FROM t", found.get("kana"));
+        assertEquals(java.util.List.of("Rev.xml"), r.warnings().stream()
+                .filter(w -> w.contains("文字コード")).map(w -> w.substring(0, w.indexOf(':'))).toList());
+    }
 }

@@ -150,4 +150,45 @@ class JpaMappingVariantsTest {
         contains(r, "findByDimWidth", "WHERE x.d_width = ?1");
         contains(r, "save", "INSERT INTO bk (id, d_width) VALUES");
     }
+
+    @Test
+    void treatChoosesTheWrittenChild() throws Exception {
+        // 同じ名前のフィールドを持つ子が 2 つあっても、TREAT に書いた子の列にする
+        write("Acct", "@Entity @Table(name = \"acct\") @Inheritance(strategy = InheritanceType.JOINED) "
+                + "public class Acct { @Id private Long id; private String owner; }");
+        write("Card", "@Entity @Table(name = \"card_acct\") public class Card extends Acct { "
+                + "@Column(name = \"card_brand\") private String brand; }");
+        write("Checking", "@Entity @Table(name = \"chk_acct\") @SecondaryTable(name = \"chk_x\") public class Checking "
+                + "extends Acct { @Column(name = \"chk_brand\") private String brand; "
+                + "@Column(table = \"chk_x\") private String memo; }");
+        write("Own", "@Entity @Table(name = \"own\") public class Own { @Id private Long id; "
+                + "@ManyToOne @JoinColumn(name = \"a_id\") private Acct acct; }");
+        write("R", """
+                import org.springframework.data.jpa.repository.*;
+                public interface R extends JpaRepository<Acct, Long> {
+                    @Query("select a.id from Acct a where treat(a as Checking).brand = ?1") List<Long> checking(String b);
+                    @Query("select a.id from Acct a where treat(a as d.Card).brand = ?1") List<Long> card(String b);
+                    @Query("select o.id from Own o join treat(o.acct as Checking) c where c.brand = ?1") List<Long> joined(String b);
+                    @Query("select o.id from Own o where treat(o.acct as Checking).memo = ?1") List<Long> path(String b);
+                    @Query("select a.id from Acct a where a.brand = ?1") List<Long> bare(String b);
+                    @Query("insert into Checking (id, owner, brand, memo) select o.id, o.id, o.id, o.id from Own o") int insert();
+                    @Query("insert into Card (id, brand) values (1, :b)") int insertCard(String b);
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("acct(R), chk_acct(R)", statement(r, "checking").tables());
+        contains(r, "checking", "a_chk_acct.chk_brand = ?1");
+        assertEquals("acct(R), card_acct(R)", statement(r, "card").tables());
+        assertEquals("own(R), acct(R), chk_acct(R)", statement(r, "joined").tables());
+        contains(r, "path", "chk_x.memo = ?1");
+        // TREAT を書かず、どの子のフィールドか決まらないときは、注意に出す
+        assertTrue(statement(r, "bare").notes().stream().anyMatch(n -> n.contains("Card、Checking")),
+                statement(r, "bare").notes()::toString);
+        // 子のエンティティの INSERT は、親と二次のテーブルにも行を作る
+        assertEquals("chk_acct(C), own(R), acct(C), chk_x(C)", statement(r, "insert").tables());
+        String columns = statement(r, "insert").analysis().columnsLabel();
+        assertTrue(columns.contains("acct.owner(SET)") && columns.contains("chk_x.memo(SET)")
+                && columns.contains("chk_acct.chk_brand(SET)") && !columns.contains("chk_acct.owner"), columns);
+        assertEquals("card_acct(C), acct(C)", statement(r, "insertCard").tables());
+    }
 }

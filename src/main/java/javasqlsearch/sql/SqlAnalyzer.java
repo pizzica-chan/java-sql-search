@@ -119,6 +119,9 @@ public final class SqlAnalyzer {
         }
         if (parsed > 0) {
             tables.keySet().removeIf(SqlAnalyzer::isDummyTable);
+            // SELECT dummy FROM dual の dummy は、テーブルに数えない表の列なので出さない
+            columns.keySet().removeIf(c -> SqlAnalysis.columnDot(c) > 0
+                    && isDummyTable(c.substring(0, SqlAnalysis.columnDot(c))));
             Map<String, Set<Op>> ordered = orderByAppearance(tables, fallback);
             return new SqlAnalysis(true, false, failed > 0 ? firstError : "", parsed + failed, failed,
                     ordered, columns, List.copyOf(routines), SqlAnalysis.tentativeOf(ordered, certain));

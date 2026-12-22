@@ -353,7 +353,9 @@ public final class JpaQueryReader {
         if (!others.isEmpty()) {
             List<String> variants = new ArrayList<>(s.resolved().variants());
             for (String other : others) {
-                variants.add(toSql(other, nativeQuery, null, file, notes, false));
+                List<String> more = new ArrayList<>();
+                variants.add(toSql(other, nativeQuery, null, file, notes, false, more));
+                variants.addAll(more);
             }
             notes.add(ExprEvaluator.ifBranchesNote(variants.size()));
             s = new ResolvedStatement(s.file(), s.relativePath(), s.namespace(), s.id(), s.type(), s.databaseId(),
@@ -1025,16 +1027,19 @@ public final class JpaQueryReader {
     private ResolvedStatement statement(Path file, String namespace, String id, String query, boolean nativeQuery,
                                         String countQuery, JpaEntities.Entity entity, int start, int end, String raw,
                                         List<String> notes, boolean derived) {
-        String sql = toSql(query, nativeQuery, entity, file, notes, derived);
+        List<String> more = new ArrayList<>();
+        String sql = toSql(query, nativeQuery, entity, file, notes, derived, more);
         List<String> variants = new ArrayList<>(List.of(sql));
+        variants.addAll(more);
+        String display = SqlText.format(String.join(";\n\n", variants));
         if (countQuery != null) {
-            String count = toSql(countQuery, nativeQuery, entity, file, notes, false);
+            String count = toSql(countQuery, nativeQuery, entity, file, notes, false, more);
             variants.add(count);
             notes.add("ページ分けの件数を数える countQuery（" + count + "）のテーブルと列も、解析に含めています。");
         }
         String type = statementType(sql);
         return new ResolvedStatement(file, sources.relative(file), namespace, id, type, "", source(),
-                start, end, new SqlResolver.Resolved(sql, sql, variants), raw, notes);
+                start, end, new SqlResolver.Resolved(display, display, variants), raw, notes);
     }
 
     /** Hibernate のネイティブ SQL の、既定のスキーマとカタログの置き場所 */
@@ -1045,8 +1050,9 @@ public final class JpaQueryReader {
     private static final java.util.regex.Pattern LIKE_WILDCARD = java.util.regex.Pattern.compile(
             "(?i)(\\bLIKE\\s*)(?:%(\\?\\d*|:[A-Za-z_]\\w*)%?|(?=[:?])(\\?\\d*|:[A-Za-z_]\\w*)%)");
 
+    /** @param more 同じ文でほかのテーブルにも実行する SQL を足す所 */
     private String toSql(String query, boolean nativeQuery, JpaEntities.Entity entity, Path file, List<String> notes,
-                         boolean derived) {
+                         boolean derived, List<String> more) {
         String text = query;
         if (entity != null) {
             text = ENTITY_NAME.matcher(text).replaceAll(java.util.regex.Matcher.quoteReplacement(
@@ -1079,6 +1085,7 @@ public final class JpaQueryReader {
                 notes.add(note);
             }
         }
+        r.more().forEach(m -> more.add(SqlText.format(m)));
         return SqlText.format(r.sql());
     }
 

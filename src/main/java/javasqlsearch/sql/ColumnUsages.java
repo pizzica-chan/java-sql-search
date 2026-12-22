@@ -327,7 +327,10 @@ final class ColumnUsages {
         } else if (st instanceof Merge merge) {
             Scope scope = new Scope();
             scope.add(merge.getTable());
-            scope.add(merge.getFromItem());
+            if (!(merge.getFromItem() instanceof Table t && t.getSchemaName() == null && key(t.getName()).equals("dual"))) {
+                // MERGE INTO t USING dual ON (id = ?) の id は、t の列に決まる
+                scope.add(merge.getFromItem());
+            }
             List<Object> nodes = new ArrayList<>();
             List<Column> written = new ArrayList<>();
             nodes.add(tag(merge.getOnCondition(), Clause.JOIN));
@@ -594,11 +597,6 @@ final class ColumnUsages {
             sources++;
             String alias = item.getAlias() != null && item.getAlias().getName() != null
                     ? key(item.getAlias().getName()) : null;
-            if (item instanceof Table t && t.getSchemaName() == null && key(t.getName()).equals("dual")) {
-                // MERGE INTO t USING dual ON (id = ?) の id は、t の列に決まる
-                sources--;
-                return;
-            }
             if (item instanceof Table t && t.getName() != null) {
                 if (t.getSchemaName() == null && redefinedWith.contains(key(t.getName()))) {
                     aliases.put(key(t.getName()), "?");

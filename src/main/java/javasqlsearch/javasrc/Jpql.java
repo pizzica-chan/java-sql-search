@@ -33,13 +33,17 @@ public final class Jpql {
             "OFFSET", "INTERSECT", "EXCEPT", "INSERT", "INTO", "VALUES", "FULL", "TRUE", "FALSE");
 
     private static final java.util.regex.Pattern TREAT = java.util.regex.Pattern.compile(
-            "(?i)\\bTREAT\\s*\\(\\s*([\\w$.]+)\\s+AS\\s+[\\w$.]+\\s*\\)");
+            "(?i)\\bTREAT\\s*\\(\\s*([\\w$.]+)\\s+AS\\s+([\\w$.]+)\\s*\\)");
+    private static final String TREAT_MARK = "treat__";
     /** パッケージから書いた enum の定数（com.example.Status.OPEN） */
     private static final java.util.regex.Pattern ENUM_CONSTANT = java.util.regex.Pattern.compile(
             "(?:[a-z_][\\w$]*\\.)+(?:[A-Z][\\w$]*\\.)+([A-Z][A-Z0-9_$]*)");
 
     /** 置き換えた結果 */
-    public record Result(String sql, List<String> notes) {
+    /**
+     * @param more JPQL の 1 つの文で、ほかのテーブルにも実行する SQL（継承の JOINED の子のエンティティの INSERT など）
+     */
+    public record Result(String sql, List<String> notes, List<String> more) {
     }
 
     private enum Kind { WORD, STRING, PARAM, SPACE, OTHER }
@@ -71,6 +75,8 @@ public final class Jpql {
         JpaEntities.Field relation;
         /** relation の外部キーが、元のエンティティの主なテーブルとは別のテーブルにあるときの、そのテーブル */
         String relationTable;
+        /** JOIN TREAT(o.acct AS Checking) c に書いた、子のエンティティ */
+        JpaEntities.Entity treat;
     }
 
     private final JpaEntities entities;
@@ -83,6 +89,7 @@ public final class Jpql {
     private int[] scopes;
     private final List<Integer> outerScopes = new ArrayList<>();
     private final Set<String> notes = new LinkedHashSet<>();
+    private final List<String> more = new ArrayList<>();
     /** トークンの番号ごとに、その後ろに足す文字列（暗黙の結合） */
     private final Map<Integer, StringBuilder> after = new HashMap<>();
     /** 作った暗黙の結合の別名（元の別名.フィールド から） */
@@ -123,8 +130,9 @@ public final class Jpql {
     public static Result toSql(JpaEntities entities, String jpql, JpaEntities.Entity preferred,
                                java.nio.file.Path near, boolean outerImplicitJoins) {
         String text = jpql.replaceAll("[:?]#\\{(?:[^{}]|\\{[^{}]*\\})*\\}", "?");
-        // TREAT(a AS Savings).rate は a.rate にし、子のエンティティのフィールドは path で探す
-        text = TREAT.matcher(text).replaceAll("$1");
+        // TREAT(a AS Savings).rate は、子のエンティティの名前を書いた印を挟んだ a.treat__Savings.rate にして、path で読む
+        text = TREAT.matcher(text).replaceAll(m -> java.util.regex.Matcher.quoteReplacement(m.group(1) + "." + TREAT_MARK
+                + m.group(2).substring(m.group(2).lastIndexOf('.') + 1)));
         // 埋め込みのフィールドの結合（JOIN c.billing cb）は、別名を元のパスに戻してから置き換える
         for (int round = 0; round < 5; round++) {
             String inlined = new Jpql(entities, text, preferred, near, outerImplicitJoins).inlineEmbeddedJoin();
@@ -245,6 +253,12 @@ public final class Jpql {
             Item item = itemAt(i);
             if (item != null) {
                 out.append(item.entity != null ? item.entity.table() : text);
+                int close = item.insert ? insertColumns(item, i, out) : -1;
+                if (close >= 0) {
+                    ends.put(i, out.length());
+                    i = close;
+                    continue;
+                }
                 if (item.madeAlias) {
                     out.append(' ').append(item.alias);
                 }
@@ -310,7 +324,7 @@ public final class Jpql {
                 out.insert(end, after.get(i));
             }
         }
-        return new Result(out.toString().replaceAll("[ \\t]+", " ").trim(), List.copyOf(notes));
+        return new Result(out.toString().replaceAll("[ \\t]+", " ").trim(), List.copyOf(notes), List.copyOf(more));
     }
 
     /** 関連の結合に ON の条件を付ける。JPQL に ON か WITH を書いていれば、その条件の前に足す */
@@ -392,10 +406,76 @@ public final class Jpql {
         return entities.idColumn(e);
     }
 
+    /**
+     * INSERT INTO エンティティ (a, b) の列の並びを、列の入るテーブルごとに分ける。主なテーブルの分を out に書き、ほかの
+     * テーブルの INSERT を more に足して、閉じ括弧の番号を返す。ほかのテーブルが無ければ何もせず -1
+     */
+    private int insertColumns(Item item, int index, StringBuilder out) {
+        int open = nextNonSpace(Math.max(index, item.aliasIndex) + 1);
+        if (item.entity == null || entities.otherTables(item.entity).isEmpty() || open < 0
+                || !tokens.get(open).text().equals("(")) {
+            return -1;
+        }
+        List<String> ids = entities.idColumns(item.entity);
+        Map<String, Set<String>> columns = new LinkedHashMap<>();
+        Set<String> main = new LinkedHashSet<>();
+        for (String parent : entities.parentTables(item.entity)) {
+            // 親のテーブルには、列を書かなくても主キーの行ができる
+            columns.put(parent, new LinkedHashSet<>(ids));
+        }
+        int close = open + 1;
+        for (; close < tokens.size() && !tokens.get(close).text().equals(")"); close++) {
+            if (tokens.get(close).kind() != Kind.WORD) {
+                continue;
+            }
+            String[] parts = tokens.get(close).text().split("\\.");
+            Map<String, JpaEntities.Field> fields = item.entity.fields();
+            String table = null;
+            String column = entities.physical(parts[parts.length - 1]);
+            for (String part : parts) {
+                JpaEntities.Field f = fields.get(part);
+                if (f == null) {
+                    break;
+                }
+                table = entities.tableOf(f) != null ? entities.tableOf(f) : table;
+                if (f.embedded()) {
+                    fields = entities.embeddedFields(f);
+                } else {
+                    column = f.column() != null ? f.column() : column;
+                    break;
+                }
+            }
+            if (table == null) {
+                main.add(column);
+            } else {
+                columns.computeIfAbsent(table, k -> new LinkedHashSet<>(ids)).add(column);
+            }
+        }
+        if (close >= tokens.size()) {
+            return -1;
+        }
+        if (main.isEmpty()) {
+            main.addAll(ids);
+        }
+        out.append(" (").append(String.join(", ", main)).append(')');
+        columns.forEach((table, list) -> more.add("INSERT INTO " + table + " (" + String.join(", ", list) + ") VALUES ("
+                + String.join(", ", java.util.Collections.nCopies(list.size(), "?")) + ")"));
+        if (!columns.isEmpty()) {
+            notes.add("エンティティ " + item.entity.entityName() + " の行は、継承の JOINED か @SecondaryTable で "
+                    + String.join("、", columns.keySet()) + " にも作ります。列の入るテーブルごとに INSERT を分けて書いています。");
+        }
+        return close;
+    }
+
     /** 語（別名.フィールド、別名だけ、別名の無いエンティティのフィールド）を置き換える */
     private String rewriteWord(int index, Token t, boolean inSelectList) {
         String text = t.text();
         String[] parts = text.split("\\.", -1);
+        if (parts.length == 2 && parts[1].startsWith(TREAT_MARK)) {
+            // TREAT(a AS Savings) だけを書いた式は、a と同じ
+            text = parts[0];
+            parts = new String[] {text};
+        }
         Item item = aliases.get(parts[0].toLowerCase(Locale.ROOT));
         if (item != null && item.entity != null) {
             if (parts.length == 1) {
@@ -432,11 +512,6 @@ public final class Jpql {
             if (f != null && bare.madeAlias) {
                 return path(bare.alias, bare, bare.entity, parts, 0);
             }
-            if (f != null && bare.insert && entities.tableOf(f) != null) {
-                notes.add("INSERT する " + bare.entity.entityName() + "." + f.name() + " の列は、テーブル "
-                        + entities.tableOf(f) + " に入ります。ここではテーブル " + bare.entity.table()
-                        + " の列として数えています。");
-            }
             if (f != null && parts.length == 1 && f.relation() && f.column() != null) {
                 return f.column();
             }
@@ -454,12 +529,32 @@ public final class Jpql {
         java.util.Map<String, JpaEntities.Field> embedded = null;
         // 埋め込みのフィールドの列が入る、主なテーブルとは別のテーブル。主なテーブルに入るなら null
         String embeddedTable = null;
+        // TREAT に書いた子のエンティティ
+        JpaEntities.Entity treat = entity == owner.entity ? owner.treat : null;
         for (int i = from; i < parts.length; i++) {
             String name = parts[i];
             boolean last = i == parts.length - 1;
+            if (name.startsWith(TREAT_MARK)) {
+                treat = entities.byName(name.substring(TREAT_MARK.length()), null, near);
+                if (last) {
+                    return curAlias + "." + idColumn(cur);
+                }
+                continue;
+            }
             JpaEntities.Field f = embedded != null ? embedded.get(name) : cur.field(name);
             String table = f == null || entities.tableOf(f) == null ? embeddedTable : entities.tableOf(f);
-            JpaEntities.Entity child = f == null && embedded == null ? entities.childWithField(cur, name) : null;
+            JpaEntities.Entity child = null;
+            if (f == null && embedded == null && treat != null) {
+                child = treat.field(name) != null ? treat : null;
+            } else if (f == null && embedded == null) {
+                List<JpaEntities.Entity> children = entities.childrenWithField(cur, name);
+                child = children.isEmpty() ? null : children.get(0);
+                if (children.size() > 1) {
+                    notes.add("フィールド " + name + " は、" + cur.entityName() + " の子のエンティティ " + String.join("、",
+                            children.stream().map(JpaEntities.Entity::entityName).toList()) + " のどれにもあるので、"
+                            + child.entityName() + " のものとしました。ほかの子のテーブルの列は入っていません。");
+                }
+            }
             if (child != null) {
                 // 子のエンティティのフィールド。JOINED なら、子のテーブルを結合してその列にする
                 f = child.field(name);
@@ -518,6 +613,7 @@ public final class Jpql {
                 // 要素のコレクションの値のテーブルを結合する
                 curAlias = implicitJoin(owner, curAlias, cur, entities.elementRelation(cur, f), table, elements);
                 cur = elements;
+                treat = null;
                 if (last) {
                     return curAlias + "." + (cur.idField() != null ? idColumn(cur)
                             : entities.elementRelation(entity, f).targetColumn());
@@ -554,6 +650,7 @@ public final class Jpql {
             }
             curAlias = implicitJoin(owner, curAlias, cur, f, table, use(target));
             cur = target;
+            treat = null;
         }
         return curAlias;
     }
@@ -740,6 +837,11 @@ public final class Jpql {
     private void resolveItem(Item item) {
         String text = tokens.get(item.itemIndex).text();
         String[] parts = text.split("\\.");
+        if (parts.length > 1 && parts[parts.length - 1].startsWith(TREAT_MARK)) {
+            // JOIN TREAT(o.acct AS Checking) c
+            item.treat = entities.byName(parts[parts.length - 1].substring(TREAT_MARK.length()), null, near);
+            parts = java.util.Arrays.copyOf(parts, parts.length - 1);
+        }
         Item owner = parts.length >= 2 ? aliases.get(parts[0].toLowerCase(Locale.ROOT)) : null;
         if (owner != null && owner != item) {
             JpaEntities.Entity cur = owner.entity;

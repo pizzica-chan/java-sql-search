@@ -154,4 +154,51 @@ class HeldValueCallsTest {
                     .map(c -> graph.method(c.from()).displayName()).toList(), OTHER_FILES.get(i));
         }
     }
+
+    /** 書き方と、呼び出し元になる mapper（A か B。どちらにも決まらなければ -） */
+    private static final List<String[]> RETURN_TYPES = List.of(
+            new String[] {"pick(\"x\").get(0).?;", "B"}, new String[] {"pick(1).get(0).?;", "A"},
+            new String[] {"one(\"x\").?;", "B"}, new String[] {"one(1).?;", "A"},
+            new String[] {"hold.one(\"x\").?;", "B"}, new String[] {"hold.one(1L).?;", "A"},
+            new String[] {"hidden.all().get(0).?;", "B"}, new String[] {"hold.hidden().one.?;", "B"},
+            new String[] {"reg.get(0).?;", "B"}, new String[] {"reg.take().?;", "A"},
+            new String[] {"list.remove(0).?;", "B"}, new String[] {"queue.take().?;", "B"},
+            new String[] {"queue.pollFirst().?;", "B"}, new String[] {"nav.firstEntry().getValue().?;", "B"},
+            new String[] {"ref.getAndSet(null).?;", "B"}, new String[] {"amb(unknown()).get(0).?;", "-"});
+
+    @Test
+    void declaredReturnTypesAndOverloads() throws Exception {
+        int n = RETURN_TYPES.size();
+        for (String m : List.of("A", "B")) {
+            write(m + ".xml", "<mapper namespace=\"p." + m + "Mapper\">" + IntStream.range(0, n).mapToObj(i -> "<select id=\"q"
+                    + i + "\">SELECT 1 FROM t" + i + "</select>").collect(Collectors.joining()) + "</mapper>");
+            write("p/" + m + "Mapper.java", "package p; public interface " + m + "Mapper { " + IntStream.range(0, n)
+                    .mapToObj(i -> "int q" + i + "(); ").collect(Collectors.joining()) + "}");
+        }
+        // Hidden と Reg は、名前の違うファイルに書いた package-private のクラス
+        write("p/Hold.java", """
+                package p; import java.util.*;
+                public class Hold { Hidden hidden() { return null; } AMapper one(long i) { return null; } BMapper one(String s) { return null; } }
+                class Hidden { List<BMapper> all() { return null; } BMapper one; }
+                class Reg<T> { BMapper get(int i) { return null; } T take() { return null; } }
+                """);
+        write("p/U.java", "package p; import java.util.*; import java.util.concurrent.*;\nclass U { Hold hold; Hidden hidden; "
+                + "Reg<AMapper> reg; List<BMapper> list; BlockingDeque<BMapper> queue; NavigableMap<String, BMapper> nav; "
+                + "java.util.concurrent.atomic.AtomicReference<BMapper> ref;\n"
+                + "List<AMapper> pick(int i) { return null; } List<BMapper> pick(String s) { return null; } "
+                + "AMapper one(int i) { return null; } BMapper one(String s) { return null; } "
+                + "List<AMapper> amb(Foo f) { return null; } List<BMapper> amb(Bar f) { return null; }\n"
+                + IntStream.range(0, n).mapToObj(i -> "void c" + i + "() throws Exception { "
+                        + RETURN_TYPES.get(i)[0].replace("?", "q" + i + "()") + " }\n").collect(Collectors.joining()) + "}\n");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        for (int i = 0; i < n; i++) {
+            String id = "q" + i;
+            String found = r.statements().stream().filter(s -> s.id().equals(id) && !s.callers().isEmpty())
+                    .map(s -> s.namespace().substring(2, 3)).collect(Collectors.joining());
+            assertEquals(RETURN_TYPES.get(i)[1], found.isEmpty() ? "-" : found, RETURN_TYPES.get(i)[0]);
+        }
+        // 引数の型が分からず、オーバーロードの型が分かれるときは、警告に出す
+        assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("型が決まらない式から") && w.contains("1 か所")
+                && w.contains("amb(")), r.warnings()::toString);
+    }
 }

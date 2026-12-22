@@ -1102,9 +1102,10 @@ function mdCode(text) {
   return `${fence} ${text} ${fence}`;
 }
 
-/** Markdown の地の文に書く名前。<init> などが HTML のタグとして消えないようにする */
+/** Markdown の地の文に書く名前とパス。<init> が HTML のタグになったり、*b* や __a__ が強調になったりしないようにする */
 function mdText(text) {
-  return String(text).replace(/</g, '\\<');
+  // 英数字に挟まれた _ は強調にならないので、読みやすいようにそのまま書く
+  return String(text).replace(/[\\`*<[\]]/g, '\\$&').replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_');
 }
 
 /** 影響範囲を Markdown にする。Issue やレビューのコメントに貼る */
@@ -1126,7 +1127,7 @@ function impactMarkdown(r) {
       const m = r.methods[t.method];
       const priv = kind === 'NO_CALLER' && m.private ? ' private' : '';
       if (priv) privates = true;
-      lines.push(`- ${m.entry ? `${mdCode(m.entry.label)} ` : ''}${mdText(m.name)}${priv}（${normPath(m.file)}:${m.line}）`);
+      lines.push(`- ${m.entry ? `${mdCode(m.entry.label)} ` : ''}${mdText(m.name)}${priv}（${mdText(normPath(m.file))}:${m.line}）`);
       for (const route of t.routes) {
         const s = stmt(route.idx);
         const path = impactRouteText(r, route.path, s.fullId, route.via, route.note);
@@ -1139,7 +1140,7 @@ function impactMarkdown(r) {
   const orphans = impactStatementsWithoutCallers(r);
   if (orphans.length) {
     lines.push('', '## 呼び出し元が見つからない文', '');
-    for (const s of orphans) lines.push(`- ${s.type} ${mdCode(s.fullId)}（${normPath(s.file)}:${s.line}）`);
+    for (const s of orphans) lines.push(`- ${s.type} ${mdCode(s.fullId)}（${mdText(normPath(s.file))}:${s.line}）`);
     lines.push('', `※ ${CALLERS_NONE_NOTE}`);
   }
   const tree = impactTreeMarkdown(r);
@@ -1202,7 +1203,7 @@ function impactTreeMarkdown(r) {
       done.add(id);
       expand = true;
     }
-    const text = `${m.entry ? `${mdCode(m.entry.label)} ` : ''}${mdText(m.name)}（${normPath(m.file)}:${line}）`
+    const text = `${m.entry ? `${mdCode(m.entry.label)} ` : ''}${mdText(m.name)}（${mdText(normPath(m.file))}:${line}）`
       + `${via ? ` → ${mdCode(via)}（resultMap）` : ''}${marks.length ? `（${marks.join('、')}）` : ''}`;
     if (!push(depth, text)) return false;
     if (!expand) return true;
@@ -1212,12 +1213,12 @@ function impactTreeMarkdown(r) {
     return true;
   };
   for (const s of r.statements) {
-    if (!push(0, `${s.type} ${mdCode(s.fullId)}（${normPath(s.file)}:${s.line}）`)) break;
+    if (!push(0, `${s.type} ${mdCode(s.fullId)}（${mdText(normPath(s.file))}:${s.line}）`)) break;
     const done = new Set();
     let ok = s.callers.length ? true : push(1, '呼び出し元が見つからない');
     for (const c of s.callers) {
       if (c.note) out.notes = true;
-      ok = c.method < 0 ? push(1, `${normPath(c.file)}:${c.line}（メソッドの外）${c.via ? ` → ${mdCode(c.via)}（resultMap）` : ''}`
+      ok = c.method < 0 ? push(1, `${mdText(normPath(c.file))}:${c.line}（メソッドの外）${c.via ? ` → ${mdCode(c.via)}（resultMap）` : ''}`
         + `${c.note ? `（${c.note}）` : ''}`)
         : node(c.method, c.line, 1, [], 0, c.via || '', done, c.note || '');
       if (!ok) break;

@@ -31,7 +31,38 @@ import java.util.Optional;
 final class MemberTypes {
 
     /** メソッドの引数の数と戻り値の型 */
-    private record Method(int params, boolean varArgs, Type type) {
+    private record Method(int params, boolean varArgs, List<String> paramTypes, Type type) {
+        boolean accepts(int args) {
+            return MemberTypes.accepts(params, varArgs, args);
+        }
+    }
+
+    private static boolean accepts(int params, boolean varArgs, int args) {
+        return params == args || varArgs && args >= params - 1;
+    }
+
+    /** 引数を args 個渡して呼べるメソッドか */
+    static boolean accepts(MethodDeclaration m, int args) {
+        int params = m.getParameters().size();
+        return accepts(params, params > 0 && m.getParameter(params - 1).isVarArgs(), args);
+    }
+
+    /** 引数の型の単純名。可変長の引数と、メソッドの型変数の引数は null */
+    static List<String> parameterTypes(MethodDeclaration m) {
+        List<String> out = new ArrayList<>();
+        for (Parameter p : m.getParameters()) {
+            String name = simpleName(p.getType());
+            out.add(p.isVarArgs() || m.getTypeParameters().stream().anyMatch(v -> v.getNameAsString().equals(name))
+                    ? null : name);
+        }
+        return out;
+    }
+
+    /** 型引数とパッケージを除いた型の名前。配列は [] を付ける。型が分からなければ null */
+    static String simpleName(Type t) {
+        return t == null ? null : t instanceof ClassOrInterfaceType c
+                ? c.getNameAsString().substring(c.getNameAsString().lastIndexOf('.') + 1)
+                : t instanceof ArrayType a ? simpleName(a.getComponentType()) + "[]" : t.asString();
     }
 
     /**
@@ -56,36 +87,75 @@ final class MemberTypes {
 
     /**
      * unit のファイルに書いた型 owner のメソッドの戻り値の型。Lombok などが作る getter（getAll()）は、フィールドの型にする。
-     * 分からないときと、引数の数の同じオーバーロードが違う型を返すときは null
+     * 引数の数の同じオーバーロードは渡した値の型で絞り、違う型が残ればすべて返す。分からなければ空
+     *
+     * @param argTypes 渡した値の型の単純名（分からない値は null）。オーバーロードがあるときだけ調べる
      */
-    Type method(CompilationUnit unit, ClassOrInterfaceType owner, String name, int args) {
-        return find(Imports.of(unit), owner, 0, (info, bound) -> {
-            Type found = null;
-            for (Method m : info.methods().getOrDefault(name, List.of())) {
-                if (m.params() != args && !(m.varArgs() && args >= m.params() - 1)) {
-                    continue;
-                }
-                if (found != null && !found.asString().equals(m.type().asString())) {
-                    return null;
-                }
-                found = m.type();
+    List<Type> methods(CompilationUnit unit, ClassOrInterfaceType owner, String name, int args,
+                       java.util.function.Supplier<List<String>> argTypes) {
+        return findAll(Imports.of(unit), owner, 0, info -> {
+            List<Method> same = info.methods().getOrDefault(name, List.of()).stream().filter(m -> m.accepts(args)).toList();
+            if (!same.isEmpty()) {
+                return (same.size() < 2 ? same : Overloads.choose(same, Method::paramTypes, argTypes.get())).stream()
+                        .map(Method::type).toList();
             }
-            if (found == null && args == 0) {
-                found = info.fields().get(getterField(name));
-            }
-            return found;
+            return listOf(args == 0 ? info.fields().get(getterField(name)) : null);
         });
+    }
+
+    /** 引数を args 個渡して呼べる、同じ名前のメソッドの数。継承した型では、はじめに見つけた型だけを数える */
+    int overloads(CompilationUnit unit, ClassOrInterfaceType owner, String name, int args) {
+        int[] count = {0};
+        findAll(Imports.of(unit), owner, 0, info -> {
+            List<Type> same = info.methods().getOrDefault(name, List.of()).stream().filter(m -> m.accepts(args))
+                    .map(Method::type).toList();
+            count[0] = Math.max(count[0], same.size());
+            return same;
+        });
+        return count[0];
+    }
+
+    /**
+     * 型 owner の単純名か、読み込んだフォルダの型 owner が継承した型の単純名が names にあれば、その名前。無ければ null。
+     * 読み込んだフォルダに書いた同じ名前の型（自前の JdbcTemplate）は、継承していなければ names の型ではない
+     */
+    String kindOf(CompilationUnit unit, String owner, java.util.Set<String> names) {
+        return kindOf(Imports.of(unit), owner, names, 0);
+    }
+
+    private String kindOf(Imports imports, String owner, java.util.Set<String> names, int depth) {
+        String simple = owner.substring(owner.lastIndexOf('.') + 1);
+        Info info = depth > MAX_DEPTH ? null : info(imports, owner);
+        String full = info == null ? null : fullName(imports, owner);
+        if (info == null || full != null && full.startsWith("org.springframework.")) {
+            return names.contains(simple) ? simple : null;
+        }
+        for (ClassOrInterfaceType s : info.supers()) {
+            String found = kindOf(Imports.NONE, s.getNameWithScope(), names, depth + 1);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
     }
 
     /** 型 owner のフィールド（レコードの成分を含む）の型。分からなければ null */
     Type field(CompilationUnit unit, ClassOrInterfaceType owner, String name) {
-        return find(Imports.of(unit), owner, 0, (info, bound) -> info.fields().get(name));
+        return single(findAll(Imports.of(unit), owner, 0, info -> listOf(info.fields().get(name))));
     }
 
     /** レコード owner の index 番目の成分の型。分からなければ null */
     Type component(CompilationUnit unit, ClassOrInterfaceType owner, int index) {
-        return find(Imports.of(unit), owner, 0,
-                (info, bound) -> index < info.components().size() ? info.components().get(index) : null);
+        return single(findAll(Imports.of(unit), owner, 0,
+                info -> listOf(index < info.components().size() ? info.components().get(index) : null)));
+    }
+
+    private static List<Type> listOf(Type t) {
+        return t == null ? List.of() : List.of(t);
+    }
+
+    private static Type single(List<Type> types) {
+        return types.size() == 1 ? types.get(0) : null;
     }
 
     /** getAll と isActive が返すフィールドの名前。getter の形でなければ空文字 */
@@ -96,33 +166,41 @@ final class MemberTypes {
     }
 
     private interface Pick {
-        Type from(Info info, Map<String, Type> bound);
+        List<Type> from(Info info);
     }
 
-    /** 型か、継承した型から探す。見つけた型の中の型変数は、書いた型引数に置き換える。置き換えられない型変数なら null */
-    private Type find(Imports imports, ClassOrInterfaceType owner, int depth, Pick pick) {
+    /** 型か、継承した型から探す。見つけた型の中の型変数は、書いた型引数に置き換える。置き換えられない型変数があれば空 */
+    private List<Type> findAll(Imports imports, ClassOrInterfaceType owner, int depth, Pick pick) {
         Info info = depth > MAX_DEPTH ? null : info(imports, owner.getNameWithScope());
         if (info == null) {
-            return null;
+            return List.of();
         }
         Map<String, Type> bound = new HashMap<>();
         List<Type> args = Declarations.typeArguments(owner);
         for (int i = 0; i < info.typeParams().size(); i++) {
             bound.put(info.typeParams().get(i), i < args.size() ? args.get(i) : null);
         }
-        Type found = pick.from(info, bound);
-        if (found != null) {
-            return substitute(found, bound);
+        List<Type> found = pick.from(info);
+        if (!found.isEmpty()) {
+            List<Type> out = new ArrayList<>();
+            for (Type f : found) {
+                Type t = substitute(f, bound);
+                if (t == null) {
+                    return List.of();
+                }
+                Declarations.addDistinct(out, t);
+            }
+            return out;
         }
         for (ClassOrInterfaceType s : info.supers()) {
             // 継承した型の名前は、読んだときにパッケージ付きにしてある
             Type sub = substitute(s, bound);
-            Type t = sub instanceof ClassOrInterfaceType c ? find(Imports.NONE, c, depth + 1, pick) : null;
-            if (t != null) {
+            List<Type> t = sub instanceof ClassOrInterfaceType c ? findAll(Imports.NONE, c, depth + 1, pick) : List.of();
+            if (!t.isEmpty()) {
                 return t;
             }
         }
-        return null;
+        return List.of();
     }
 
     /** 型変数を型引数に置き換えた型。型そのものが、型引数の分からない型変数なら null */
@@ -159,7 +237,7 @@ final class MemberTypes {
             String pkg = dot < 0 ? "" : full.substring(0, full.lastIndexOf('.', dot));
             String rest = dot < 0 ? full : full.substring(pkg.isEmpty() ? 0 : pkg.length() + 1);
             String outer = rest.contains(".") ? rest.substring(0, rest.indexOf('.')) : rest;
-            Path file = sources.typeFile(pkg, outer);
+            Path file = declaringFile(pkg, outer);
             if (file != null) {
                 Info info = read(file).get(rest);
                 if (info != null) {
@@ -171,7 +249,7 @@ final class MemberTypes {
             }
         }
         int last = full.lastIndexOf('.');
-        Path file = last < 0 ? null : sources.typeFile(full.substring(0, last), full.substring(last + 1));
+        Path file = last < 0 ? null : declaringFile(full.substring(0, last), full.substring(last + 1));
         return file == null ? null : read(file).get(full.substring(last + 1));
     }
 
@@ -184,9 +262,23 @@ final class MemberTypes {
         }
         String outer = imports.resolve(first, n -> {
             int at = n.lastIndexOf('.');
-            return sources.typeFile(at < 0 ? "" : n.substring(0, at), first) != null;
+            return declaringFile(at < 0 ? "" : n.substring(0, at), first) != null;
         });
         return outer == null ? null : outer + (dot < 0 ? "" : written.substring(dot));
+    }
+
+    /** パッケージの、その名前のトップレベルの型を書いたファイル。ファイルの名前と違う型も探す。無ければ null */
+    private Path declaringFile(String pkg, String simple) {
+        Path named = sources.typeFile(pkg, simple);
+        if (named != null || simple.isEmpty()) {
+            return named;
+        }
+        for (Path file : sources.otherTypeFiles(pkg, simple)) {
+            if (read(file).containsKey(simple)) {
+                return file;
+            }
+        }
+        return null;
     }
 
     private Map<String, Info> read(Path file) {
@@ -194,23 +286,33 @@ final class MemberTypes {
         if (known != null) {
             return known;
         }
-        Map<String, Info> out = new HashMap<>();
-        files.put(file, out);
         Optional<CompilationUnit> unit;
         try {
             unit = sources.parseOnce(file);
         } catch (RuntimeException | StackOverflowError e) {
-            return out;
+            unit = Optional.empty();
         }
         if (unit.isEmpty()) {
-            return out;
+            files.put(file, Map.of());
+            return Map.of();
         }
-        Imports imports = Imports.of(unit.get());
+        return learn(file, unit.get());
+    }
+
+    /** ほかの処理で構文解析したファイルの型の中身を覚える。あとでこのファイルの型を引くときに、解析し直さずに済む */
+    Map<String, Info> learn(Path file, CompilationUnit parsed) {
+        Map<String, Info> known = files.get(file);
+        if (known != null) {
+            return known;
+        }
+        Map<String, Info> out = new HashMap<>();
+        files.put(file, out);
+        Imports imports = Imports.of(parsed);
         Map<String, String> own = new HashMap<>();
-        for (TypeDeclaration<?> t : unit.get().findAll(TypeDeclaration.class)) {
+        for (TypeDeclaration<?> t : parsed.findAll(TypeDeclaration.class)) {
             t.getFullyQualifiedName().ifPresent(n -> own.putIfAbsent(t.getNameAsString(), n));
         }
-        for (TypeDeclaration<?> t : unit.get().findAll(TypeDeclaration.class)) {
+        for (TypeDeclaration<?> t : parsed.findAll(TypeDeclaration.class)) {
             String full = t.getFullyQualifiedName().orElse(null);
             if (full == null) {
                 continue;
@@ -245,7 +347,8 @@ final class MemberTypes {
             }
             int params = m.getParameters().size();
             methods.computeIfAbsent(m.getNameAsString(), k -> new ArrayList<>()).add(new Method(params,
-                    params > 0 && m.getParameter(params - 1).isVarArgs(), qualify(m.getType(), imports, own, variables)));
+                    params > 0 && m.getParameter(params - 1).isVarArgs(), parameterTypes(m),
+                    qualify(m.getType(), imports, own, variables)));
         }
         if (t instanceof RecordDeclaration r) {
             for (Parameter p : r.getParameters()) {
@@ -253,7 +356,7 @@ final class MemberTypes {
                 components.add(type);
                 fields.put(p.getNameAsString(), type);
                 if (!methods.containsKey(p.getNameAsString())) {
-                    methods.put(p.getNameAsString(), List.of(new Method(0, false, type)));
+                    methods.put(p.getNameAsString(), List.of(new Method(0, false, List.of(), type)));
                 }
             }
         }
@@ -281,6 +384,8 @@ final class MemberTypes {
         if (!(t instanceof ClassOrInterfaceType c)) {
             Type copy = t.clone();
             copy.setParentNode(null);
+            // トークンの範囲は、ファイル全体のトークンの並びにつながっている。残すと、読んだファイルをすべて抱え続ける
+            copy.setTokenRange(null);
             return copy;
         }
         String written = c.getNameWithScope();

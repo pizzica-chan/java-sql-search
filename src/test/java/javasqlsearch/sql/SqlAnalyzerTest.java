@@ -598,4 +598,11 @@ class SqlAnalyzerTest {
         assertEquals("b(R), a(R)", analyze("SELECT SUBSTRING((SELECT x FROM b) FROM 1 FOR 2) FROM a", "SELECT")
                 .tablesLabel());
     }
+
+    @Test
+    void dualColumns() {
+        assertEquals("", analyze("SELECT dummy FROM dual", "SELECT").columnsLabel());
+        // dual と並べたテーブルの列は、どちらの列か決まらない
+        assertEquals("?.dummy(SELECT), a.x(SELECT)", analyze("SELECT dummy, a.x FROM dual, a", "SELECT").columnsLabel());
+    }
 }

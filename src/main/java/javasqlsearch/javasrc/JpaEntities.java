@@ -630,15 +630,15 @@ public final class JpaEntities {
         return List.copyOf(out);
     }
 
-    /** 親のエンティティに無いフィールドを持つ子のエンティティ（TREAT(a AS Savings).rate の Savings）。無ければ null */
-    public Entity childWithField(Entity e, String name) {
-        for (String child : allChildren.getOrDefault(e.className(), Set.of())) {
-            Entity c = byClass.get(child);
-            if (c != null && c.field(name) != null) {
-                return c;
-            }
-        }
-        return null;
+    /** 親のエンティティに無いフィールド name を持つ、子のエンティティ（a.rate の a が親のエンティティのとき）。無ければ空 */
+    public List<Entity> childrenWithField(Entity e, String name) {
+        return allChildren.getOrDefault(e.className(), Set.of()).stream().map(byClass::get)
+                .filter(c -> c != null && c.field(name) != null).toList();
+    }
+
+    /** エンティティの行を作るときに、いつも行を作るほかのテーブル（継承の JOINED の親のテーブル） */
+    public Set<String> parentTables(Entity e) {
+        return joinedParents.getOrDefault(e.className(), Set.of());
     }
 
     /** 副問い合わせを書いた @Formula のフィールドがあることを知らせる注意。無ければ null */

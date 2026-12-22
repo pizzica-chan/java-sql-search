@@ -361,6 +361,7 @@ public final class CallGraph {
             }
             if (unit.isPresent()) {
                 try {
+                    sources.members().learn(file, unit.get());
                     g.read(sources, file, unit.get(), projectNames, raw);
                 } catch (RuntimeException | StackOverflowError e) {
                     // 1 つのファイルで失敗しても、ほかのファイルは調べる
@@ -368,7 +369,6 @@ public final class CallGraph {
             }
         }
         // 木を作り終えたら、ファイルを読む部品を手放す
-        g.memberTypes = null;
         g.pathEvaluator = null;
         g.resolve(raw);
         return g;
@@ -376,8 +376,6 @@ public final class CallGraph {
 
     // ---- ファイルを読む ----
 
-    /** ほかのファイルに書いた型のメンバーの型。木を作るあいだだけ使う */
-    private MemberTypes memberTypes;
     /** マッピングのパスに書いた定数を読む部品。木を作るあいだだけ使う */
     private ExprEvaluator pathEvaluator;
 
@@ -495,10 +493,7 @@ public final class CallGraph {
         Declarations declarations = new Declarations(true);
         declarations.classTypedMethods(classTyped);
         declarations.valueTypedMethods(valueTyped);
-        if (memberTypes == null) {
-            memberTypes = new MemberTypes(sources);
-        }
-        declarations.members(memberTypes);
+        declarations.members(sources.members());
         for (MethodCallExpr call : unit.findAll(MethodCallExpr.class)) {
             // (admin ? adminMapper : userMapper).find() と switch 式は、値になりうるすべての式の型のメソッドを呼ぶものとする
             List<Expression> scopes = call.getScope().map(Declarations::alternatives)
@@ -1177,11 +1172,28 @@ public final class CallGraph {
         return out;
     }
 
-    /** クラスに付けた @RequestMapping か JAX-RS の @Path のパス。付けていなければ null */
+    /** Micronaut の HTTP メソッドのアノテーション */
+    private static final Set<String> MICRONAUT_VERBS = Set.of("Get", "Post", "Put", "Delete", "Patch", "Head", "Options");
+    private static final String MICRONAUT_PACKAGE = "io.micronaut.http.annotation";
+
+    /** Micronaut のコントローラーのアノテーションか。@Client を付けたインターフェースは、API を呼ぶ側なので除く */
+    private static boolean micronaut(AnnotationExpr a) {
+        CompilationUnit unit = a.findCompilationUnit().orElse(null);
+        TypeDeclaration<?> type = a.findAncestor(TypeDeclaration.class).orElse(null);
+        if (unit == null || type != null && hasAnnotation(type, "Client")) {
+            return false;
+        }
+        Imports imports = Imports.of(unit);
+        String single = imports.single(a.getName().getIdentifier());
+        return a.getNameAsString().startsWith(MICRONAUT_PACKAGE) || single != null && single.startsWith(MICRONAUT_PACKAGE)
+                || single == null && imports.stars().contains(MICRONAUT_PACKAGE);
+    }
+
+    /** クラスに付けた @RequestMapping か JAX-RS の @Path、Micronaut の @Controller のパス。付けていなければ null */
     private List<String> classPaths(TypeDeclaration<?> t) {
         for (AnnotationExpr a : t.getAnnotations()) {
             String n = a.getName().getIdentifier();
-            if (n.equals("RequestMapping") || n.equals("Path")) {
+            if (n.equals("RequestMapping") || n.equals("Path") || n.equals("Controller") && micronaut(a)) {
                 List<String> paths = annotationPaths(a);
                 return paths.isEmpty() ? List.of("") : paths;
             }
@@ -1202,6 +1214,11 @@ public final class CallGraph {
                         .toUpperCase(java.util.Locale.ROOT);
                 List<String> paths = annotationPaths(a);
                 return new HttpMapping(verb, paths.isEmpty() ? List.of("") : paths);
+            }
+            // Micronaut の @Get("/users")。Forest などの、API を呼ぶ側の @Get と区別するために import も見る
+            if (MICRONAUT_VERBS.contains(n) && micronaut(a)) {
+                List<String> paths = annotationPaths(a);
+                return new HttpMapping(n.toUpperCase(java.util.Locale.ROOT), paths.isEmpty() ? List.of("") : paths);
             }
             // JAX-RS の @GET は値を持たない。Retrofit のクライアントの @GET("users") は値を持つので、入口にしない
             if (JAX_RS_VERBS.contains(n) && a.isMarkerAnnotationExpr()) {
@@ -1276,8 +1293,9 @@ public final class CallGraph {
                 && params.get(0).endsWith("JobExecutionContext")) {
             return new Entry(EntryKind.SCHEDULED, "Quartz のジョブ");
         }
-        if (params.size() == 3 && (name.equals("doFilterInternal") || name.equals("doFilter") && supers.stream()
-                .anyMatch(s -> s.endsWith("Filter") || s.equals("GenericFilterBean")))
+        if (params.size() == 3 && (name.equals("doFilterInternal") || name.equals("doFilter"))
+                && (params.get(0).endsWith("ServletRequest") || supers.stream()
+                        .anyMatch(s -> s.endsWith("Filter") || s.equals("GenericFilterBean")))
                 || params.size() == 2 && name.equals("filter")
                         && (supers.contains("WebFilter") || supers.contains("GlobalFilter"))) {
             return new Entry(EntryKind.HTTP, "（フィルター）");

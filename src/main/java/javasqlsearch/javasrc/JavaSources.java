@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -100,6 +101,13 @@ public final class JavaSources {
                 || (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xFE)) {
             return new String(bytes, StandardCharsets.UTF_16);
         }
+        // BOM の無い UTF-16 は、先頭の英字（package や import）の片方のバイトが 0 になる
+        if (bytes.length >= 4 && bytes[0] == 0 && bytes[1] != 0 && bytes[2] == 0 && bytes[3] != 0) {
+            return new String(bytes, StandardCharsets.UTF_16BE);
+        }
+        if (bytes.length >= 4 && bytes[0] != 0 && bytes[1] == 0 && bytes[2] != 0 && bytes[3] == 0) {
+            return new String(bytes, StandardCharsets.UTF_16LE);
+        }
         int offset = bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB
                 && (bytes[2] & 0xFF) == 0xBF ? 3 : 0;
         String utf8 = strict(bytes, offset, StandardCharsets.UTF_8);
@@ -108,8 +116,7 @@ public final class JavaSources {
         }
         String sjis = strict(bytes, 0, WINDOWS_31J);
         String euc = strict(bytes, 0, Charset.forName("EUC-JP"));
-        // EUC-JP の漢字を Windows-31J として読むと、半角カナの並びになる
-        if (euc != null && (sjis == null || sjis.chars().anyMatch(c -> c >= 0xFF61 && c <= 0xFF9F))) {
+        if (euc != null && (sjis == null || looksEuc(euc, sjis))) {
             return euc;
         }
         if (sjis != null) {
@@ -122,6 +129,25 @@ public final class JavaSources {
     }
 
     private static final Charset WINDOWS_31J = Charset.forName("windows-31j");
+
+    /**
+     * どちらの文字コードでも読めるバイトの並びが、EUC-JP らしいか。EUC-JP の文は Windows-31J として読むと半角カナの混じった
+     * 並びになる。Windows-31J の半角カナだけの文も EUC-JP として読めてしまうので、EUC-JP として読んだときに、ひらがなと
+     * カタカナが多いか、Windows-31J として読んだときに半角カナのほかの文字も混じるときだけ、EUC-JP とする
+     */
+    private static boolean looksEuc(String euc, String sjis) {
+        long half = sjis.chars().filter(c -> c >= 0xFF61 && c <= 0xFF9F).count();
+        long wide = sjis.chars().filter(c -> c > 0x7F && !(c >= 0xFF61 && c <= 0xFF9F)).count();
+        long kana = euc.chars().filter(c -> c >= 0x3041 && c <= 0x30FE).count();
+        long all = euc.chars().filter(c -> c > 0x7F).count();
+        return half > 0 && (wide > 0 || kana * 3 >= all);
+    }
+
+    /** UTF-8 として読めて、UTF-8 の漢字やかな（3 バイトの文字）を含むか。ほかの文字コードの文が偶然こうなることはまずない */
+    public static boolean japaneseUtf8(byte[] bytes) {
+        String text = strict(bytes, 0, StandardCharsets.UTF_8);
+        return text != null && text.chars().anyMatch(c -> c >= 0x3000 && c != 0xFEFF);
+    }
 
     private static long unreadable(String text) {
         return text.chars().filter(c -> c == 0xFFFD).count();
@@ -239,6 +265,17 @@ public final class JavaSources {
 
     /** パッケージのフォルダにある、その単純名のファイル。{@link #hasTypeFile} と同じ決まりで探す。無ければ null */
     Path typeFile(String pkg, String simpleName) {
+        if (!bySimpleName.containsKey(simpleName)) {
+            return null;
+        }
+        return typeFiles.computeIfAbsent(pkg + "#" + simpleName, k -> Optional.ofNullable(searchTypeFile(pkg, simpleName)))
+                .orElse(null);
+    }
+
+    /** {@link #typeFile} の結果。同じ型を何度も引くので、フォルダの比べ直しを省く */
+    private final Map<String, Optional<Path>> typeFiles = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private Path searchTypeFile(String pkg, String simpleName) {
         String dir = pkg.replace('.', '/');
         for (Path f : bySimpleName.getOrDefault(simpleName, List.of())) {
             Path parent = f.getParent();
@@ -250,6 +287,63 @@ public final class JavaSources {
             }
         }
         return null;
+    }
+
+    /** ファイルの名前と違う型の名前から、その型を書いたファイル。はじめて使うときに、すべてのファイルの文字列から作る */
+    private Map<String, List<Path>> otherTypes;
+    private static final List<String> TYPE_WORDS = List.of("class", "interface", "enum", "record");
+
+    /** ほかのファイルに書いた型のメンバーの型。読んだ型の情報を、呼び出し元の検索と呼び出しの木などで使い回す */
+    private final MemberTypes members = new MemberTypes(this);
+
+    MemberTypes members() {
+        return members;
+    }
+
+    /** 文字列の中の、class などの後ろに書いた名前（コメントの中のものも含む） */
+    private static Set<String> typeNames(String text) {
+        Set<String> out = new java.util.LinkedHashSet<>();
+        for (String word : TYPE_WORDS) {
+            for (int at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + word.length())) {
+                int i = at + word.length();
+                if (at > 0 && Character.isJavaIdentifierPart(text.charAt(at - 1)) || i >= text.length()
+                        || !Character.isWhitespace(text.charAt(i))) {
+                    continue;
+                }
+                while (i < text.length() && Character.isWhitespace(text.charAt(i))) {
+                    i++;
+                }
+                int start = i;
+                while (i < text.length() && Character.isJavaIdentifierPart(text.charAt(i))) {
+                    i++;
+                }
+                if (i > start) {
+                    out.add(text.substring(start, i));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** パッケージのフォルダにある、名前の違うファイルのうち、その単純名の型を書いていそうなもの */
+    List<Path> otherTypeFiles(String pkg, String simpleName) {
+        if (otherTypes == null) {
+            otherTypes = new HashMap<>();
+            for (Path f : allFiles) {
+                String name = f.getFileName().toString();
+                for (String type : typeNames(textOnce(f))) {
+                    if (!name.equals(type + ".java")) {
+                        otherTypes.computeIfAbsent(type, k -> new ArrayList<>()).add(f);
+                    }
+                }
+            }
+        }
+        List<Path> files = otherTypes.getOrDefault(simpleName, List.of());
+        if (files.isEmpty()) {
+            return files;
+        }
+        List<Path> inPackage = filesInPackageDir(pkg.replace('.', '/'));
+        return files.stream().filter(inPackage::contains).toList();
     }
 
     /** 単純名でクラスを探す。同じ名前のクラスが複数あるときは、パッケージ名が近いものを優先する。 */

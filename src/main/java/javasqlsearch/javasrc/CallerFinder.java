@@ -781,7 +781,7 @@ public final class CallerFinder {
         }
         declarations.classTypedMethods(classTyped);
         declarations.valueTypedMethods(valueTyped);
-        declarations.members(new MemberTypes(sources));
+        declarations.members(sources.members());
         int count = 0;
         // mapper の名前が出てこないが、親クラスのフィールドの mapper を使うかもしれないファイル
         List<Path> subclassCandidates = new ArrayList<>();
@@ -944,6 +944,9 @@ public final class CallerFinder {
             e = m.getScope().orElse(null);
         }
         if (MAPPER_WORD.matcher(scope.toString()).find()) {
+            return true;
+        }
+        if (MAPPER_WORD.matcher(declarations.calledTypes(scope)).find()) {
             return true;
         }
         // mappers.stream().map(...).forEach(m -> m.find()) の m のような短い名前は、値を入れた式から見分ける
@@ -1716,6 +1719,7 @@ public final class CallerFinder {
             return;
         }
         currentFile = file;
+        sources.members().learn(file, unit.get());
         currentLines = text.split("\\r\\n|\\n|\\r", -1);
         declarations.clear();
         try {
@@ -2715,7 +2719,8 @@ public final class CallerFinder {
         // getMapper(UserMapper.class) は、同じクラスに <T> T getMapper(Class<T>) を書いていても引数の型にする
         if (value == null && scope instanceof MethodCallExpr m
                 && (m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr)) {
-            return ownReturnType(m, at);
+            List<String> own = declarations.returnTypeNames(m);
+            return own.isEmpty() ? ownReturnType(m, at) : own.get(0);
         }
         if (value == null && scope instanceof MethodCallExpr m) {
             // List<UserMapper> mappers の mappers.get(0)
@@ -2810,7 +2815,15 @@ public final class CallerFinder {
      * すべて返す（呼び出しの木と同じく、候補をすべて残す）。そうでなければ type だけ
      */
     private List<String> returnTypeCandidates(Expression scope, String type, Node at) {
-        if (!(scope instanceof MethodCallExpr m) || m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr) {
+        if (!(scope instanceof MethodCallExpr m)) {
+            return List.of(type);
+        }
+        if (m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr) {
+            List<String> own = declarations.returnTypeNames(m);
+            return own.contains(type) ? own : List.of(type);
+        }
+        if (type.equals(declarations.elementTypeName(m))) {
+            // 入れ物から取り出した値と、渡した値の型で 1 つに絞れたオーバーロード
             return List.of(type);
         }
         List<String> types = otherReturnTypes(m, at);

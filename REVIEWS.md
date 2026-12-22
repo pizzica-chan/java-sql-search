@@ -1081,3 +1081,24 @@
     - `FOR UPDATE OF a` と `SELECT TOP (a)` の列。ロックする対象と件数の指定で、値を読み書きする列ではない。`TOP` に列を書くことはまれ
     - `a[b]` の `b`。SQL Server の `[b]` という名前と区別できない
     - 構文解析できない `a IS JSON`、`a = (+) b`、`WHERE CURRENT OF c`、`SET a = 1, (b, c) = (SELECT ...)`。構文解析の誤りは表示している
+
+## 2026-12-22 外部の確認（9eb9c8a）の指摘への対応
+
+- 観点: 型の推定による誤った帰属と、警告に出ない漏れ
+- 範囲: 25c9612 より後の 7 つのコミットへの指摘（中 7 件と、低めの 5 件）。すべて再現してから直した
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 12 件とも当てはまり、すべて直した。確かめる途中で見つけた 1 件も直した
+  - `TREAT(a AS Checking).brand` の型を捨て、同じ名前のフィールドを持つ最初の子の列にしていた。書いた子の列にし、`TREAT` を書かずに子が決まらないときは注意に出す（`Jpql`、`JpaEntities`、`JpaMappingVariantsTest`）
+  - 型の分かるフィールドと getter でも、`jdbcTemplate` という名前なら JdbcTemplate の文にしていた。名前で決めるのは、宣言が見えないときだけにする（`JdbcQueryReader`、`JdbcConnectionVarTest`）
+  - `insert into 子エンティティ` で、継承の JOINED の親と `@SecondaryTable` のテーブルへの INSERT が欠けていた。列の入るテーブルごとに INSERT を分ける（`Jpql`、`JpaQueryReader`、`JpaMappingVariantsTest`）
+  - 引数の数の同じオーバーロードを、先に書いたものの型にしていた。渡した値の型で絞り、決まらなければ警告に出す（`Overloads`、`Declarations`、`HeldValueCallsTest`、`AlternativeReceiverTest`）
+  - ファイルの名前と違う型（同じファイルに書いた package-private のクラス）のメンバーを、警告なしに引けなかった（`MemberTypes`、`JavaSources`、`HeldValueCallsTest`）
+  - 自分のクラスの `get()` などでも、宣言した戻り値の型より、型引数を優先していた。`List.remove(0)`、`BlockingQueue.take()`、`NavigableMap.firstEntry()` などからの呼び出しは、警告なしに落としていた（`Declarations`、`HeldValueCallsTest`）
+  - 半角カナだけの Shift_JIS の Java のソースを、EUC-JP として読んで文字化けさせていた。Shift_JIS と宣言して UTF-8 で書いた mapper XML は警告なしに文字化けし、BOM の無い UTF-16 の Java のソースは読めなかった（`JavaSources`、`MapperScanner`、`EncodingsTest`）
+  - `org.springframework.jdbc.core.simple.JdbcClient.create(ds)` のようにパッケージから書いた呼び出しを、警告なしに落としていた（`JdbcQueryReader`、`JdbcConnectionVarTest`）
+  - 引数が 3 つの `doFilterInternal` なら、フィルターでないクラスでも入口にしていた（`CallGraph`、`FrameworkEntriesTest`）
+  - Micronaut の `@Get("/users")` を入口にしていなかった。API を呼ぶ側の Forest の `@Get` と区別するため、import を見る（`CallGraph`、`FrameworkEntriesTest`）
+  - `SELECT dummy FROM dual` で、テーブルに出さない `dual` の列を出していた。`FROM dual, a` では `dummy` を `a` の列にしていた（`SqlAnalyzer`、`ColumnUsages`、`SqlAnalyzerTest`）
+  - 影響範囲の Markdown で、パスや名前の `*`、`[`、語の端の `_` が、強調やリンクになることがあった（`app.js`）
+  - 指摘の外で見つけたもの: `class MyTemplate extends JdbcTemplate` の型の変数からの呼び出しを、警告なしに落としていた（`MemberTypes`、`JdbcQueryReader`、`JdbcConnectionVarTest`）
+  - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道の結果は、直す前と同じだった。芋道の呼び出しの木を作る時間は、26 秒から 28 秒になった

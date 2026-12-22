@@ -856,6 +856,11 @@ final class Declarations {
             // Objects.requireNonNull(userMapper) は、渡した値の型
             return exprType(m.getArgument(0));
         }
+        // 読み込んだフォルダのクラスのメソッドは、名前が get などでも、宣言した戻り値の型にする
+        List<Type> declared = memberTypes(m);
+        if (!declared.isEmpty()) {
+            return declared.size() == 1 ? declared.get(0) : null;
+        }
         if (FUNCTION_CALLS.contains(name)) {
             List<Type> args = typeArguments(exprType(scope));
             return args.isEmpty() ? null : args.get(args.size() - 1);
@@ -866,14 +871,28 @@ final class Declarations {
             return args.size() == 2 && entry instanceof ClassOrInterfaceType c && c.getNameAsString().endsWith("Entry")
                     ? args.get(name.equals("getKey") ? 0 : 1) : null;
         }
-        if (!ELEMENT_GETTERS.contains(name) && !MAP_VALUES.contains(name)) {
+        if (!containerCall(name)) {
             return null;
         }
         List<Type> args = typeArguments(exprType(scope));
+        if (args.size() == 2 && ENTRY_GETTERS.contains(name)) {
+            return entryType(args);
+        }
         if (args.size() == 2) {
             return name.equals("get") || name.equals("getOrDefault") || MAP_VALUES.contains(name) ? args.get(1) : null;
         }
         return name.equals("getOrDefault") || !ELEMENT_GETTERS.contains(name) ? null : elementType(scope);
+    }
+
+    /** 入れ物から値を取り出すメソッドの名前か */
+    private static boolean containerCall(String name) {
+        return ELEMENT_GETTERS.contains(name) || MAP_VALUES.contains(name) || ENTRY_GETTERS.contains(name);
+    }
+
+    private static ClassOrInterfaceType entryType(List<Type> args) {
+        ClassOrInterfaceType entry = new ClassOrInterfaceType(null, "Entry");
+        entry.setTypeArguments(args.get(0).clone(), args.get(1).clone());
+        return entry;
     }
 
     /** メソッドかフィールドを持つ側の式の型。宣言の無い大文字で始まる名前は、クラスの名前（Holder.of() の Holder）とする */
@@ -885,8 +904,17 @@ final class Declarations {
         return t instanceof ClassOrInterfaceType c ? c : null;
     }
 
-    /** メソッドの戻り値か、レコードの成分の型。同じファイルに無ければ、ほかのファイルの型から探す。分からなければ null */
+    /** メソッドの戻り値か、レコードの成分の型。分からないときと、候補の型が 1 つに決まらないときは null */
     private Type memberType(MethodCallExpr m) {
+        List<Type> types = memberTypes(m);
+        return types.size() == 1 ? types.get(0) : null;
+    }
+
+    /**
+     * 呼び出したメソッドの戻り値か、レコードの成分の型の候補。同じファイルに無ければ、ほかのファイルの型から探す。
+     * 引数の数の同じオーバーロードは渡した値の型で絞り、それでも違う型が残れば、すべて返す
+     */
+    private List<Type> memberTypes(MethodCallExpr m) {
         List<TypeDeclaration<?>> owners = new ArrayList<>();
         ClassOrInterfaceType called = null;
         Expression scope = m.getScope().orElse(null);
@@ -902,48 +930,90 @@ final class Declarations {
                 owners.addAll(typesInFile(m, called.getNameAsString()));
             }
         }
+        if (owners.isEmpty() && called == null) {
+            return List.of();
+        }
+        int count = m.getArguments().size();
         for (TypeDeclaration<?> t : owners) {
-            for (com.github.javaparser.ast.body.MethodDeclaration d : t.getMethodsByName(m.getNameAsString())) {
-                if (d.getParameters().size() == m.getArguments().size()) {
+            List<com.github.javaparser.ast.body.MethodDeclaration> same = t.getMethodsByName(m.getNameAsString()).stream()
+                    .filter(d -> MemberTypes.accepts(d, count)).toList();
+            if (!same.isEmpty()) {
+                List<Type> out = new ArrayList<>();
+                for (com.github.javaparser.ast.body.MethodDeclaration d : same.size() < 2 ? same
+                        : Overloads.choose(same, MemberTypes::parameterTypes, argumentTypes(m))) {
                     // 型変数の戻り値は、呼んだ所で型が決まるので分からないとする
                     boolean variable = java.util.stream.Stream.concat(d.getTypeParameters().stream(),
                             t instanceof com.github.javaparser.ast.body.ClassOrInterfaceDeclaration c
                                     ? c.getTypeParameters().stream() : java.util.stream.Stream.empty())
                             .anyMatch(p -> p.getNameAsString().equals(d.getType().asString()));
-                    return variable ? null : d.getType();
+                    if (variable) {
+                        return List.of();
+                    }
+                    addDistinct(out, d.getType());
                 }
+                return out;
             }
-            if (t instanceof RecordDeclaration r && m.getArguments().isEmpty()) {
+            if (t instanceof RecordDeclaration r && count == 0) {
                 for (Parameter p : r.getParameters()) {
                     if (p.getNameAsString().equals(m.getNameAsString())) {
-                        return p.getType();
+                        return List.of(p.getType());
                     }
                 }
             }
         }
-        if (members == null || called == null && owners.isEmpty()) {
-            return null;
-        }
-        CompilationUnit unit = m.findCompilationUnit().orElse(null);
+        CompilationUnit unit = members == null ? null : m.findCompilationUnit().orElse(null);
         if (unit == null) {
-            return null;
+            return List.of();
         }
         if (called != null && owners.isEmpty()) {
-            return members.method(unit, called, m.getNameAsString(), m.getArguments().size());
+            return members.methods(unit, called, m.getNameAsString(), count, () -> argumentTypes(m));
         }
         // 継承した型のメソッド
         for (TypeDeclaration<?> t : owners) {
             if (t instanceof com.github.javaparser.ast.body.ClassOrInterfaceDeclaration c) {
                 for (ClassOrInterfaceType s : java.util.stream.Stream.concat(c.getExtendedTypes().stream(),
                         c.getImplementedTypes().stream()).toList()) {
-                    Type found = members.method(unit, s, m.getNameAsString(), m.getArguments().size());
-                    if (found != null) {
+                    List<Type> found = members.methods(unit, s, m.getNameAsString(), count, () -> argumentTypes(m));
+                    if (!found.isEmpty()) {
                         return found;
                     }
                 }
             }
         }
-        return null;
+        return List.of();
+    }
+
+    static void addDistinct(List<Type> out, Type t) {
+        if (out.stream().noneMatch(x -> x.asString().equals(t.asString()))) {
+            out.add(t);
+        }
+    }
+
+    /** 渡した値の型の単純名。分からない値は null */
+    private List<String> argumentTypes(MethodCallExpr m) {
+        List<String> out = new ArrayList<>();
+        for (Expression a : m.getArguments()) {
+            out.add(a instanceof com.github.javaparser.ast.expr.StringLiteralExpr
+                    || a instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr ? "String"
+                    : a instanceof com.github.javaparser.ast.expr.IntegerLiteralExpr ? "int"
+                    : a instanceof com.github.javaparser.ast.expr.LongLiteralExpr ? "long"
+                    : a instanceof com.github.javaparser.ast.expr.DoubleLiteralExpr ? "double"
+                    : a instanceof com.github.javaparser.ast.expr.BooleanLiteralExpr ? "boolean"
+                    : a instanceof com.github.javaparser.ast.expr.CharLiteralExpr ? "char"
+                    : MemberTypes.simpleName(exprType(a)));
+        }
+        return out;
+    }
+
+    /** 呼び出したメソッドの戻り値の型の名前の候補（{@link #memberTypes}） */
+    List<String> returnTypeNames(MethodCallExpr m) {
+        return memberTypes(m).stream().map(Declarations::typeName).filter(n -> !n.isEmpty()).distinct().toList();
+    }
+
+    /** 式の型の名前。変数の宣言、入れ物、ほかのファイルのメソッドとフィールドから決める。分からなければ null */
+    String expressionTypeName(Expression e) {
+        Type t = exprType(e);
+        return t == null ? null : t instanceof ClassOrInterfaceType ? typeName(t) : t.asString();
     }
 
     /** 式の要素の型。分からなければ null */
@@ -991,9 +1061,7 @@ final class Declarations {
                     return null;
                 }
                 if (name.equals("entrySet")) {
-                    ClassOrInterfaceType entry = new ClassOrInterfaceType(null, "Entry");
-                    entry.setTypeArguments(args.get(0).clone(), args.get(1).clone());
-                    return entry;
+                    return entryType(args);
                 }
                 return args.get(name.equals("keySet") ? 0 : 1);
             }
@@ -1037,7 +1105,9 @@ final class Declarations {
                 }
             }
         }
-        return members == null ? null : ref.findCompilationUnit().map(u -> members.method(u, c, name, 0)).orElse(null);
+        List<Type> found = members == null ? List.of() : ref.findCompilationUnit()
+                .map(u -> members.methods(u, c, name, 0, List::of)).orElse(List.of());
+        return found.size() == 1 ? found.get(0) : null;
     }
 
     /**
@@ -1085,7 +1155,12 @@ final class Declarations {
     /** 入れ物から要素を 1 つ取り出すメソッド（list.get(0)、optional.orElseThrow()、provider.getObject() など） */
     private static final Set<String> ELEMENT_GETTERS = Set.of("get", "getFirst", "getLast", "getObject",
             "getIfAvailable", "getIfUnique", "orElse", "orElseGet", "orElseThrow", "next", "peek", "poll", "pop",
-            "element", "first", "last", "getOrDefault", "join", "getNow", "resultNow");
+            "element", "first", "last", "getOrDefault", "join", "getNow", "resultNow", "take", "remove", "set",
+            "removeFirst", "removeLast", "pollFirst", "pollLast", "peekFirst", "peekLast", "previous", "getAndSet",
+            "getAndUpdate", "updateAndGet", "getPlain", "getAcquire", "floor", "ceiling", "higher", "lower");
+    /** NavigableMap の、Entry を返すメソッド */
+    private static final Set<String> ENTRY_GETTERS = Set.of("firstEntry", "lastEntry", "floorEntry", "ceilingEntry",
+            "higherEntry", "lowerEntry", "pollFirstEntry", "pollLastEntry");
     /** 関数型の変数を呼んで、最後の型引数の値を返すメソッド（Function&lt;String, UserMapper&gt; の apply、Callable の call） */
     private static final Set<String> FUNCTION_CALLS = Set.of("apply", "call");
     /** get のほかの、Map の値を返すメソッド */
@@ -1099,10 +1174,54 @@ final class Declarations {
      */
     String elementTypeName(MethodCallExpr m) {
         if (m.getScope().isEmpty()) {
-            return null;
+            // 自分のクラスのオーバーロードは、渡した値の型で 1 つに絞れたときだけ決める
+            List<Type> own = overloaded(m) ? memberTypes(m) : List.of();
+            return own.size() == 1 ? typeName(own.get(0)) : null;
         }
-        Type t = heldType(m);
+        // ほかのメソッドの戻り値は、使う側がオーバーロードの候補も含めて決める。引数の型で 1 つに絞れたときだけ、ここで決める
+        String name = m.getNameAsString();
+        boolean held = containerCall(name) || FUNCTION_CALLS.contains(name) || name.equals("getValue")
+                || name.equals("getKey") || name.startsWith("requireNonNull");
+        Type t = held || overloaded(m) ? heldType(m) : null;
         return t == null ? null : typeName(t);
+    }
+
+    /** 引数の数の同じオーバーロードがあるメソッドの呼び出しか */
+    private boolean overloaded(MethodCallExpr m) {
+        int count = m.getArguments().size();
+        if (m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr) {
+            for (Node n = m; n != null; n = n.getParentNode().orElse(null)) {
+                if (n instanceof TypeDeclaration<?> t) {
+                    long same = t.getMethodsByName(m.getNameAsString()).stream()
+                            .filter(d -> MemberTypes.accepts(d, count)).count();
+                    if (same > 0) {
+                        return same > 1;
+                    }
+                }
+            }
+            return false;
+        }
+        ClassOrInterfaceType owner = m.getScope().map(this::ownerType).orElse(null);
+        if (owner == null) {
+            return false;
+        }
+        List<TypeDeclaration<?>> own = owner.getNameWithScope().indexOf('.') < 0
+                ? typesInFile(m, owner.getNameAsString()) : List.of();
+        if (!own.isEmpty()) {
+            return own.get(0).getMethodsByName(m.getNameAsString()).stream()
+                    .filter(d -> MemberTypes.accepts(d, count)).count() > 1;
+        }
+        return members != null && m.findCompilationUnit()
+                .map(u -> members.overloads(u, owner, m.getNameAsString(), count) > 1).orElse(false);
+    }
+
+    /** 式の中で呼んでいるメソッドの、戻り値の型の候補を並べた文字列。型の決まらない式が mapper かもしれないかを見分けるのに使う */
+    String calledTypes(Expression e) {
+        StringBuilder sb = new StringBuilder();
+        for (MethodCallExpr m : e.findAll(MethodCallExpr.class)) {
+            memberTypes(m).forEach(t -> sb.append(' ').append(t.asString()));
+        }
+        return sb.toString();
     }
 
     /** 型引数。? extends X は X にする */
