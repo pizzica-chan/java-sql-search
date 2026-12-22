@@ -151,7 +151,7 @@ class JpaQueryTest {
                 sql(r, "findTop5ByAddressCityIgnoreCase"));
         assertEquals("users(R), departments(R)", tables(r, "countByDepartmentName"));
         // 1 件ずつ削除するので、多対多の結合のテーブルの行も削除する
-        assertEquals("users(D), user_roles(D)", tables(r, "deleteByDisplayNameIn"));
+        assertEquals("users(RD), user_roles(D)", tables(r, "deleteByDisplayNameIn"));
         assertEquals("DELETE", statement(r, "r.UserRepository.deleteByDisplayNameIn").type());
         assertEquals("users(R)", tables(r, "existsByEmail"));
         assertTrue(r.statements().stream().noneMatch(s -> s.id().equals("helper")));
@@ -358,7 +358,8 @@ class JpaQueryTest {
                 + "}");
         LoadResult r = MapperScanner.load(dir, null, true);
         assertEquals("users(R)", statement(r, "s.UserDao.list@4").tables());
-        assertEquals("users(D)", statement(r, "s.UserDao.purge@5").tables());
+        // JPQL の DELETE は、結合のテーブルの行も削除する
+        assertEquals("users(D), user_roles(D)", statement(r, "s.UserDao.purge@5").tables());
         assertEquals("audit_log(D)", statement(r, "s.UserDao.clean@6").tables());
     }
 

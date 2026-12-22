@@ -205,7 +205,9 @@ public final class SpringDataMethods {
                 sqls.add("DELETE FROM " + t + " WHERE " + byId);
                 deleted.forEach(other -> sqls.add("DELETE FROM " + other + " WHERE " + byId));
                 sqls.add(select + " WHERE " + byIdAliased);
-                joinTables(e, entities, sqls, notes, false);
+                Query links = deletesWithEntity(e, entities);
+                sqls.addAll(links.sqls());
+                notes.addAll(links.notes());
                 notes.add("Spring Data JPA は、削除するエンティティを読んでから 1 件ずつ削除します。"
                         + "cascade を書いた関連のエンティティの削除は入っていません。");
                 if (method.equals("delete") && interfaces.contains("JpaSpecificationExecutor")) {
@@ -244,6 +246,10 @@ public final class SpringDataMethods {
                 sqls.add("DELETE FROM " + t + " WHERE " + (ids.size() == 1 ? ids.get(0) + " IN (?)" : byId));
                 deleted.forEach(other -> sqls.add("DELETE FROM " + other + " WHERE "
                         + (ids.size() == 1 ? ids.get(0) + " IN (?)" : byId)));
+                entities.collectionTables(e).forEach((table, column) -> {
+                    sqls.add("DELETE FROM " + table + " WHERE " + column + " IN (?)");
+                    notes.add("結合のテーブルか要素のコレクションのテーブル " + table + " の行も削除します。");
+                });
                 if (method.equals("deleteAllInBatch")) {
                     sqls.add("DELETE FROM " + t);
                     notes.add("引数を渡さない deleteAllInBatch は、テーブルのすべての行を 1 つの DELETE で削除します。");
@@ -253,8 +259,20 @@ public final class SpringDataMethods {
                 return null;
             }
         }
-        for (String note : new String[] {entities.tableNote(e), entities.unionNote(e), entities.formulaNote(e)}) {
-            if (note != null) {
+        if (!method.startsWith("save")) {
+            // 継承の TABLE_PER_CLASS の親のエンティティは、子のテーブルでも同じことをする
+            for (JpaEntities.Entity child : entities.unionEntities(e)) {
+                Query q = query(method, child, entities, interfaces, store);
+                if (q != null) {
+                    q.sqls().stream().filter(sql -> !sqls.contains(sql)).forEach(sqls::add);
+                    q.notes().stream().filter(note -> !notes.contains(note)).forEach(notes::add);
+                }
+            }
+        }
+        boolean reads = sqls.stream().anyMatch(q -> q.startsWith("SELECT x.*")) || method.startsWith("save");
+        for (String note : new String[] {entities.tableNote(e), entities.formulaNote(e),
+                reads ? entities.eagerNote(e, String.join("; ", sqls)) : null}) {
+            if (note != null && !notes.contains(note)) {
                 notes.add(note);
             }
         }
@@ -385,10 +403,11 @@ public final class SpringDataMethods {
         List<String> sqls = new ArrayList<>();
         List<String> notes = new ArrayList<>();
         joinTables(e, entities, sqls, notes, false);
-        return new Query(sqls, notes);
+        // 読んだ行は子のエンティティのこともあるので、子のエンティティだけが持つ関連の行も削除する
+        entities.descendants(e).forEach(child -> joinTables(child, entities, sqls, notes, false));
+        return new Query(sqls.stream().distinct().toList(), notes.stream().distinct().toList());
     }
 
-    /** 多対多の関連を持つ側のエンティティで、結合のテーブルにも行を作るか削除する */
     /** @ElementCollection の値のテーブルを読む SQL。Hibernate は、要素のコレクションを初めて使うときに読む */
     private static void elementSelects(JpaEntities.Entity e, JpaEntities entities, List<String> sqls, List<String> notes) {
         for (Map.Entry<String, JpaEntities.Field> f : e.fields().entrySet()) {
@@ -405,6 +424,7 @@ public final class SpringDataMethods {
         }
     }
 
+    /** 多対多の関連を持つ側のエンティティで、結合のテーブルにも行を作るか削除する */
     private static void joinTables(JpaEntities.Entity e, JpaEntities entities, List<String> sqls, List<String> notes,
                                    boolean save) {
         for (Map.Entry<String, JpaEntities.Field> f : e.fields().entrySet()) {

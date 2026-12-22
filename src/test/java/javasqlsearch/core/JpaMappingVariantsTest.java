@@ -87,7 +87,7 @@ class JpaMappingVariantsTest {
         contains(r, "findByTagsIn", "LEFT JOIN item_tags x_tags ON x_tags.item_no = x.id WHERE x_tags.tag IN (?1)");
         contains(r, "findByDimsWidth", "WHERE x_dims.width = ?1");
         // 1 件ずつ削除するときは、要素のコレクションと結合のテーブルの行も消える
-        assertEquals("items(D), item_tags(D), item_dims(D), item_rel(D)", statement(r, "deleteByName").tables());
+        assertEquals("items(RD), item_tags(D), item_dims(D), item_rel(D)", statement(r, "deleteByName").tables());
     }
 
     @Test
@@ -220,5 +220,108 @@ class JpaMappingVariantsTest {
                 statement(r, "single").notes()::toString);
         assertTrue(statement(r, "unknown").notes().stream().anyMatch(n -> n.contains("TREAT に書いたエンティティ Nope")),
                 statement(r, "unknown").notes()::toString);
+    }
+
+    /** Hibernate 6.6 と Spring Data JPA 3.4 が実際に実行した SQL のテーブルと比べて、欠けていたもの */
+    @Test
+    void tablesThatHibernateUses() throws Exception {
+        write("Tag", """
+                @Entity @Table(name = "tags") public class Tag { @Id private Long id; private String label;
+                    @ManyToMany(mappedBy = "tags") private Set<Acct> accts; }
+                """);
+        write("Acct", """
+                @Entity @Table(name = "accts") @Inheritance(strategy = InheritanceType.JOINED) public class Acct {
+                    @Id private Long id; private String owner;
+                    @ManyToMany @JoinTable(name = "acct_tags", joinColumns = @JoinColumn(name = "acct_id"),
+                        inverseJoinColumns = @JoinColumn(name = "tag_id")) private Set<Tag> tags;
+                    @OneToMany(mappedBy = "acct") private List<Prof> profs;
+                    @OneToOne(mappedBy = "first", fetch = FetchType.LAZY) private Prof main; }
+                """);
+        write("Card", """
+                @Entity @Table(name = "cards") public class Card extends Acct { private String brand;
+                    @ElementCollection @CollectionTable(name = "card_pins", joinColumns = @JoinColumn(name = "card_id"))
+                    @Column(name = "pin") private List<String> pins; }
+                """);
+        write("Prof", """
+                @Entity @Table(name = "profs") public class Prof { @Id private Long id;
+                    @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "acct_id") private Acct acct;
+                    @OneToOne @JoinColumn(name = "first_id") private Acct first;
+                    @ManyToOne @JoinColumn(name = "shape_id") private Shape shape; }
+                """);
+        write("Shape", """
+                @Entity @Table(name = "shapes") @Inheritance(strategy = InheritanceType.TABLE_PER_CLASS)
+                public class Shape { @Id private Long id; private String color; }
+                """);
+        write("Circle", "@Entity @Table(name = \"circles\") public class Circle extends Shape { private int radius; }");
+        write("Line", "@Entity @Table(name = \"lines\") public class Line { @EmbeddedId private LineKey key; private int qty; }");
+        write("LineKey", "@Embeddable public class LineKey { @Column(name = \"ord_no\") private Long ordNo; private int seq; }");
+        write("ShapeR", """
+                public interface ShapeR extends org.springframework.data.jpa.repository.JpaRepository<Shape, Long> {
+                    void deleteByColor(String c); }
+                """);
+        write("R", """
+                import org.springframework.data.jpa.repository.*;
+                public interface R extends JpaRepository<Acct, Long> {
+                    @Query("select a.id from Acct a where a.tags is empty") List<Long> empty();
+                    @Query("select a.id from Acct a where a.profs is not empty") List<Long> notEmpty();
+                    @Query("select a.id from Acct a where size(a.tags) > 1") List<Long> size();
+                    @Query("select a.id from Acct a where ?1 member of a.tags") List<Long> member(Tag t);
+                    @Query("select p.id from Prof p where ?1 not member p.acct.tags") List<Long> notMember(Tag t);
+                    @Query("select p from Prof p join fetch p.acct") List<Prof> fetched();
+                    @Query("select p.acct from Prof p") List<Acct> relation();
+                    @Query("select a.id from Acct a where type(a) = Card") List<Long> type();
+                    @Query("select p.id from Prof p where p.shape.color = ?1") List<Long> shapePath(String c);
+                    @Query("select p from Prof p where p.shape.color = ?1") List<Prof> shapeJoin(String c);
+                    @Modifying @Query("update Shape s set s.color = ?1") int paint(String c);
+                    @Modifying @Query("delete from Acct a where a.owner = ?1") int del(String o);
+                    @Modifying @Query("delete from Tag t where t.label = ?1") int delTag(String l);
+                    @Modifying @Query("insert into Line (key.ordNo, key.seq, qty) select a.id, 1, 2 from Acct a") int lines();
+                    void deleteByOwner(String o);
+                    List<Acct> findByTagsIsEmpty();
+                }
+                """);
+        write("S", "class S { R r; ShapeR s; void f() { r.findById(1L); r.deleteAllInBatch(); s.findAll(); s.deleteById(1L); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        for (SqlStatement s : r.statements()) {
+            assertTrue(s.analysis().parsed() && s.analysis().error().isEmpty(), s.plainSql() + ": " + s.analysis().error());
+        }
+        tables(r, "empty", "accts(R), acct_tags(R)");
+        contains(r, "empty", "NOT EXISTS (SELECT 1 FROM acct_tags ct1 WHERE ct1.acct_id = a.id)");
+        tables(r, "notEmpty", "accts(R), profs(R)");
+        contains(r, "notEmpty", "where EXISTS (SELECT 1 FROM profs ct1 WHERE ct1.acct_id = a.id)");
+        tables(r, "size", "accts(R), acct_tags(R)");
+        contains(r, "member", "?1 IN (SELECT ct1.tag_id FROM acct_tags ct1 WHERE ct1.acct_id = a.id)");
+        tables(r, "notMember", "profs(R), accts(R), acct_tags(R)");
+        contains(r, "notMember", "?1 NOT IN (SELECT ct");
+        tables(r, "fetched", "profs(R), accts(R), cards(R)");
+        tables(r, "relation", "profs(R), accts(R), cards(R)");
+        tables(r, "type", "accts(R), cards(R)");
+        contains(r, "type", "= 'Card'");
+        // 関連をたどった先が TABLE_PER_CLASS の親のときも、子のテーブルを読む
+        tables(r, "shapePath", "profs(R), shapes(R), circles(R)");
+        tables(r, "paint", "shapes(U), circles(U)");
+        tables(r, "del", "accts(D), cards(D), acct_tags(D), card_pins(D)");
+        // 相手の側に @JoinTable を書いた関連の、結合のテーブルの行も削除する
+        tables(r, "delTag", "tags(D), acct_tags(D)");
+        contains(r, "lines", "(ord_no, seq, qty)");
+        tables(r, "deleteByOwner", "accts(RD), cards(RD), acct_tags(D), card_pins(D)");
+        tables(r, "findByTagsIsEmpty", "accts(R), cards(R), acct_tags(R)");
+        tables(r, "deleteAllInBatch", "accts(D), cards(D), acct_tags(D), card_pins(D)");
+        tables(r, "findAll", "shapes(R), circles(R)");
+        tables(r, "deleteById", "shapes(RD), circles(RD)");
+        tables(r, "deleteByColor", "shapes(RD), circles(RD)");
+        // すぐに読む関連は、テーブルを注意に出す。相手の側に外部キーのある OneToOne は、LAZY と書いてもすぐに読む
+        assertTrue(statement(r, "findById").notes().stream().anyMatch(n -> n.contains("main（profs） もすぐに読みます")),
+                statement(r, "findById").notes()::toString);
+        assertTrue(statement(r, "fetched").notes().stream().anyMatch(n -> n.contains("関連 shape（shapes） もすぐに")),
+                statement(r, "fetched").notes()::toString);
+        // 結合しているテーブルの関連は、注意に出さない
+        assertTrue(statement(r, "shapeJoin").notes().stream().noneMatch(n -> n.contains("shape（shapes）")),
+                statement(r, "shapeJoin").notes()::toString);
+    }
+
+    private static void tables(LoadResult r, String id, String expected) {
+        assertEquals(new java.util.TreeSet<>(java.util.List.of(expected.split(", "))),
+                new java.util.TreeSet<>(java.util.List.of(statement(r, id).tables().split(", "))), statement(r, id).plainSql());
     }
 }

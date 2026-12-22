@@ -736,7 +736,12 @@ public final class JpaQueryReader {
             notes.add("Spring Data JPA は、条件に合うエンティティを読んでから 1 件ずつ削除します。"
                     + "cascade を書いた関連のエンティティの削除は入っていません。");
             SpringDataMethods.Query deletes = SpringDataMethods.deletesWithEntity(entity, entities);
-            more = deletes.sqls();
+            // はじめに、条件に合うエンティティを読む
+            List<String> children = new ArrayList<>();
+            more = new ArrayList<>();
+            more.add(toSql(jpql.replaceFirst("^DELETE", "SELECT x"), false, entity, file, notes, true, children));
+            more.addAll(children);
+            more.addAll(deletes.sqls());
             notes.addAll(deletes.notes());
         }
         if (jpql.contains(DerivedQuery.VECTOR_DISTANCE + "(")) {

@@ -1140,3 +1140,27 @@
   - `Result<UserMapper>` の `getData()` のように、戻り値やフィールドの型が型引数で決まるもの、`var x = holder.mapper;`、2 次元の配列、`toArray(new UserMapper[0])[0]` も落としていた。呼び出しの木でも同じだった（`Declarations`、`MemberTypes`、`CallerFinder`、`CallGraph`、`HeldValueCallsTest`）
   - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道の結果は、直す前と同じだった
   - 乱数で作る検証のプログラムは、リポジトリに入れていない。見つけた書き方は `HeldValueCallsTest` に入れた
+
+## 2026-12-22 Hibernate と比べるセルフレビュー（19a4942 のあと）
+
+- 観点: JPA の文に出すテーブルと列が、Hibernate の実行する SQL と合っているか
+- 範囲: `Jpql`、`JpaEntities`、`SpringDataMethods`、`JpaQueryReader`。継承の 3 つの方式、`@SecondaryTable`、埋め込みのクラス、複合の主キー、多対多の関連、`@ElementCollection` のあるエンティティで、JPQL、メソッドの名前のクエリ、受け継ぐメソッドを合わせて 177 とおり実行した（Hibernate 6.6.4、Spring Data JPA 3.4.1、H2）。Hibernate の SQL とテーブルと操作の種類、列を比べた。Spring Data JDBC、R2DBC、MyBatis、画面は対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 指摘 10 件。すべて直した。漏れの無い文は 177 のうち 124 から 135 に増えた。残りの 42 は下の「直さないもの」に当たる
+  - JPQL の `DELETE` と `deleteAllInBatch` で、多対多の中間のテーブルと `@ElementCollection` のテーブルの削除が注意も無く欠けていた（`Jpql`、`SpringDataMethods`）
+  - メソッドの名前から作る削除（`deleteByOwner`）に、はじめに読む SELECT と、子のエンティティだけが持つ関連の削除が入っていなかった（`JpaQueryReader`、`SpringDataMethods`）
+  - `TABLE_PER_CLASS` の親のエンティティの文で、子のテーブルを注意に出すだけだった。子のテーブルの SQL も入れる（`Jpql`、`SpringDataMethods`）
+  - `IS EMPTY`、`SIZE`、`MEMBER OF` で、中間のテーブルを注意に出すだけだった。副問い合わせにする（`Jpql`）
+  - `JOIN FETCH` したエンティティの、`JOINED` の子のテーブルが欠けていた（`Jpql`）
+  - `SELECT p.keeper FROM Pet p` で、関連先のテーブルが欠けていた（`Jpql`）
+  - `TYPE(a) = Card` で、子のテーブルが欠け、`Card` を列にしていた（`Jpql`）
+  - `INSERT INTO Line (key.ordNo, key.seq, qty)` の列を、テーブルの列の名前にしていなかった（`Jpql`）
+  - すぐに読む関連（EAGER）のテーブルが文に入っていないことを、知らせていなかった。注意に出す（`JpaEntities`）
+  - 相手の側に外部キーのある `@OneToOne` は、`LAZY` と書いても Hibernate がすぐに読む。これも注意に出す（`JpaEntities`）
+  - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道を直す前と比べた。文のテーブルが変わったのは spring-data-examples の 2 件（メソッドの名前から作る削除に SELECT が付いた）だけで、ほかの差はサンプルと spring-data-examples に EAGER の注意が付いたことだった
+  - 見つけた書き方のテストは `JpaMappingVariantsTest` に入れた。Hibernate で SQL を実行するプログラムは、リポジトリに入れていない
+  - 直さないもの:
+    - EAGER の関連のテーブルを文に入れること。関連の先の関連まで続くので、注意に出すだけにする
+    - `save` の前の SELECT。前から注意に出している
+    - `UPDATE` と `DELETE` で、Hibernate が対象の行を一時テーブルに集めるための SELECT。データベースによって使わないこともあり、書き込むテーブルは文に入っている
+    - `@SecondaryTable` の列がすべて null のときに、`save` がその行を削除すること

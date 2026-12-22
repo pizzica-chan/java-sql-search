@@ -201,9 +201,11 @@ class JpaJoinedInheritanceTest {
                 "accounts.owner(SET) savings_detail.memo(SET) savings.rate(WHERE)");
         check(r, "own", "savings(U), accounts(R)", "savings.rate(SET) accounts.owner(WHERE)");
         check(r, "bare", "savings(R), accounts(U)", "accounts.owner(SET) savings.rate(WHERE)");
-        for (String id : new String[] {"del", "delBare", "deleteByOwner"}) {
+        for (String id : new String[] {"del", "delBare"}) {
             check(r, id, "savings(D), accounts(D), savings_detail(D)", "accounts.owner(WHERE)");
         }
+        // メソッドの名前から作る削除は、はじめに条件に合うエンティティを読む
+        check(r, "deleteByOwner", "savings(RD), accounts(RD), savings_detail(RD)", "accounts.owner(WHERE)");
         assertTrue(statement(r, "del").notes().stream().anyMatch(n -> n.contains("テーブルごとに DELETE")),
                 statement(r, "del").notes()::toString);
     }
@@ -296,8 +298,8 @@ class JpaJoinedInheritanceTest {
         check(r, "del", "accounts(D), savings(D), savings_detail(D), golds(D)", "accounts.owner(WHERE)");
         check(r, "findAll", "accounts(R), savings(R), savings_detail(R), golds(R)", "golds.*(SELECT)");
         check(r, "deleteById", "accounts(RD), savings(RD), savings_detail(RD), golds(RD)", "golds.id(");
-        assertTrue(statement(r, "shapes").notes().stream().anyMatch(n -> n.contains("子のテーブル（circles）")),
-                statement(r, "shapes").notes()::toString);
+        // TABLE_PER_CLASS の親は、子のテーブルでも同じ SQL を実行する
+        assertEquals("shapes(R), circles(R)", statement(r, "shapes").tables());
     }
 
     @Test

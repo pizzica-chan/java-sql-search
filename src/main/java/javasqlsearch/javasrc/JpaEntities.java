@@ -131,6 +131,8 @@ public final class JpaEntities {
     /** @Column か @JoinColumn に insertable = false、updatable = false を書いたフィールド */
     private final Set<Field> notInserted = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private final Set<Field> notUpdated = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    /** エンティティを読むときにすぐに読む関連（ManyToOne と OneToOne の既定か、EAGER と書いたもの） */
+    private final Set<Field> eagerFields = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     /** Hibernate の @Formula の SQL を値にするフィールド。列は無い */
     private final Map<Field, String> formulas = new java.util.IdentityHashMap<>();
     /** @ElementCollection の値のテーブルを、エンティティと同じに扱うためのもの */
@@ -660,12 +662,100 @@ public final class JpaEntities {
                 + String.join("、", names) + "）は、読むときに副問い合わせを実行します。そのテーブルと列は入っていません。";
     }
 
-    /** 継承の TABLE_PER_CLASS の親のエンティティで、入っていない子のテーブルを知らせる注意。子が無ければ null */
-    public String unionNote(Entity e) {
-        List<String> tables = unionChildren.getOrDefault(e.className(), Set.of()).stream().map(byClass::get)
-                .filter(java.util.Objects::nonNull).map(Entity::table).distinct().toList();
-        return tables.isEmpty() ? null : "エンティティ " + e.entityName() + " は継承の TABLE_PER_CLASS の親なので、"
-                + "JPA の実装は子のテーブル（" + String.join("、", tables) + "）も使います。子のテーブルは入っていません。";
+    /** 継承の TABLE_PER_CLASS の子のエンティティ。親のエンティティを読むか更新すると、子のテーブルでも同じことをする */
+    public List<Entity> unionEntities(Entity e) {
+        return unionChildren.getOrDefault(e.className(), Set.of()).stream().map(byClass::get)
+                .filter(java.util.Objects::nonNull).toList();
+    }
+
+    /** 子のエンティティ（孫を含む） */
+    public List<Entity> descendants(Entity e) {
+        return allChildren.getOrDefault(e.className(), Set.of()).stream().map(byClass::get)
+                .filter(java.util.Objects::nonNull).toList();
+    }
+
+    /**
+     * エンティティを読むと、一緒に読む関連（すぐに読む EAGER の関連）があることを知らせる注意。無ければ null
+     *
+     * @param sql できあがった SQL。ここで使っているテーブルの関連は注意に出さない
+     */
+    public String eagerNote(Entity e, String sql) {
+        List<String> names = new ArrayList<>();
+        e.fields().forEach((name, f) -> {
+            Entity target = eagerFields.contains(f) && !name.equals(ID_KEY) ? byClass(f.target()) : null;
+            if (target != null && !java.util.regex.Pattern.compile("(?i)\\b(?:FROM|JOIN|INTO|UPDATE)\\s+"
+                    + java.util.regex.Pattern.quote(target.table()) + "(?![\\w.])").matcher(sql).find()) {
+                names.add(name + "（" + target.table() + "）");
+            }
+        });
+        return names.isEmpty() ? null : "エンティティ " + e.entityName() + " を読むと、関連 " + String.join("、", names)
+                + " もすぐに読みます。そのテーブルは入っていません。";
+    }
+
+    /**
+     * エンティティの行をまとめて削除するときに、一緒に行を削除するテーブル（結合のテーブルと @ElementCollection のテーブル）と、
+     * エンティティを指す列。相手の側に @JoinTable を書いた多対多の関連と、子のエンティティの関連も入れる
+     */
+    public Map<String, String> collectionTables(Entity e) {
+        Map<String, String> out = new LinkedHashMap<>();
+        List<Entity> all = new ArrayList<>(List.of(e));
+        all.addAll(descendants(e));
+        for (Entity x : all) {
+            x.fields().forEach((name, f) -> {
+                CollectionSource c = name.equals(ID_KEY) ? null : collection(x, f);
+                if (c != null && c.link()) {
+                    out.putIfAbsent(c.table(), c.ownerColumn());
+                }
+            });
+        }
+        return out;
+    }
+
+    /**
+     * コレクションの行のあるテーブル。
+     *
+     * @param table       結合のテーブル、要素のコレクションのテーブルか、関連先のエンティティのテーブル
+     * @param ownerColumn コレクションを持つエンティティを指す列
+     * @param valueColumn 要素の値か、関連先のエンティティの主キーの列
+     * @param link        結合のテーブルか要素のコレクションのテーブルか（関連先のエンティティのテーブルなら false）
+     */
+    public record CollectionSource(String table, String ownerColumn, String valueColumn, boolean link) {
+    }
+
+    /** エンティティ e のコレクションのフィールド f の行のあるテーブル。コレクションでないか、分からなければ null */
+    public CollectionSource collection(Entity e, Field f) {
+        if (!f.collection()) {
+            return null;
+        }
+        JoinTable elements = elementCollectionTable(e, f).orElse(null);
+        if (elements != null) {
+            return new CollectionSource(elements.table(), elements.owningColumn(),
+                    elements.otherColumn() != null ? elements.otherColumn() : elements.owningColumn(), true);
+        }
+        Entity target = f.relation() ? byClass(f.target()) : null;
+        if (target == null) {
+            return null;
+        }
+        if (f.targetColumn() != null) {
+            return new CollectionSource(target.table(), f.targetColumn(), idColumn(target), false);
+        }
+        if (f.mappedBy() == null) {
+            JoinTable t = joinTable(e, f, target);
+            return new CollectionSource(t.table(), t.owningColumn(), t.otherColumn(), true);
+        }
+        Field back = target.field(f.mappedBy());
+        if (back == null) {
+            return null;
+        }
+        if (back.column() != null) {
+            return new CollectionSource(tableOf(back) != null ? tableOf(back) : target.table(), back.column(),
+                    idColumn(target), false);
+        }
+        if (!back.collection()) {
+            return null;
+        }
+        JoinTable t = joinTable(target, back, e);
+        return new CollectionSource(t.table(), t.otherColumn(), t.owningColumn(), true);
     }
 
     /** フィールドが入る、エンティティの主なテーブルとは別のテーブル。主なテーブルに入るなら null */
@@ -802,7 +892,7 @@ public final class JpaEntities {
             }
             Field changed = new Field(f.name(), column, f.target(), f.collection(), f.embedded(), f.mappedBy(),
                     f.joinTable(), f.joinColumn(), f.inverseJoinColumn(), f.targetColumn());
-            for (Set<Field> marks : List.of(idFields, notInserted, notUpdated)) {
+            for (Set<Field> marks : List.of(idFields, notInserted, notUpdated, eagerFields)) {
                 if (marks.contains(f)) {
                     marks.add(changed);
                 }
@@ -821,6 +911,15 @@ public final class JpaEntities {
         out.put(f.name(), f);
         if (annotation(anns, "Id").isPresent()) {
             idFields.add(f);
+        }
+        for (String relation : RELATIONS) {
+            annotation(anns, relation).ifPresent(a -> {
+                // 相手の側に外部キーのある OneToOne は、LAZY と書いても、Hibernate は行があるかを調べるためにすぐに読む
+                boolean lazy = a.toString().contains("LAZY") && !(relation.equals("OneToOne") && f.mappedBy() != null);
+                if (relation.endsWith("ToOne") ? !lazy : a.toString().contains("EAGER")) {
+                    eagerFields.add(f);
+                }
+            });
         }
         for (String name : List.of("Column", "JoinColumn")) {
             annotation(anns, name).ifPresent(a -> {
