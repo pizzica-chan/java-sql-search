@@ -311,7 +311,7 @@ class JpaMappingVariantsTest {
         tables(r, "deleteById", "shapes(RD), circles(RD)");
         tables(r, "deleteByColor", "shapes(RD), circles(RD)");
         // すぐに読む関連は、テーブルを注意に出す。相手の側に外部キーのある OneToOne は、LAZY と書いてもすぐに読む
-        assertTrue(statement(r, "findById").notes().stream().anyMatch(n -> n.contains("main（profs） もすぐに読みます")),
+        assertTrue(statement(r, "findById").notes().stream().anyMatch(n -> n.contains("main（profs）、main.shape（shapes） もすぐに読みます")),
                 statement(r, "findById").notes()::toString);
         assertTrue(statement(r, "fetched").notes().stream().anyMatch(n -> n.contains("関連 shape（shapes） もすぐに")),
                 statement(r, "fetched").notes()::toString);

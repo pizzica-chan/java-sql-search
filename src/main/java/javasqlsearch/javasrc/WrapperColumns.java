@@ -202,7 +202,11 @@ public final class WrapperColumns {
                 MybatisPlusTables.Entity entity = entities.get(id.substring(0, id.lastIndexOf('.')));
                 Reader reader = new Reader(unit, entity, mappersAt.get(place(e.getValue())).size() > 1);
                 try {
-                    calls.getOrDefault(e.getValue().line(), List.of()).forEach(c -> reader.call(c, method));
+                    List<MethodCallExpr> here = calls.getOrDefault(e.getValue().line(), List.of());
+                    boolean named = here.stream().anyMatch(c -> runs(c, method));
+                    // 同じ行に selectList(...) と selectCount(...) を書いていれば、この文のメソッドの呼び出しだけを読む
+                    here.stream().filter(c -> !named || runs(c, method) || !runsOther(c))
+                            .forEach(c -> reader.call(c, method));
                 } catch (RuntimeException | StackOverflowError x) {
                     reader.incomplete = true;
                 }
@@ -309,8 +313,26 @@ public final class WrapperColumns {
         return type.isEmpty() || method.isEmpty() ? type + method : type + "." + method;
     }
 
+    /** 呼び出しが、BaseMapper のメソッド method の文を実行するか（list() は selectList の文を実行する） */
+    private static boolean runs(MethodCallExpr c, String method) {
+        String name = c.getNameAsString();
+        return name.equals(method) || MybatisPlusMethods.CHAIN_ENDS.getOrDefault(name, List.of()).contains(method)
+                || MybatisPlusMethods.SERVICE_METHODS.getOrDefault(name, List.of()).contains(method);
+    }
+
+    /** 呼び出しが、BaseMapper のどれかの文を実行するメソッドの名前か */
+    private static boolean runsOther(MethodCallExpr c) {
+        String name = c.getNameAsString();
+        return MybatisPlusMethods.WRAPPER_METHODS.contains(name) || MybatisPlusMethods.CHAIN_ENDS.containsKey(name)
+                || MybatisPlusMethods.SERVICE_METHODS.containsKey(name);
+    }
+
     private static String place(Caller c) {
         return c.file() + ":" + c.line();
+    }
+
+    /** 宣言かメソッド（node の番号で見分ける）の中の変数 name を、at で使う所。at が 0 なら、メソッドの全体を読む */
+    private record Use(int node, String name, int at) {
     }
 
     /** 1 つの呼び出し元の Wrapper を読む */
@@ -326,9 +348,11 @@ public final class WrapperColumns {
         /** 引数で受け取る Wrapper を、呼んだ側でもう読んだメソッド */
         private final Set<Node> givenTo = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         /** いくつもの mapper の文を呼ぶ共通の処理か。文字列の列は、エンティティにある列だけを読む */
-        private final boolean common;
+        private boolean common;
         /** 読み終えた変数とメソッドと呼び出し（同じものを 2 度読まない） */
         private final Set<Object> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        /** 読み終えた、メソッドの中の変数と、それを使う所 */
+        private final Set<Use> seenUses = new HashSet<>();
 
         Reader(CompilationUnit unit, MybatisPlusTables.Entity entity, boolean common) {
             this.common = common;
@@ -416,8 +440,15 @@ public final class WrapperColumns {
                 type = scope instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr
                         ? fieldType(f, f.getNameAsString()) : null;
             }
-            if (type == null || type.equals("var")) {
-                return wrapperLike(c.getArgument(g.index()));
+            if (type == null && scope instanceof MethodCallExpr m && ownMethod(m) != null) {
+                type = ownMethod(m).getTypeAsString();
+            }
+            if (type == null || type.equals("var") || typeVariable(c, type)) {
+                // ほかのクラスの同じ名前のメソッドかもしれないので、エンティティにある列だけを読み、読み切れないものとする
+                boolean may = wrapperLike(c.getArgument(g.index()));
+                incomplete |= may;
+                common |= may;
+                return may;
             }
             String simple = type.replaceFirst("<.*", "");
             return g.parents().contains(simple.substring(simple.lastIndexOf('.') + 1)) || subtype(unit, simple, g.type(), 0);
@@ -624,33 +655,81 @@ public final class WrapperColumns {
                         incomplete = true;
                     }
                 }
-                if (in == null || !seen.add(in)) {
-                    return;
-                }
-            } else {
-                if (!seen.add(local)) {
-                    return;
-                }
+            }
+            Node until = in == null || inDeferred(n, local, in) ? null : n;
+            Node declared = local == null ? in : local;
+            if (declared == null || !seenUses.add(new Use(System.identityHashCode(declared), name,
+                    until == null ? 0 : System.identityHashCode(until)))) {
+                return;
+            }
+            AssignExpr last = until == null ? null : lastAssigned(in, name, until, local);
+            if (local != null && last == null) {
                 local.getInitializer().ifPresent(e -> wrapper(e, depth + 1));
             }
-            built(in, name, depth);
+            built(in, name, depth, last, until, local == null ? null : Declarations.scopeOf(local));
         }
 
-        /** メソッド in の中で、変数 name の Wrapper に足している条件 */
-        private void built(CallableDeclaration<?> in, String name, int depth) {
+        /** 使う所 n が、変数の宣言の外側にあるラムダ式か無名クラスの中か。いつ動くか分からないので、書いた順では絞らない */
+        private boolean inDeferred(Node n, Node declared, Node in) {
+            for (Node p = n.getParentNode().orElse(null); p != null && p != in; p = p.getParentNode().orElse(null)) {
+                if ((p instanceof LambdaExpr || p instanceof ObjectCreationExpr o && o.getAnonymousClassBody().isPresent())
+                        && (declared == null || !p.isAncestorOf(declared))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** 使う所 until の前に必ず動く、変数に別の Wrapper を入れ直す代入のうち、最後のもの。無ければ null */
+        private AssignExpr lastAssigned(CallableDeclaration<?> in, String name, Node until, Node declared) {
+            AssignExpr last = null;
+            for (AssignExpr a : in.findAll(AssignExpr.class)) {
+                Node block = a.getParentNode().flatMap(Node::getParentNode).orElse(null);
+                if (a.getTarget().toString().equals(name) && a.getOperator() == AssignExpr.Operator.ASSIGN
+                        && !name.equals(rootName(a.getValue())) && !uses(a.getValue(), name)
+                        && block instanceof com.github.javaparser.ast.stmt.BlockStmt && block.isAncestorOf(until)
+                        && !a.isAncestorOf(until) && before(a, until) && (last == null || before(last, a))) {
+                    last = a;
+                }
+            }
+            return last;
+        }
+
+        private boolean uses(Expression e, String name) {
+            return e.findFirst(NameExpr.class, n -> n.getNameAsString().equals(name)).isPresent();
+        }
+
+        private boolean before(Node a, Node b) {
+            return a.getBegin().isPresent() && b.getBegin().isPresent() && a.getBegin().get().isBefore(b.getBegin().get());
+        }
+
+        /** n が、代入 from より後ろで、使う所 until より前に動くことがあるか。同じ繰り返しの中なら、後ろに書いたものも動く */
+        private boolean reaches(Node n, Node from, Node until, Node scope) {
+            return (from == null || n == from || before(from, n))
+                    && (until == null || before(n, until) || Declarations.loopCarried(n, until, scope));
+        }
+
+        /** メソッド in の中で、変数 name の Wrapper に、代入 from（無ければ始め）から使う所 until（無ければ終わり）までに足す条件 */
+        private void built(CallableDeclaration<?> in, String name, int depth, Node from, Node until, Node scope) {
             for (VariableDeclarator v : in.findAll(VariableDeclarator.class)) {
                 // QueryWrapper<T> query = (QueryWrapper<T>) wrapper; のように、同じ Wrapper を入れた変数
                 if (v.getInitializer().map(WrapperColumns::strip).filter(i -> i instanceof NameExpr n
-                        && n.getNameAsString().equals(name)).isPresent() && seen.add(v)) {
-                    built(in, v.getNameAsString(), depth);
+                        && n.getNameAsString().equals(name)).isPresent() && reaches(v, from, until, scope)
+                        && seenUses.add(new Use(System.identityHashCode(v), v.getNameAsString(),
+                                until == null ? 0 : System.identityHashCode(until)))) {
+                    built(in, v.getNameAsString(), depth, from, until, scope);
                 }
             }
             for (AssignExpr a : in.findAll(AssignExpr.class)) {
-                if (a.getTarget().toString().equals(name) && !name.equals(rootName(a.getValue()))) {
+                if (a.getTarget().toString().equals(name) && !name.equals(rootName(a.getValue()))
+                        && reaches(a, from, until, scope)) {
                     wrapper(a.getValue(), depth + 1);
                 }
             }
             for (MethodCallExpr c : inWrittenOrder(in)) {
+                if (!reaches(c, from, until, scope)) {
+                    continue;
+                }
                 if (name.equals(rootName(c))) {
                     condition(c);
                     continue;
@@ -672,8 +751,9 @@ public final class WrapperColumns {
             List<MethodDeclaration> targets = own != null ? List.of(own) : staticMethods(c);
             if (!targets.isEmpty() && depth < MAX_DEPTH) {
                 for (MethodDeclaration m : targets) {
-                    if (seen.add(m)) {
-                        built(m, m.getParameter(index).getNameAsString(), depth + 1);
+                    String name = m.getParameter(index).getNameAsString();
+                    if (seenUses.add(new Use(System.identityHashCode(m), name, 0))) {
+                        built(m, name, depth + 1, null, null, null);
                     }
                 }
             } else if (!RUNS.matcher(c.getNameAsString()).matches()) {
@@ -740,6 +820,9 @@ public final class WrapperColumns {
                 }
             } else if (name.equals("set") || name.equals("setIncrBy") || name.equals("setDecrBy")) {
                 single(args, parts.sets, name.equals("set") ? "%s = ?" : "%1$s = %1$s + ?");
+            } else if (name.equals("select") && args.stream().anyMatch(a -> a instanceof LambdaExpr)) {
+                // select(User.class, f -> ...) は読む列を関数で選ぶ。文にはすべての列を入れてあるので、読み残しにはならない
+                return;
             } else if (name.equals("select")) {
                 several(args, parts.select, "%s");
             } else if (name.startsWith("select")) {
@@ -768,12 +851,45 @@ public final class WrapperColumns {
 
         /** 先頭か、条件の真偽値の次の引数に書いた 1 つの列 */
         private void single(List<Expression> args, Set<String> out, String format) {
-            for (int i = 0; i < Math.min(2, args.size()); i++) {
-                if (column(args.get(i), out, format)) {
-                    return;
-                }
+            if (!args.isEmpty() && column(args.get(0), out, format)) {
+                return;
             }
-            incomplete = true;
+            // eq(column, "mail") のように列が変数で決まらないとき、2 つ目の値を列として読まない
+            if (args.size() < 2 || !(args.get(1) instanceof MethodReferenceExpr) && !truth(args.get(0))
+                    || !column(args.get(1), out, format)) {
+                incomplete = true;
+            }
+        }
+
+        private static final Pattern TRUTH_METHOD = Pattern.compile(
+                "(?:is|has|not|non|no|contains|equals|exists|any|all|empty|blank|check|valid|should|can|start|end|match)(?:[A-Z]\\w*)?"
+                        + "|equalsIgnoreCase|startsWith|endsWith|test|matches");
+
+        /** 真偽値の式か（eq(name != null, "name", name) の 1 つ目の引数） */
+        private boolean truth(Expression e) {
+            e = strip(e);
+            if (e instanceof com.github.javaparser.ast.expr.BinaryExpr b) {
+                return b.getOperator() != com.github.javaparser.ast.expr.BinaryExpr.Operator.PLUS;
+            }
+            if (e.isBooleanLiteralExpr() || e.isUnaryExpr() || e.isInstanceOfExpr()) {
+                return true;
+            }
+            if (e instanceof MethodCallExpr m) {
+                MethodDeclaration own = ownMethod(m);
+                return own != null ? truthType(own.getTypeAsString()) : TRUTH_METHOD.matcher(m.getNameAsString()).matches();
+            }
+            String type = e instanceof NameExpr n ? typeOf(n)
+                    : e instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr ? fieldType(f, f.getNameAsString()) : null;
+            if ("var".equals(type) && e instanceof NameExpr n) {
+                return n.findAncestor(CallableDeclaration.class).flatMap(in -> Declarations.visibleLocal(in, n,
+                        n.getNameAsString())).flatMap(VariableDeclarator::getInitializer)
+                        .filter(i -> !(i instanceof NameExpr) && truth(i)).isPresent();
+            }
+            return type != null && truthType(type);
+        }
+
+        private boolean truthType(String type) {
+            return type.equals("boolean") || type.equals("Boolean");
         }
 
         /** 並べて書いた列。List.of(...) に入れた列も読む */
@@ -858,9 +974,9 @@ public final class WrapperColumns {
         }
 
         private void raw(String name, List<Expression> args) {
-            String sql = null;
-            for (int i = 0; i < Math.min(2, args.size()) && sql == null; i++) {
-                sql = string(args.get(i));
+            String sql = args.isEmpty() ? null : string(args.get(0));
+            if (sql == null && args.size() > 1 && truth(args.get(0))) {
+                sql = string(args.get(1));
             }
             if (sql == null) {
                 incomplete |= !args.isEmpty();
@@ -880,8 +996,8 @@ public final class WrapperColumns {
                 case "apply" -> parts.rawWhere.add(sql);
                 case "having" -> parts.rawWhere.add("1 = 1 HAVING " + sql);
                 case "last" -> parts.rawWhere.add("1 = 1 " + sql);
-                default -> {
-                }
+                // first は SELECT の前に付ける。ヒント（/*+ ... */）のほかは、どこに入る SQL か分からない
+                default -> incomplete |= !sql.replaceAll("(?s)/\\*.*?\\*/", "").isBlank();
             }
         }
 

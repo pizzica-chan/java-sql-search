@@ -4876,7 +4876,8 @@ const CALLERS_NONE_NOTE = '見つからなくても、使われていないと�
 /**
  * 結果に入っていないかもしれないものの知らせ。gaps はサーバーが検索ごとに返すもので、ライブラリが作る文（libraries）と、
  * SQL の見つからない mapper の呼び出しの数（unresolvedCalls）と、ストアドプロシージャか関数を呼ぶ文の数（routines と、
- * そのうちテーブルと列の条件で外れた routinesOutside）と、テーブルか列を読み切れない文の数（unread）。テーブルを推定できるものは検索のテーブルの条件と
+ * そのうちテーブルと列の条件で外れた routinesOutside）と、テーブルか列を読み切れない文の数（unread と、除く条件に
+ * 当てはまるのに残っているかもしれない unreadExcluded）。テーブルを推定できるものは検索のテーブルの条件と
  * 一致するときだけ入っている
  */
 function gapText(view, gaps) {
@@ -4909,6 +4910,9 @@ function gapText(view, gaps) {
     parts.push(`テーブルか列を読み切れないために、条件に一致しなかったのかもしれない文が ${g.unread} 件あります（${names}`
       + `${g.unread > 3 ? ' など' : ''}）。${view === 'list' ? '' : `その文${what}はここに入っていません。`}`);
   }
+  if (g.unreadExcluded) {
+    parts.push(`一致した文のうち ${g.unreadExcluded} 件は、テーブルか列を読み切れないので、除く条件（-）に当てはまるのに残っているかもしれません。`);
+  }
   if (view === 'columns' && g.unreadInside) {
     parts.push(`一致した文のうち ${g.unreadInside} 件は、読み切れない列があります。その列はここに入っていません。`);
   }
@@ -4933,7 +4937,7 @@ function unreadShown() {
 /** 設定で「条件に合うかもしれない文」の知らせを出さないことにしていれば、その数を 0 にした gaps */
 function shownGaps(gaps) {
   const g = gaps || {};
-  return unreadShown() ? g : { ...g, unread: 0, unreadInside: 0, unreadStatements: [] };
+  return unreadShown() ? g : { ...g, unread: 0, unreadInside: 0, unreadExcluded: 0, unreadStatements: [] };
 }
 
 /**
@@ -4980,14 +4984,17 @@ function renderResultsGap() {
   const box = $('results-gap');
   const parts = [];
   const gap = gapText('list', ui.searchGaps);
+  const seen = shownGaps(ui.searchGaps);
   if (gap) {
     // 一覧の幅が狭くても注記で一覧の文が隠れないように、1 行の見出しにして、理由は開いて読む
     parts.push(el('details', {},
       // 検索ごとに変わる件数は、開かなくても見えるように見出しに出す
-      el('summary', {}, shownGaps(ui.searchGaps).unread
+      el('summary', {}, seen.unread
         ? el('strong', { text: `条件に合うかもしれないのに、この一覧に入っていない文が ${ui.searchGaps.unread} 件あります。` })
-        : 'この一覧に入っていない文があります。', warningsLink()),
-      el('div', { text: gap }), unreadList(shownGaps(ui.searchGaps))));
+        : seen.unreadExcluded
+          ? el('strong', { text: `除く条件に合うかもしれないのに、この一覧に残っている文が ${seen.unreadExcluded} 件あります。` })
+          : 'この一覧に入っていない文があります。', warningsLink()),
+      el('div', { text: gap }), unreadList(seen)));
   }
   // 検索した条件で決める（検索窓を書き換えただけのときは変えない）。-called:yes も同じ絞り込み
   const calledNo = (ui.searchQ || '').trim().split(/\s+/)

@@ -1688,7 +1688,7 @@ final class WebServer {
     /**
      * この検索の結果に入っていないかもしれないもの。ライブラリが作る文（libraries）と、SQL の見つからない mapper の
      * 呼び出しの数（unresolvedCalls）と、ストアドプロシージャか関数を呼ぶ文の数（routines、routinesOutside）と、テーブルか列を
-     * 読み切れない文（unread、unreadInside、unreadStatements）。
+     * 読み切れない文（unread、unreadInside、unreadExcluded、unreadStatements）。
      * 数え方は {@link Gaps} に書いた
      */
     static final int MAX_UNREAD_NAMES = 20;
@@ -1702,6 +1702,7 @@ final class WebServer {
         m.put("routinesOutside", g.routinesOutside());
         m.put("unread", g.unread().size());
         m.put("unreadInside", g.unreadInside());
+        m.put("unreadExcluded", g.unreadExcluded());
         // 注記に名前を出す文。多いときは、はじめのものだけ
         m.put("unreadStatements", g.unread().stream().limit(MAX_UNREAD_NAMES)
                 .map(i -> Map.of("idx", i, "fullId", r.statements().get(i).fullId())).toList());

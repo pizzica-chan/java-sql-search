@@ -94,4 +94,20 @@ class UnreadTest {
         // broken、cond、selectByMap、selectList、sorted。テストのソースだけが読めない selectCount は数えない
         assertEquals(5, gaps.get("unreadInside"));
     }
+
+    /** テーブルの名前だけが決まらない文は、条件の列が無いと分かっていれば数えない */
+    @Test
+    void openTableWithKnownColumns() {
+        assertEquals("[]", unread("where:log_2026.mail"));
+        assertEquals("[daily]", unread("where:log_2026.id"));
+    }
+
+    /** 除く条件に当てはまるかもしれない文が、一致した文に残っていることを数える */
+    @Test
+    void excludedConditions() {
+        assertEquals(4, WebServer.gaps(result, WebServer.query(Map.of("q", "table:usr -where:usr.mail"))).get("unreadExcluded"));
+        assertEquals(1, WebServer.gaps(result, WebServer.query(Map.of("q", "-table:log_2026"))).get("unreadExcluded"));
+        assertEquals(0, WebServer.gaps(result, WebServer.query(Map.of("q", "-table:usr"))).get("unreadExcluded"));
+        assertEquals(0, WebServer.gaps(result, WebServer.query(Map.of("q", "table:usr"))).get("unreadExcluded"));
+    }
 }

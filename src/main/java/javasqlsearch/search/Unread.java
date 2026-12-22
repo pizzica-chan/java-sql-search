@@ -95,10 +95,19 @@ record Unread(Set<Clause> clauses, Set<String> open, Set<String> tables) {
     /** 検索 query に一致しなかった文 s が、読み切れなかった所のために一致しなかったのかもしれないか */
     boolean mayMatch(SqlStatement s, SearchQuery query) {
         boolean uses = query.mayUseTables(s.analysis().tables().keySet());
-        if (!uses && (open.stream().anyMatch(query::mayNameTable) || !tables.isEmpty() && query.mayUseTables(tables))) {
+        Set<Clause> wanted = query.columnClauses();
+        if (!uses && !tables.isEmpty() && query.mayUseTables(tables)) {
             return true;
         }
-        Set<Clause> wanted = query.columnClauses();
+        // テーブルの名前だけが決まらない文は、列を読み切れていて条件の列が無ければ、条件に合わない
+        if (!uses && open.stream().anyMatch(query::mayNameTable)) {
+            return wanted == null || !Collections.disjoint(wanted, clauses) || query.mayUseColumns(s.analysis());
+        }
         return uses && wanted != null && !Collections.disjoint(wanted, clauses);
+    }
+
+    /** 検索 query に一致した文 s が、除く条件に当てはまるのを見落として残っているのかもしれないか */
+    boolean mayExclude(SqlStatement s, SearchQuery query) {
+        return query.mayExclude(s.analysis().tables().keySet(), open, clauses);
     }
 }

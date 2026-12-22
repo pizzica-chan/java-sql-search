@@ -284,14 +284,16 @@ public final class SpringDataMethods {
             }
         }
         addConditions(e, entities, sqls, List.copyOf(others.keySet()), from.toString());
-        if (!method.startsWith("save")) {
-            // 継承の TABLE_PER_CLASS の親のエンティティは、子のテーブルでも同じことをする
-            for (JpaEntities.Entity child : entities.unionEntities(e)) {
-                Query q = query(method, child, entities, interfaces, store);
-                if (q != null) {
-                    q.sqls().stream().filter(sql -> !sqls.contains(sql)).forEach(sqls::add);
-                    q.notes().stream().filter(note -> !notes.contains(note)).forEach(notes::add);
-                }
+        if (entities.abstractUnion(e)) {
+            // abstract の親のエンティティには、自分のテーブルが無い
+            sqls.clear();
+        }
+        // 継承の TABLE_PER_CLASS の親のエンティティは、子のテーブルでも同じことをする（保存では、渡した子のテーブルに入れる）
+        for (JpaEntities.Entity child : entities.unionEntities(e)) {
+            Query q = query(method, child, entities, interfaces, store);
+            if (q != null) {
+                q.sqls().stream().filter(sql -> !sqls.contains(sql)).forEach(sqls::add);
+                q.notes().stream().filter(note -> !notes.contains(note)).forEach(notes::add);
             }
         }
         boolean reads = sqls.stream().anyMatch(q -> q.startsWith("SELECT x.*")) || method.startsWith("save");
@@ -498,8 +500,7 @@ public final class SpringDataMethods {
 
     /** エンティティの行を table で見分ける主キーの列 */
     private static List<String> idsIn(JpaEntities.Entity e, String table, JpaEntities entities) {
-        List<String> ids = entities.idColumns(e);
-        return ids.size() == 1 ? List.of(entities.idColumnIn(e, table)) : ids;
+        return entities.idColumnsIn(e, table);
     }
 
     /** 別名 x のエンティティのテーブルと、別名 alias の table の同じ行を結ぶ条件 */
@@ -528,6 +529,13 @@ public final class SpringDataMethods {
     /** 結合のテーブルの行を、関連を持つエンティティで選んで削除する SQL */
     private static String deleteRows(JpaEntities.JoinTable t, JpaEntities.Field f, JpaEntities entities) {
         String written = entities.linkRestriction(f, null);
+        JpaEntities.Discriminator soft = entities.linkSoftDelete(f);
+        if (soft != null) {
+            // コレクションに書いた @SoftDelete は、行を消さずに、削除したことを書く
+            return "UPDATE " + t.table() + " SET " + soft.column() + " = " + (soft.value().equals("true") ? "false" : "true")
+                    + " WHERE " + equal(columns(t.owners())) + " AND " + soft.column() + " = " + soft.value()
+                    + (written == null ? "" : " AND " + written);
+        }
         return "DELETE FROM " + t.table() + " WHERE " + equal(columns(t.owners()))
                 + (written == null ? "" : " AND " + written);
     }
@@ -551,11 +559,20 @@ public final class SpringDataMethods {
             Optional<JpaEntities.JoinTable> elements = entities.elementCollectionTable(e, f.getValue());
             if (elements.isPresent()) {
                 JpaEntities.JoinTable jt = elements.get();
+                String written = entities.linkRestriction(f.getValue(), "c");
                 sqls.add("SELECT c.* FROM " + jt.table() + " c WHERE " + String.join(" AND ",
-                        columns(jt.owners()).stream().map(c -> "c." + c + " = ?").toList()));
+                        columns(jt.owners()).stream().map(c -> "c." + c + " = ?").toList())
+                        + (written == null ? "" : " AND " + written));
                 notes.add("要素のコレクション " + f.getValue().name() + " のテーブル " + jt.table()
                         + " は、初めて使うときに読みます。" + jt.guessNote());
             }
+        }
+    }
+
+    /** コレクションに @SoftDelete を書いていれば、作る行の列に、削除したことを入れる列を足す */
+    private static void addSoftDelete(List<String> row, JpaEntities.Field f, JpaEntities entities) {
+        if (entities.linkSoftDelete(f) != null) {
+            row.add(entities.linkSoftDelete(f).column());
         }
     }
 
@@ -576,6 +593,7 @@ public final class SpringDataMethods {
                             row.add(c);
                         }
                     }
+                    addSoftDelete(row, field, entities);
                     sqls.add(insert(jt.table(), row));
                 }
                 sqls.add(deleteRows(jt, field, entities));
@@ -603,6 +621,7 @@ public final class SpringDataMethods {
             if (save) {
                 List<String> row = new ArrayList<>(columns(jt.owners()));
                 row.addAll(columns(jt.others()));
+                addSoftDelete(row, field, entities);
                 sqls.add(insert(jt.table(), row));
             }
             sqls.add(deleteRows(jt, field, entities));

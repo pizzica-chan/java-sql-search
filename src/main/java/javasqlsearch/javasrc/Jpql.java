@@ -36,6 +36,8 @@ public final class Jpql {
             "(?i)\\bTREAT\\s*\\(\\s*([\\w$.]+)\\s+AS\\s+([\\w$.]+)\\s*\\)");
     private static final String TREAT_MARK = "treat__";
     /** パッケージから書いた enum の定数（com.example.Status.OPEN） */
+    private static final java.util.regex.Pattern SHORT_CONSTANT = java.util.regex.Pattern.compile(
+            "[A-Z]\\w*[a-z]\\w*\\.[A-Z][A-Z0-9_]*");
     private static final java.util.regex.Pattern ENUM_CONSTANT = java.util.regex.Pattern.compile(
             "(?:[a-z_][\\w$]*\\.)+(?:[A-Z][\\w$]*\\.)+([A-Z][A-Z0-9_$]*)");
 
@@ -149,7 +151,9 @@ public final class Jpql {
         Jpql j = new Jpql(entities, text, preferred, near, outerImplicitJoins);
         Result result = j.translate();
         // 継承の TABLE_PER_CLASS の親のエンティティは、子のテーブルでも同じ SQL を実行するので、子ごとに置き換えたものを足す
-        j.items.stream().filter(i -> i.insert && i.entity != null).forEach(i -> j.unionParents.remove(i.entity));
+        // INSERT INTO の相手だけに書いた親は、親のテーブルだけに入れる
+        j.items.stream().filter(i -> i.insert && i.entity != null && j.items.stream().noneMatch(x -> !x.insert
+                && x.entity == i.entity)).forEach(i -> j.unionParents.remove(i.entity));
         if (j.unionParents.isEmpty()) {
             return result;
         }
@@ -166,6 +170,12 @@ public final class Jpql {
                 notes.addAll(of.notes());
             }
         }
+        if (j.unionParents.size() == 1 && entities.abstractUnion(j.unionParents.iterator().next())) {
+            // abstract の親のエンティティには自分のテーブルが無いので、子のテーブルの SQL だけにする
+            List<String> children = new ArrayList<>(more);
+            children.removeAll(result.more());
+            return new Result(children.remove(0), List.copyOf(notes), children);
+        }
         return new Result(result.sql(), List.copyOf(notes), List.copyOf(more));
     }
 
@@ -174,6 +184,8 @@ public final class Jpql {
     /** 文で使った、継承の TABLE_PER_CLASS の親のエンティティ */
     private final Set<JpaEntities.Entity> unionParents = new java.util.LinkedHashSet<>();
 
+    /** INSERT INTO の相手のエンティティを決めているところか。相手は子のエンティティに置き換えない */
+    private boolean inserting;
     /** 継承の TABLE_PER_CLASS の親のエンティティと、その代わりに使う子のエンティティ。置き換えないなら null */
     private JpaEntities.Entity unionParent;
     private JpaEntities.Entity unionChild;
@@ -416,7 +428,9 @@ public final class Jpql {
                     appendOn(out, declared, i);
                 }
             } else if (t.kind() == Kind.WORD) {
-                out.append(rewriteWord(i, t, inSelectList && depth == selectDepth));
+                constructorArgument = !droppedParens.isEmpty() && depth == selectDepth + 1
+                        && droppedParens.get(droppedParens.size() - 1) == depth;
+                out.append(rewriteWord(i, t, inSelectList && (depth == selectDepth || constructorArgument)));
             } else {
                 out.append(text);
             }
@@ -465,7 +479,7 @@ public final class Jpql {
 
     private void addCondition(Item item, String condition) {
         if (condition != null) {
-            conditions.computeIfAbsent(scopes[item.itemIndex], k -> new LinkedHashSet<>()).add(condition);
+            conditions.computeIfAbsent(item.itemIndex < scopes.length ? scopes[item.itemIndex] : 0, k -> new LinkedHashSet<>()).add(condition);
         }
     }
 
@@ -601,7 +615,35 @@ public final class Jpql {
     private boolean typeUsed;
 
     /** 式に書いたコレクション。alias は持ち主のエンティティのテーブルの別名、field はコレクションのフィールド、number は副問い合わせで使う別名の番号 */
-    private record Collection(String alias, JpaEntities.Field field, JpaEntities.CollectionSource source, int number) {
+    private record Collection(String alias, JpaEntities.Field field, JpaEntities.CollectionSource source, int number,
+                              Outer outer) {
+    }
+
+    /** UPDATE と DELETE で、関連の先のコレクションを書いた式。副問い合わせの中で、関連先のテーブルも読む */
+    private record Outer(Item item, String condition) {
+    }
+
+    /** 副問い合わせの中だけで使うテーブル。結合を足す場所を、ほかのテーブルと分ける */
+    private Item inner(JpaEntities.Entity entity) {
+        Item item = new Item();
+        item.itemIndex = tokens.size() + 1 + (++counter);
+        item.alias = "s" + counter;
+        item.entity = entity;
+        return item;
+    }
+
+    /** inner のテーブルと、それに足した結合。取り出した結合は、ほかの所には入れない */
+    private String takeTables(Item inner) {
+        StringBuilder joins = after.remove(inner.itemIndex);
+        return inner.entity.table() + " " + inner.alias + (joins == null ? "" : joins);
+    }
+
+    /** 関連 f の先を副問い合わせで読むときの、外側の行と結ぶ条件 */
+    private String innerCondition(Item inner, String alias, JpaEntities.Entity entity, JpaEntities.Field f) {
+        String cond = joinCondition(tableAlias(items.get(0), alias, entity, entities.tableOf(f)), entity, f, inner.alias,
+                inner.entity, inner);
+        String always = condition(inner, inner.alias, inner.entity);
+        return cond + (always == null ? "" : " AND " + always);
     }
 
     private final Map<Integer, Collection> collections = new HashMap<>();
@@ -618,11 +660,12 @@ public final class Jpql {
         Item item = parts.length < 2 ? null : aliases.get(parts[0].toLowerCase(Locale.ROOT));
         Collection found = null;
         if (item != null && item.entity != null) {
-            Reached at = reach(item, parts, parts.length - 1);
+            Outer[] outer = new Outer[1];
+            Reached at = reach(item, parts, parts.length - 1, outer);
             JpaEntities.Field f = at == null ? null : at.embedded() != null ? at.embedded().get(parts[parts.length - 1])
                     : at.entity().field(parts[parts.length - 1]);
             JpaEntities.CollectionSource source = f == null ? null : entities.collection(at.entity(), f);
-            found = source == null ? null : new Collection(at.alias(), f, source, ++counter);
+            found = source == null ? null : new Collection(at.alias(), f, source, ++counter, outer[0]);
         }
         collections.put(index, found);
         return found;
@@ -637,6 +680,11 @@ public final class Jpql {
      * パスの最後の関連は、コレクションでもよい。ほかのパスなら null
      */
     private Reached reach(Item item, String[] parts, int end) {
+        return reach(item, parts, end, null);
+    }
+
+    /** outer があれば、UPDATE と DELETE でも関連をたどり、副問い合わせで読む関連先のテーブルを入れる */
+    private Reached reach(Item item, String[] parts, int end, Outer[] outer) {
         String alias = item.alias;
         JpaEntities.Entity cur = item.entity;
         Map<String, JpaEntities.Field> embedded = null;
@@ -649,8 +697,16 @@ public final class Jpql {
             embedded = null;
             JpaEntities.Entity target = f == null || !f.relation() || f.collection() && i < parts.length - 1 ? null
                     : entities.byClass(f.target());
-            if (target == null || !select && item == items.get(0)) {
+            if (target == null || !select && item == items.get(0) && outer == null) {
                 return null;
+            }
+            if (!select && item == items.get(0)) {
+                Item inner = inner(use(target));
+                outer[0] = new Outer(inner, innerCondition(inner, alias, cur, f));
+                item = inner;
+                alias = inner.alias;
+                cur = inner.entity;
+                continue;
             }
             alias = implicitJoin(item, alias, cur, f, entities.tableOf(f), use(target));
             cur = use(target);
@@ -661,12 +717,32 @@ public final class Jpql {
     /** コレクションの行を持ち主で絞る「 FROM 結合のテーブル ct1 WHERE ct1.持ち主の列 = a.id」 */
     private String collectionFrom(Collection c) {
         String ct = "ct" + c.number();
-        String condition = c.source().target() == null ? null : entities.condition(c.source().target(), table -> ct);
-        String written = c.source().link() != null ? entities.linkRestriction(c.source().link(), ct)
-                : entities.restriction(c.field(), c.source().target(), ct);
-        return " FROM " + c.source().table() + " " + ct + " WHERE "
-                + JpaEntities.on(ct, c.alias(), c.source().owner())
-                + (condition == null ? "" : " AND " + condition) + (written == null ? "" : " AND " + written);
+        JpaEntities.Entity target = c.source().target();
+        String from = " FROM " + c.source().table() + " " + ct;
+        String at = ct;
+        if (target == null && c.field().relation()) {
+            // 結合のテーブルの先のエンティティに条件（@SQLRestriction など）があれば、そのテーブルも結合して絞る
+            JpaEntities.Entity other = entities.byClass(c.field().target());
+            if (other != null && (entities.condition(other, table -> ct) != null
+                    || entities.restriction(c.field(), other, ct) != null)) {
+                target = other;
+                at = "cj" + c.number();
+                from += " JOIN " + other.table() + " " + at + " ON " + at + "." + idColumn(other) + " = " + ct + "."
+                        + c.source().valueColumn();
+            }
+        }
+        String alias = at;
+        List<String> where = new ArrayList<>();
+        where.add(JpaEntities.on(ct, c.alias(), c.source().owner()));
+        where.add(target == null ? null : entities.condition(target, table -> alias));
+        where.add(target == null ? null : entities.restriction(c.field(), target, alias));
+        where.add(c.source().link() == null ? null : entities.linkRestriction(c.source().link(), ct));
+        if (c.outer() != null) {
+            from += " CROSS JOIN " + takeTables(c.outer().item());
+            where.add(c.outer().condition());
+        }
+        where.removeIf(java.util.Objects::isNull);
+        return from + " WHERE " + String.join(" AND ", where);
     }
 
     /** SIZE(a.tags) の a.tags の番号。コレクションを 1 つだけ渡していなければ -1 */
@@ -808,8 +884,7 @@ public final class Jpql {
 
     /** エンティティの行を table で見分ける主キーの列 */
     private List<String> idsIn(JpaEntities.Entity e, String table) {
-        List<String> ids = entities.idColumns(e);
-        return ids.size() == 1 ? List.of(entities.idColumnIn(e, table)) : ids;
+        return entities.idColumnsIn(e, table);
     }
 
     private String idColumn(JpaEntities.Entity e) {
@@ -890,6 +965,22 @@ public final class Jpql {
         return close;
     }
 
+    /** SELECT NEW com.example.Dto(a, b.author) の引数の中を置き換えているところか */
+    private boolean constructorArgument;
+
+    /** index の語が、SELECT に並べた 1 つの項目（SELECT NEW の引数を含む）のはじめか */
+    private boolean selected(int index) {
+        if (constructorArgument) {
+            int before = index - 1;
+            while (before >= 0 && tokens.get(before).kind() == Kind.SPACE) {
+                before--;
+            }
+            return before >= 0 && (tokens.get(before).text().equals("(") || tokens.get(before).text().equals(","));
+        }
+        Token prev = previousWord(index);
+        return !insideCall(index) && (prev == null || prev.is("SELECT") || prev.is("DISTINCT") || isComma(index));
+    }
+
     /** 語（別名.フィールド、別名だけ、別名の無いエンティティのフィールド）を置き換える */
     private String rewriteWord(int index, Token t, boolean inSelectList) {
         String text = t.text();
@@ -905,16 +996,10 @@ public final class Jpql {
                 if (followedByDot(index)) {
                     return text;
                 }
-                Token prev = previousWord(index);
                 // SELECT u、SELECT DISTINCT u は u.*、COUNT(u) などそのほかの場所の u は主キーの列
-                boolean bareSelect = inSelectList && !insideCall(index)
-                        && (prev == null || prev.is("SELECT") || prev.is("DISTINCT") || isComma(index));
-                return bareSelect ? allColumns(item) : item.alias + "." + idColumn(item.entity);
+                return inSelectList && selected(index) ? allColumns(item) : item.alias + "." + idColumn(item.entity);
             }
-            Token before = previousWord(index);
-            JpaEntities.Field end = inSelectList && select && !insideCall(index)
-                    && (before == null || before.is("SELECT") || before.is("DISTINCT") || isComma(index))
-                    ? toOne(item.entity, parts) : null;
+            JpaEntities.Field end = inSelectList && select && selected(index) ? toOne(item.entity, parts) : null;
             Reached reached = end == null ? null : reach(item, parts, parts.length);
             if (reached != null) {
                 // SELECT p.keeper は、関連先のエンティティを読む
@@ -932,6 +1017,11 @@ public final class Jpql {
         if (constant.matches() && !followedBy(index, "(")) {
             // テーブルの列と読まないように、値の文字列にする
             return "'" + constant.group(1) + "'";
+        }
+        if (SHORT_CONSTANT.matcher(text).matches() && !followedBy(index, "(")
+                && entities.byName(parts[0], preferred, near) == null) {
+            // パッケージを書かない enum の定数（Status.OPEN）
+            return "'" + parts[1] + "'";
         }
         if (!KEYWORDS.contains(t.upper()) && !followedBy(index, "(") && !precededByDot(index)) {
             Item bare = unaliasedItem(index, parts);
@@ -1122,7 +1212,8 @@ public final class Jpql {
                 return curAlias + "." + idColumn(cur);
             }
             String key = f.column() == null ? null : foreignKeyFor(f, target, parts, i + 1);
-            if (key != null) {
+            // Spring Data のメソッドの名前から作るクエリは、関連先に条件（@SQLRestriction など）があれば結合して絞る
+            if (key != null && !(derived && select && entities.condition(target, x -> "x") != null)) {
                 // u.dept.id は結合せずに外部キーの列で比べる
                 return tableAlias(owner, curAlias, cur, table) + "." + key;
             }
@@ -1131,11 +1222,12 @@ public final class Jpql {
                         + String.join(".", parts) + " の列を推定できません。");
                 return String.join(".", parts);
             }
-            if (!select) {
-                notes.add("UPDATE と DELETE で関連をたどる " + String.join(".", parts) + " は、関連先のテーブル "
-                        + target.table() + " を入れていません。");
-                return f.column() != null ? tableAlias(owner, curAlias, cur, table) + "." + f.column()
-                        : curAlias + "." + idColumn(cur);
+            if (!select && owner == items.get(0)) {
+                // UPDATE と DELETE には結合を書けないので、関連先の値を副問い合わせで読む
+                Item inner = inner(use(target));
+                String condition = innerCondition(inner, curAlias, cur, f);
+                String value = path(inner.alias, inner, inner.entity, parts, i + 1);
+                return "(SELECT " + value + " FROM " + takeTables(inner) + " WHERE " + condition + ")";
             }
             curAlias = implicitJoin(owner, curAlias, cur, f, table, use(target));
             cur = target;
@@ -1242,12 +1334,13 @@ public final class Jpql {
         }
         String joined = (alias + "_" + table).replaceAll("[^A-Za-z0-9_]", "_");
         implicitJoins.put(key, joined);
-        String id = idColumn(entity);
-        String joinedId = entities.idColumnIn(entity, table);
+        List<String> ids = entities.idColumns(entity);
+        List<String> joinedIds = idsIn(entity, table);
+        String on = String.join(" AND ", java.util.stream.IntStream.range(0, ids.size())
+                .mapToObj(i -> joined + "." + joinedIds.get(i) + " = " + alias + "." + ids.get(i)).toList());
         int at = owner.aliasIndex >= 0 ? owner.aliasIndex : owner.itemIndex;
         after.computeIfAbsent(at, k -> new StringBuilder()).append(join).append(table).append(' ')
-                .append(joined).append(" ON ").append(joined).append('.').append(joinedId).append(" = ").append(alias)
-                .append('.').append(id);
+                .append(joined).append(" ON ").append(on);
         return joined;
     }
 
@@ -1414,7 +1507,9 @@ public final class Jpql {
             notes.add("結合 " + text + " の関連先のエンティティが分からないので、テーブルにできません。");
             return;
         }
+        inserting = item.insert;
         item.entity = use(entities.byName(text, preferred, near));
+        inserting = false;
         if (item.entity == null) {
             notes.add("エンティティ " + text + " のクラスが読み込んだフォルダに見つからないので、テーブルの名前にできません。");
         }
@@ -1422,7 +1517,7 @@ public final class Jpql {
 
     /** テーブルとして使うエンティティ。@Table でテーブルの名前を書いていなければ、作った名前を注意に出す */
     private JpaEntities.Entity use(JpaEntities.Entity e) {
-        if (e != null && unionParent != null && e.className().equals(unionParent.className())) {
+        if (e != null && unionParent != null && !inserting && e.className().equals(unionParent.className())) {
             return unionChild;
         }
         if (e != null && !entities.unionEntities(e).isEmpty()) {

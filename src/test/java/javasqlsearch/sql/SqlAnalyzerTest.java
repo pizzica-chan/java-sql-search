@@ -592,7 +592,7 @@ class SqlAnalyzerTest {
     @Test
     void columnsInsideEveryExpression() {
         for (String sql : List.of("SELECT SUBSTRING(z1 FROM z2 FOR z3) FROM t0", "SELECT POSITION('a' IN z1) FROM t0",
-                "SELECT OVERLAY(z1 PLACING 'x' FROM 1) FROM t0", "SELECT z1#>>'{a}' FROM t0",
+                "SELECT OVERLAY(z1 PLACING 'x' FROM 1) FROM t0", "SELECT z1#>>'{a}' FROM t0", "SELECT z1#-'{a}' FROM t0",
                 "SELECT JSON_OBJECTAGG('k' VALUE z1) FROM t0", "SELECT MATCH(z1, z2) AGAINST('x') FROM t0",
                 "SELECT 1 FROM t0 WHERE MATCH(z1) AGAINST('x' IN BOOLEAN MODE)", "SELECT 1 FROM t0 WHERE z1 IS UNKNOWN",
                 "UPDATE t0 SET a = SUBSTRING(z1 FROM 1 FOR 2)", "SELECT @v := z1 FROM t0",

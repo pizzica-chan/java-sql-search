@@ -335,4 +335,19 @@ class HeldValueCallsTest {
         assertEquals(List.of(2, 2), r.statements().stream().filter(s -> s.id().equals("q0"))
                 .map(s -> s.callers().size()).toList());
     }
+
+    /** 同じファイルに書いたジェネリックなクラスの戻り値とフィールドも、変数に書いた型引数で決める */
+    @Test
+    void genericTypeInTheSameFile() throws Exception {
+        write("M.xml", "<mapper namespace=\"a.UserMapper\"><select id=\"q\">SELECT 1 FROM t</select></mapper>");
+        write("a/UserMapper.java", "package a; public interface UserMapper { int q(); }");
+        write("a/A.java", "package a;\nclass A { Result<UserMapper> res;\n  void a() { res.getData().q(); }\n"
+                + "  void b() { res.data.q(); }\n  void c() { var m = res.getData(); m.q(); }\n}\n"
+                + "class Result<T> { T data; T getData() { return data; } }\n");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("[A.a, A.b, A.c]", r.statements().get(0).callers().stream().map(x -> x.method()).sorted().toList().toString());
+        CallGraph graph = CallGraph.build(new JavaSources(dir, r.sourceFiles(), w -> { }), r.sourceFiles(), x -> { });
+        assertEquals("[A.a, A.b, A.c]", graph.callsTo("a.UserMapper", "q").stream()
+                .map(x -> graph.method(x.from()).displayName()).sorted().toList().toString());
+    }
 }

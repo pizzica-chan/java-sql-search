@@ -1312,3 +1312,25 @@
   - `@Around` などのアドバイスを「呼び出し元が見つからないメソッド」に入れていた。「AOP」の入口にし、対象を絞る式を表示する（`CallGraph`、`app.js`）
   - 1 つの文からたどるメソッドの上限が 3,000 個で、芋道では 195 の文が打ち切りになっていた。20,000 個にすると、文と入口（テストを除く）の組が 78,763 増え、減ったものは無かった。いちばん時間のかかる文で 0.12 秒が 0.34 秒になった。木を作る時間は 35 秒から 39 秒になった
   - 直さないもの: アドバイスの対象のメソッドを呼ぶ API までたどること。フィルターと同じく、ほとんどの API が並ぶことになる。同じフィールドに入れた関数のうちどれが動くかは区別せず、「実装 2 個」の印を付ける
+
+## 2026-12-22 外部のレビュー（Issue #10）への対応
+
+- 観点: 9 コミット分のレビューの指摘が今のファイルに当てはまるか
+- 範囲: Issue #10 の 13 項目。JPA の指摘は、同じ書き方のエンティティを Hibernate 6.6 で動かし、実行した SQL と比べてから決めた。指摘に無い所は見ていない。画面は、足した注記だけを Edge で確かめた
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 次のものを直した
+  - 外部キーの名前: `referencedColumnName` だけを書いたもの、複合の一部だけに名前を書いたもの、片方向の `@OneToMany` の `@JoinColumn`、複合の `@PrimaryKeyJoinColumns`（`JpaEntities`、`JpaCollectionRulesTest`）
+  - コレクションに書いた `@SoftDelete` と、`IS EMPTY` などで関連先に付く `@SQLRestriction`（`JpaEntities`、`Jpql`、`SpringDataMethods`）
+  - すぐに読むコレクションと、埋め込みのクラスや関連先の先のすぐに読む関連を、注意に出す
+  - `TABLE_PER_CLASS`: abstract の親のテーブルを付けない。`save` に子のテーブルを入れる。INSERT の相手と同じ親を読むとき、子のテーブルも読む
+  - UPDATE と DELETE で関連をたどる式を副問い合わせにする。`SELECT new Dto(a.main)` で関連先を読む。メソッドの名前から作るクエリは、関連先に条件があれば結合する
+  - Wrapper: 比べる値の文字列、同じ行の別の文、実行したあとに足した条件、入れ直す前の条件を列にしない。2 つ目の Wrapper の引数の条件を読む。受け手の型が分からない呼び出しは読み切れないとする。`first` に書いた SQL を知らせる（`WrapperColumns`、`MybatisPlusWrapperTest`）。芋道では、増えた列も減った列も無かった。文を実行したあとで Wrapper を使っているだけの呼び出しを読み切れないとしなくなり、392 の文から注意が無くなった
+  - 除く条件で検索したとき、読み切れないために残っているかもしれない文を数える。列を読み切れている `product_${id}` の文を、無い列の検索で数えない（`Unread`、`SearchQuery`、`Gaps`、`app.js`、`UnreadTest`）
+  - 埋め込みのクラスの `updatable = false`、`Status.OPEN` の形の定数、PostgreSQL の `#-`、同じファイルのジェネリックなクラスの戻り値
+- 直さないもの
+  - `update Versioned v set ...`: Hibernate も `VERSIONED` と読み、`Could not resolve root entity 'v'` で失敗する
+  - `@OneToOne` に書いた `@PrimaryKeyJoinColumn(name = ...)`: Hibernate は名前を使わず、主キーの列で結ぶ
+  - JPQL の `u.dep.id`: Hibernate も、関連先に条件があっても結合しない
+  - SELECT の CASE の中に書いたエンティティ: Hibernate 6.6 では例外になる
+  - 呼び出しの木で見つけた呼び出し元の Wrapper を、一覧の注記に数えること。検索のときに木がまだ無いことがある。数は詳細に表示している
+  - `select Savings from Savings` と `join s.emb e on ...` の表示の SQL: テーブルと列は合っているので、見た目だけの違いとして残した

@@ -187,4 +187,76 @@ class MybatisPlusWrapperTest {
         // 何を渡しているか分からない呼び出しも、読めないものとする
         assertTrue(unread(load("selectList", "Object o = given; m.selectList((LambdaQueryWrapper<Usr>) pick(o));")));
     }
+
+    private static boolean uses(SqlStatement s, String column) {
+        return s.analysis().columns().getOrDefault("usr." + column, java.util.Set.of())
+                .contains(javasqlsearch.model.SqlAnalysis.Clause.WHERE);
+    }
+
+    /** 列の名前が変数で決まらないとき、比べる値の文字列を列として読まない */
+    @Test
+    void valuesAreNotColumns() throws Exception {
+        for (String body : new String[] {"String col = given.toString(); m.selectList(new QueryWrapper<Usr>().eq(col, \"mail\"));",
+                "String col = given.toString(); m.selectList(new QueryWrapper<Usr>().in(col, \"mail\", \"cnt\"));",
+                "String sql = given.toString(); m.selectList(new QueryWrapper<Usr>().apply(sql, \"mail = 1\"));"}) {
+            SqlStatement s = load("selectList", body);
+            assertTrue(!uses(s, "mail") && unread(s), body + s.analysis().columnsLabel());
+        }
+        for (String body : new String[] {"m.selectList(new QueryWrapper<Usr>().eq(n > 0, \"mail\", \"cnt\"));",
+                "boolean b = n > 0; m.selectList(new QueryWrapper<Usr>().eq(b, \"mail\", \"cnt\"));",
+                "var b = n > 0; m.selectList(new QueryWrapper<Usr>().eq(b, \"mail\", \"cnt\"));",
+                "m.selectList(new QueryWrapper<Usr>().eq(StringUtils.isNotBlank(\"\"), \"mail\", \"cnt\"));",
+                "m.selectList(new QueryWrapper<Usr>().apply(n > 0, \"mail = {0}\", \"cnt\"));"}) {
+            SqlStatement s = load("selectList", body);
+            assertTrue(uses(s, "mail") && !uses(s, "cnt") && !unread(s), body + s.analysis().columnsLabel() + s.notes());
+        }
+    }
+
+    /** 同じ行に書いた別の文の Wrapper と、文を実行したあとに足した条件は入れない */
+    @Test
+    void onlyConditionsOfTheCall() throws Exception {
+        String two = "m.selectList(new QueryWrapper<Usr>().eq(\"usr_name\", 1)); m.selectCount(new QueryWrapper<Usr>().eq(\"mail\", 1));";
+        assertTrue(!uses(load("selectList", two), "mail") && uses(load("selectList", two), "usr_name"));
+        assertTrue(!uses(load("selectCount", two), "usr_name") && uses(load("selectCount", two), "mail"));
+        String after = "QueryWrapper<Usr> w = new QueryWrapper<>(); w.eq(\"cnt\", 1); w = new QueryWrapper<>(); w.eq(\"usr_name\", 1);\n"
+                + "m.selectList(w);\nw.eq(\"mail\", 1);\nm.selectCount(w);";
+        SqlStatement list = load("selectList", after);
+        assertTrue(uses(list, "usr_name") && !uses(list, "mail") && !uses(list, "cnt"), list.analysis().columnsLabel());
+        SqlStatement count = load("selectCount", after);
+        assertTrue(uses(count, "usr_name") && uses(count, "mail") && !uses(count, "cnt"), count.analysis().columnsLabel());
+        // 前の回で足した条件と、片方の分岐だけの代入は残す
+        assertTrue(uses(load("selectList", "QueryWrapper<Usr> w = new QueryWrapper<>();\nfor (int i = 0; i < n; i++) {\n"
+                + "m.selectList(w);\nw.eq(\"mail\", 1);\n}"), "mail"));
+        assertTrue(uses(load("selectList", "QueryWrapper<Usr> w = new QueryWrapper<Usr>().eq(\"mail\", 1);\n"
+                + "if (n > 0) { w = new QueryWrapper<>(); }\nm.selectList(w);"), "mail"));
+    }
+
+    /** 引数で受け取った Wrapper を渡している所を、受け手の型と引数ごとに分けて読む */
+    @Test
+    void givenWrappers() throws Exception {
+        write("Q", "class Q { UsrMapper m;\n void g(QueryWrapper<Usr> a) {\n m.selectList(a);\n }\n"
+                + " void h(QueryWrapper<Usr> a, QueryWrapper<Usr> b) {\n b.eq(\"mail\", 1);\n m.selectList(a);\n m.selectCount(b);\n }\n"
+                + " void k() { h(new QueryWrapper<Usr>().eq(\"usr_name\", 1), new QueryWrapper<Usr>().eq(\"cnt\", 1)); } }");
+        write("Other", "class Other { void g(QueryWrapper<Ord> a) { } Other me() { return this; }\n"
+                + " void z() { me().g(new QueryWrapper<Ord>().eq(\"age\", 1)); unknown().g(new QueryWrapper<Ord>().eq(\"uid\", 1)); } }");
+        SqlStatement list = load("selectList", "");
+        assertTrue(uses(list, "usr_name") && !uses(list, "cnt") && !uses(list, "age") && !uses(list, "uid"),
+                list.analysis().columnsLabel());
+        assertTrue(unread(list), list.notes()::toString);
+        SqlStatement count = load("selectCount", "");
+        assertTrue(uses(count, "mail") && uses(count, "cnt") && !uses(count, "usr_name"), count.analysis().columnsLabel());
+    }
+
+    /** 読む列を関数で選ぶ select は、すべての列を文に入れてあるので、読み切れないとしない */
+    @Test
+    void selectByPredicate() throws Exception {
+        assertTrue(!unread(load("selectList", "m.selectList(new LambdaQueryWrapper<Usr>().select(Usr.class, f -> true).eq(Usr::getMail, 1));")));
+    }
+
+    /** first に書いた SQL は、ヒントだけなら読み終えたものとし、ほかは読み切れないと知らせる */
+    @Test
+    void firstSql() throws Exception {
+        assertTrue(!unread(load("selectList", "m.selectList(new QueryWrapper<Usr>().first(\"/*+ INDEX(usr) */\").eq(\"mail\", 1));")));
+        assertTrue(unread(load("selectList", "m.selectList(new QueryWrapper<Usr>().first(\"with x as (select 1)\").eq(\"mail\", 1));")));
+    }
 }

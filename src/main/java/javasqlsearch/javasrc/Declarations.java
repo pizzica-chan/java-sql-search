@@ -1135,7 +1135,13 @@ final class Declarations {
                                     ? c.getTypeParameters().stream() : java.util.stream.Stream.empty())
                             .anyMatch(p -> p.getNameAsString().equals(d.getType().asString()));
                     if (variable) {
-                        return List.of();
+                        // クラスの型変数で宣言した戻り値（Result<T> の T getData()）は、変数に書いた型引数にする
+                        List<Type> args = called == null ? List.of() : typeArguments(called);
+                        int at = t instanceof com.github.javaparser.ast.body.ClassOrInterfaceDeclaration c
+                                && d.getTypeParameters().stream().noneMatch(p -> p.getNameAsString().equals(d.getType().asString()))
+                                ? c.getTypeParameters().stream().map(p -> p.getNameAsString()).toList()
+                                        .indexOf(d.getType().asString()) : -1;
+                        return at >= 0 && at < args.size() ? List.of(args.get(at)) : List.of();
                     }
                     if (!d.getType().isVoidType()) {
                         addDistinct(out, d.getType());

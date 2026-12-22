@@ -22,9 +22,11 @@ import javasqlsearch.model.UnresolvedCall;
  * @param unread          テーブルか列を読み切れなかったために、検索に一致しなかったのかもしれない文（{@link Unread}）の、
  *                        読み込んだ文の中での番号
  * @param unreadInside    検索に一致した文のうち、列を読み切れなかった文の数。その列は、列の使われ方の表に入っていない
+ * @param unreadExcluded  検索に一致した文のうち、テーブルか列を読み切れなかったために、除く条件（-where:users.mail など）に
+ *                        当てはまるのを見落として残っているのかもしれない文の数
  */
 public record Gaps(List<String> libraries, int unresolvedCalls, int routines, int routinesOutside, List<Integer> unread,
-                   int unreadInside) {
+                   int unreadInside, int unreadExcluded) {
 
     public static Gaps of(LoadResult r, SearchQuery query) {
         // MyBatis-Plus と mybatis-plus-join の両方の型になる mapper（MPJBaseMapper を継承したもの）もある
@@ -54,10 +56,13 @@ public record Gaps(List<String> libraries, int unresolvedCalls, int routines, in
         int routinesOutside = 0;
         List<Integer> unread = new java.util.ArrayList<>();
         int unreadInside = 0;
+        int unreadExcluded = 0;
         for (int i = 0; i < r.statements().size(); i++) {
             SqlStatement s = r.statements().get(i);
             if (query.matches(s)) {
-                unreadInside += Unread.of(s).clauses().isEmpty() ? 0 : 1;
+                Unread of = Unread.of(s);
+                unreadInside += of.clauses().isEmpty() ? 0 : 1;
+                unreadExcluded += of.mayExclude(s, query) ? 1 : 0;
             } else if (query.matchesIgnoringTables(s) && Unread.of(s).mayMatch(s, query)) {
                 unread.add(i);
             }
@@ -68,6 +73,7 @@ public record Gaps(List<String> libraries, int unresolvedCalls, int routines, in
                 }
             }
         }
-        return new Gaps(List.copyOf(libraries), calls, routines, routinesOutside, List.copyOf(unread), unreadInside);
+        return new Gaps(List.copyOf(libraries), calls, routines, routinesOutside, List.copyOf(unread), unreadInside,
+                unreadExcluded);
     }
 }

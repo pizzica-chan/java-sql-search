@@ -491,6 +491,18 @@ public final class SearchQuery {
      * すべてに一致しうるか。条件の名前にワイルドカードがあれば、一致しうるものとする
      */
     boolean mayNameTable(String name) {
+        Pattern p = openPattern(name);
+        for (Filter f : filters) {
+            boolean column = f.kind().equals("col");
+            if (!f.negate() && (column || TABLE_KINDS.contains(f.kind())) && !mayName(f, p)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 値の決まらない ${...} を、どんな文字にも一致するようにした正規表現 */
+    private static Pattern openPattern(String name) {
         StringBuilder regex = new StringBuilder();
         java.util.regex.Matcher m = Pattern.compile("\\$\\{[^}]*}").matcher(normalizeName(name));
         int from = 0;
@@ -499,24 +511,64 @@ public final class SearchQuery {
             regex.append(Pattern.quote(text.substring(from, m.start()))).append(".*");
             from = m.end();
         }
-        Pattern p = Pattern.compile(regex.append(Pattern.quote(text.substring(from))).toString(), Pattern.CASE_INSENSITIVE);
-        for (Filter f : filters) {
+        return Pattern.compile(regex.append(Pattern.quote(text.substring(from))).toString(), Pattern.CASE_INSENSITIVE);
+    }
+
+    /** 条件 f のテーブルのどれかが、p のテーブルかもしれないか。テーブルを書かない列の条件は、どのテーブルにも当てはまる */
+    private static boolean mayName(Filter f, Pattern p) {
+        for (String value : f.values()) {
+            String v = normalizeName(value);
             boolean column = f.kind().equals("col");
-            if (f.negate() || !column && !TABLE_KINDS.contains(f.kind())) {
-                continue;
+            int dot = SqlAnalysis.columnDot(v);
+            String table = !column ? v : dot < 0 ? "" : v.substring(0, dot);
+            if (column && dot < 0 || table.contains("*") || table.contains("?") || p.matcher(table).matches()) {
+                return true;
             }
-            boolean may = false;
-            for (String value : f.values()) {
-                String v = normalizeName(value);
-                int dot = SqlAnalysis.columnDot(v);
-                String table = !column ? v : dot < 0 ? "" : v.substring(0, dot);
-                may |= column && dot < 0 || table.contains("*") || table.contains("?") || p.matcher(table).matches();
-            }
-            if (!may) {
+        }
+        return false;
+    }
+
+    /** 列の条件（否定の条件は除く）のそれぞれに、テーブルを問わなければ一致する列が、文にあるか。列の条件が無ければ true */
+    boolean mayUseColumns(SqlAnalysis a) {
+        for (Filter f : filters) {
+            if (!f.negate() && f.kind().equals("col") && a.columns().entrySet().stream().noneMatch(e -> {
+                String name = normalizeName(e.getKey());
+                String column = name.substring(SqlAnalysis.columnDot(name) + 1);
+                return (f.clauses().isEmpty() || !Collections.disjoint(f.clauses(), e.getValue()))
+                        && (column.equals("*") || f.columns().stream().anyMatch(g -> g.name().matcher(column).matches()));
+            })) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * 検索に一致した文が、読み切れなかった所のために、除く条件（-where:users.mail など）に当てはまるのを見落として
+     * 残っているのかもしれないか
+     *
+     * @param tables  文のテーブル
+     * @param open    名前に値の決まらない ${...} を含むテーブル
+     * @param clauses 読み切れない列のある句
+     */
+    boolean mayExclude(java.util.Collection<String> tables, java.util.Collection<String> open, Set<Clause> clauses) {
+        List<String> names = tables.stream().map(SearchQuery::normalizeName).toList();
+        for (Filter f : filters) {
+            boolean column = f.kind().equals("col");
+            if (!f.negate() || !column && !TABLE_KINDS.contains(f.kind())) {
+                continue;
+            }
+            boolean listed = !column || f.clauses().isEmpty() || !Collections.disjoint(f.clauses(), clauses);
+            if (!column && open.stream().anyMatch(o -> mayName(f, openPattern(o)))) {
+                return true;
+            }
+            if (column && !clauses.isEmpty() && listed && f.columns().stream().anyMatch(g -> g.table() == null
+                    || names.stream().anyMatch(n -> nameMatches(g.table(), n))
+                    || open.stream().anyMatch(o -> mayName(f, openPattern(o))))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 列の条件（否定の条件は除く）で調べる句。句を問わない条件があれば、すべての句。列の条件が無ければ null */
