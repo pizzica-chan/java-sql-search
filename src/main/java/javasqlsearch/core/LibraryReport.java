@@ -292,6 +292,17 @@ final class LibraryReport {
                 + "この呼び出しはその id の文の呼び出し元と影響範囲に入りません");
     }
 
+    /** 調べる途中で誤りが起きて、呼び出し元に入れられなかった呼び出しの警告 */
+    static void failedCalls(List<Caller> calls, List<String> warnings) {
+        if (calls.isEmpty()) {
+            return;
+        }
+        List<String> places = calls.stream().map(c -> c.relativePath() + ":" + c.line()).distinct().toList();
+        warnings.add("調べる途中で誤りが起きて、mapper の呼び出しかどうかを決められなかった所が " + places.size() + " か所あります（"
+                + String.join("、", places.subList(0, Math.min(3, places.size()))) + (places.size() > 3 ? " ほか" : "")
+                + "）。mapper の呼び出しなら、その文の呼び出し元と影響範囲に入っていません");
+    }
+
     /**
      * 相手の型が決まらない式から文の id と同じ名前のメソッドを呼んでいる所があれば、mapper の呼び出しなら呼び出し元に
      * 入っていないことを警告する

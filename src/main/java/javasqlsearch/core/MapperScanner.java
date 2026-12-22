@@ -208,6 +208,7 @@ public final class MapperScanner {
         List<UnresolvedCall> unresolved = LibraryReport.unresolvedCalls(finder.unresolvedCalls(), library, warnings);
         LibraryReport.undeterminedIds(finder.undeterminedIdCalls(), warnings);
         LibraryReport.untypedCalls(finder.untypedCalls(), warnings);
+        LibraryReport.failedCalls(finder.failedCalls(), warnings);
         // resultMap のネストした select で実行する文には、それを実行する文の呼び出し元を足す
         List<NestedSelects.Xml> xmls = mappers.stream()
                 .map(m -> new NestedSelects.Xml(m.file(), m.relativePath(), m.namespace(), m.root(), m.lines())).toList();

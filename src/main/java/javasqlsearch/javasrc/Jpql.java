@@ -522,6 +522,17 @@ public final class Jpql {
         return text;
     }
 
+    /** TREAT に書いた子のエンティティ。見つからなければ注意に出して null */
+    private JpaEntities.Entity treated(String mark) {
+        String name = mark.substring(TREAT_MARK.length());
+        JpaEntities.Entity e = entities.byName(name, null, near);
+        if (e == null) {
+            notes.add("TREAT に書いたエンティティ " + name + " のクラスが読み込んだフォルダに見つからないので、"
+                    + "そのフィールドの列は、ほかの子のエンティティか名前から推定しました。");
+        }
+        return e;
+    }
+
     /** 別名.フィールド.フィールド... を列にする。関連をたどるときは、SELECT では関連先のテーブルを結合する */
     private String path(String alias, Item owner, JpaEntities.Entity entity, String[] parts, int from) {
         JpaEntities.Entity cur = entity;
@@ -535,7 +546,7 @@ public final class Jpql {
             String name = parts[i];
             boolean last = i == parts.length - 1;
             if (name.startsWith(TREAT_MARK)) {
-                treat = entities.byName(name.substring(TREAT_MARK.length()), null, near);
+                treat = treated(name);
                 if (last) {
                     return curAlias + "." + idColumn(cur);
                 }
@@ -839,7 +850,7 @@ public final class Jpql {
         String[] parts = text.split("\\.");
         if (parts.length > 1 && parts[parts.length - 1].startsWith(TREAT_MARK)) {
             // JOIN TREAT(o.acct AS Checking) c
-            item.treat = entities.byName(parts[parts.length - 1].substring(TREAT_MARK.length()), null, near);
+            item.treat = treated(parts[parts.length - 1]);
             parts = java.util.Arrays.copyOf(parts, parts.length - 1);
         }
         Item owner = parts.length >= 2 ? aliases.get(parts[0].toLowerCase(Locale.ROOT)) : null;

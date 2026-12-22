@@ -575,7 +575,7 @@ final class Declarations {
 
     /** 配列の要素（mappers[0]）の型の名前。可変長引数（UserMapper... mappers）の要素も含む。分からなければ null */
     String arrayElementTypeName(com.github.javaparser.ast.expr.ArrayAccessExpr a) {
-        Type t = declaredTypeNode(a.getName());
+        Type t = exprType(a.getName());
         if (t instanceof ArrayType at) {
             return typeName(at.getComponentType());
         }
@@ -620,6 +620,14 @@ final class Declarations {
         if (call.getNameAsString().equals("forEach") && lambda.getParameters().size() == 2) {
             List<Type> args = typeArguments(exprType(scope));
             return args.size() == 2 ? args.get(index) : null;
+        }
+        if (COLLECTOR_FUNCTIONS.contains(call.getNameAsString()) && lambda.getParameters().size() == 1) {
+            // collect(Collectors.toMap(m -> ..., m -> m)) の m は、集める元の要素
+            for (Node n = call; n instanceof MethodCallExpr c; n = n.getParentNode().orElse(null)) {
+                if (c.getNameAsString().equals("collect") && c.getScope().isPresent()) {
+                    return elementType(c.getScope().get());
+                }
+            }
         }
         if (ELEMENT_METHODS.contains(call.getNameAsString())) {
             return elementType(scope);
@@ -714,7 +722,7 @@ final class Declarations {
     /** 要素を 1 つずつ受け取るラムダを渡すメソッド */
     private static final Set<String> ELEMENT_METHODS = Set.of("forEach", "forEachOrdered", "removeIf", "filter",
             "map", "flatMap", "peek", "anyMatch", "allMatch", "noneMatch", "ifPresent", "ifPresentOrElse", "sorted",
-            "max", "min", "takeWhile", "dropWhile", "mapToInt", "mapToLong", "mapToDouble");
+            "max", "min", "takeWhile", "dropWhile", "mapToInt", "mapToLong", "mapToDouble", "reduce", "forEachRemaining");
     /** CompletableFuture の、結果を最初の引数で受け取るラムダを渡すメソッド（Async を付けた名前も同じ） */
     private static final Set<String> FUTURE_METHODS = Set.of("thenApply", "thenAccept", "thenCompose", "whenComplete",
             "handle", "acceptEither", "applyToEither");
@@ -725,7 +733,7 @@ final class Declarations {
     private static final Set<String> FACTORY_METHODS = Set.of("of", "ofNullable", "asList", "singletonList", "singleton");
     /** 要素の型を変えないメソッド */
     private static final Set<String> SAME_ELEMENT = Set.of("stream", "parallelStream", "filter", "sorted",
-            "distinct", "peek", "limit", "skip", "takeWhile", "dropWhile", "unmodifiableList",
+            "distinct", "peek", "limit", "skip", "takeWhile", "dropWhile",
             "findFirst", "findAny", "max", "min", "or", "toList", "iterator", "listIterator", "subList", "reversed",
             "parallel", "sequential", "unordered", "onClose",
             // CompletableFuture の、結果の型を変えないメソッド
@@ -826,10 +834,25 @@ final class Declarations {
             return c.getType();
         }
         if (e instanceof ObjectCreationExpr o) {
-            return o.getScope().isPresent() ? null : o.getType();
+            return o.getScope().isPresent() ? null : createdTypeNode(o);
+        }
+        if (e instanceof ThisExpr t && t.getTypeName().isEmpty()) {
+            return e.findAncestor(TypeDeclaration.class)
+                    .map(d -> new ClassOrInterfaceType(null, ((TypeDeclaration<?>) d).getNameAsString())).orElse(null);
         }
         if (e instanceof AssignExpr a) {
             return exprType(a.getTarget());
+        }
+        if (e instanceof com.github.javaparser.ast.expr.ArrayAccessExpr a) {
+            return exprType(a.getName()) instanceof ArrayType t ? t.getComponentType() : null;
+        }
+        if (e instanceof com.github.javaparser.ast.expr.ArrayCreationExpr a) {
+            // list.toArray(new UserMapper[0]) に渡した配列
+            Type t = a.getElementType();
+            for (int i = 0; i < a.getLevels().size(); i++) {
+                t = new ArrayType(t.clone());
+            }
+            return t;
         }
         if (e instanceof MethodCallExpr m) {
             Type held = heldType(m);
@@ -848,6 +871,7 @@ final class Declarations {
     private Type heldType(MethodCallExpr m) {
         String name = m.getNameAsString();
         Expression scope = m.getScope().orElse(null);
+        Expression first = m.getArguments().isEmpty() ? null : m.getArgument(0);
         if (scope == null) {
             return null;
         }
@@ -856,43 +880,180 @@ final class Declarations {
             // Objects.requireNonNull(userMapper) は、渡した値の型
             return exprType(m.getArgument(0));
         }
+        if (scope instanceof NameExpr n && first != null && (n.getNameAsString().equals("Collections")
+                && (name.startsWith("unmodifiable") || name.startsWith("synchronized") || name.startsWith("checked"))
+                || name.equals("copyOf") && COPY_HOLDERS.contains(n.getNameAsString()))) {
+            // Collections.unmodifiableList(mappers) と List.copyOf(mappers)
+            return containerType(first);
+        }
         // 読み込んだフォルダのクラスのメソッドは、名前が get などでも、宣言した戻り値の型にする
         List<Type> declared = memberTypes(m);
         if (!declared.isEmpty()) {
             return declared.size() == 1 ? declared.get(0) : null;
         }
-        if (FUNCTION_CALLS.contains(name)) {
-            List<Type> args = typeArguments(exprType(scope));
-            return args.isEmpty() ? null : args.get(args.size() - 1);
+        if (name.equals("toArray") && first != null) {
+            return first instanceof com.github.javaparser.ast.expr.ArrayCreationExpr ? exprType(first) : null;
         }
-        if (name.equals("getValue") || name.equals("getKey")) {
-            Type entry = exprType(scope);
-            List<Type> args = typeArguments(entry);
-            return args.size() == 2 && entry instanceof ClassOrInterfaceType c && c.getNameAsString().endsWith("Entry")
-                    ? args.get(name.equals("getKey") ? 0 : 1) : null;
+        if (name.equals("collect") && first instanceof MethodCallExpr collector) {
+            return collectedType(collector, scope);
         }
-        if (!containerCall(name)) {
+        if (!containerCall(name) && !FUNCTION_CALLS.contains(name) && !name.equals("getValue") && !name.equals("getKey")) {
             return null;
         }
-        List<Type> args = typeArguments(exprType(scope));
-        if (args.size() == 2 && ENTRY_GETTERS.contains(name)) {
-            return entryType(args);
+        Type value = containedType(containerType(scope), name);
+        // stream().findFirst().get() のように、入れ物の型を書かない式は、要素の型だけが分かる
+        return value != null || name.equals("getOrDefault") || !ELEMENT_GETTERS.contains(name) ? value : elementType(scope);
+    }
+
+    /** 引数に渡した入れ物を写して返すメソッド（copyOf）を持つ型 */
+    private static final Set<String> COPY_HOLDERS = Set.of("List", "Set", "Map");
+
+    /** 入れ物の型 t のメソッド name（get、firstEntry、apply など）が返す値の型。分からなければ null */
+    private static Type containedType(Type t, String name) {
+        List<Type> args = typeArguments(t);
+        if (args.isEmpty()) {
+            return null;
+        }
+        if (FUNCTION_CALLS.contains(name)) {
+            return args.get(args.size() - 1);
+        }
+        if (name.equals("getValue") || name.equals("getKey")) {
+            return args.size() == 2 && t instanceof ClassOrInterfaceType c && c.getNameAsString().endsWith("Entry")
+                    ? args.get(name.equals("getKey") ? 0 : 1) : null;
         }
         if (args.size() == 2) {
-            return name.equals("get") || name.equals("getOrDefault") || MAP_VALUES.contains(name) ? args.get(1) : null;
+            return ENTRY_GETTERS.contains(name) ? holder("Entry", args.get(0), args.get(1))
+                    : name.equals("get") || name.equals("getOrDefault") || MAP_VALUES.contains(name) ? args.get(1) : null;
         }
-        return name.equals("getOrDefault") || !ELEMENT_GETTERS.contains(name) ? null : elementType(scope);
+        return args.size() == 1 && ELEMENT_GETTERS.contains(name) && !name.equals("getOrDefault") ? args.get(0) : null;
+    }
+
+    /** 型引数を付けた入れ物の型 */
+    private static ClassOrInterfaceType holder(String name, Type... args) {
+        ClassOrInterfaceType t = new ClassOrInterfaceType(null, name);
+        com.github.javaparser.ast.NodeList<Type> list = new com.github.javaparser.ast.NodeList<>();
+        for (Type a : args) {
+            list.add(a.clone());
+        }
+        t.setTypeArguments(list);
+        return t;
+    }
+
+    /** new で作る型。new ArrayList&lt;&gt;(mappers) は、渡した入れ物の型引数を付ける */
+    private Type createdTypeNode(ObjectCreationExpr o) {
+        boolean diamond = o.getType().getTypeArguments().map(a -> a.isEmpty()).orElse(false);
+        if (diamond && o.getArguments().size() == 1) {
+            List<Type> args = typeArguments(containerType(o.getArgument(0)));
+            if (!args.isEmpty()) {
+                return holder(o.getType().getNameAsString(), args.toArray(new Type[0]));
+            }
+            Type element = elementType(o.getArgument(0));
+            if (element != null) {
+                return holder(o.getType().getNameAsString(), element);
+            }
+        }
+        return o.getType();
+    }
+
+    /** scope の要素を集めた collect(...) の型。toMap は値の型、groupingBy は要素の List を値にした Map にする。分からなければ null */
+    private Type collectedType(MethodCallExpr collector, Expression scope) {
+        String name = collector.getNameAsString();
+        int size = collector.getArguments().size();
+        if (TO_COLLECTIONS.contains(name)) {
+            Type element = elementType(scope);
+            return element == null ? null : holder("List", element);
+        }
+        if (name.endsWith("Map") && size >= 2) {
+            Type value = functionResult(collector.getArgument(1), scope);
+            Type key = value == null ? null : functionResult(collector.getArgument(0), scope);
+            return value == null ? null : holder("Map", key == null ? new ClassOrInterfaceType(null, "Object") : key, value);
+        }
+        if (name.startsWith("groupingBy") || name.equals("partitioningBy")) {
+            Type value;
+            if (size == 1) {
+                Type element = elementType(scope);
+                value = element == null ? null : holder("List", element);
+            } else {
+                value = collector.getArgument(size - 1) instanceof MethodCallExpr down ? collectedType(down, scope) : null;
+            }
+            Type key = value == null ? null : functionResult(collector.getArgument(0), scope);
+            return value == null ? null : holder("Map", key == null ? new ClassOrInterfaceType(null, "Object") : key, value);
+        }
+        if (name.equals("mapping") && size == 2 && collector.getArgument(1) instanceof MethodCallExpr down
+                && TO_COLLECTIONS.contains(down.getNameAsString())) {
+            Type value = functionResult(collector.getArgument(0), scope);
+            return value == null ? null : holder("List", value);
+        }
+        return null;
+    }
+
+    private static final Set<String> TO_COLLECTIONS = Set.of("toList", "toSet", "toUnmodifiableList", "toUnmodifiableSet",
+            "toCollection");
+    /** 要素を 1 つ受け取るラムダを渡す、Collectors のメソッド */
+    private static final Set<String> COLLECTOR_FUNCTIONS = Set.of("toMap", "toConcurrentMap", "toUnmodifiableMap",
+            "groupingBy", "groupingByConcurrent", "partitioningBy", "mapping", "filtering", "flatMapping");
+
+    /** scope の要素を渡した関数（ラムダ、メソッド参照、Function.identity()）が返す値の型。分からなければ null */
+    private Type functionResult(Expression function, Expression scope) {
+        if (function instanceof LambdaExpr l) {
+            return bodyType(l);
+        }
+        if (function instanceof com.github.javaparser.ast.expr.MethodReferenceExpr ref) {
+            Type bound = boundReference(ref);
+            return bound != null ? bound : referenceType(elementType(scope), ref);
+        }
+        return function instanceof MethodCallExpr m && m.getNameAsString().equals("identity") ? elementType(scope) : null;
+    }
+
+    /** 変数のメソッドの参照（byKey::get、holder::mapperOf）が返す値の型。変数の参照でないか、分からなければ null */
+    private Type boundReference(com.github.javaparser.ast.expr.MethodReferenceExpr ref) {
+        Type owner;
+        if (ref.getScope() instanceof com.github.javaparser.ast.expr.TypeExpr t) {
+            // byKey::get の byKey も、構文の上では型の名前として読まれる
+            owner = t.getType() instanceof ClassOrInterfaceType c && c.getScope().isEmpty()
+                    ? declaredTypeNode(ref, c.getNameAsString(), false) : null;
+        } else {
+            owner = ref.getScope() instanceof ThisExpr ? null : containerType(ref.getScope());
+        }
+        List<TypeDeclaration<?>> own = new ArrayList<>();
+        if (ref.getScope() instanceof ThisExpr) {
+            ref.findAncestor(TypeDeclaration.class).ifPresent(t -> own.add((TypeDeclaration<?>) t));
+        } else if (owner instanceof ClassOrInterfaceType c && c.getNameWithScope().indexOf('.') < 0) {
+            own.addAll(typesInFile(ref, c.getNameAsString()));
+        }
+        for (TypeDeclaration<?> t : own) {
+            List<Type> types = new ArrayList<>();
+            t.getMethodsByName(ref.getIdentifier()).stream().filter(d -> !d.getType().isVoidType())
+                    .forEach(d -> addDistinct(types, d.getType()));
+            return types.size() == 1 ? types.get(0) : null;
+        }
+        if (!(owner instanceof ClassOrInterfaceType c)) {
+            return null;
+        }
+        CompilationUnit unit = members == null ? null : ref.findCompilationUnit().orElse(null);
+        for (int args = 0; unit != null && args <= 2; args++) {
+            List<Type> found = members.methods(unit, c, ref.getIdentifier(), args,
+                    () -> new ArrayList<>(java.util.Arrays.asList(null, null)));
+            if (!found.isEmpty()) {
+                return found.size() == 1 ? found.get(0) : null;
+            }
+        }
+        return containedType(c, ref.getIdentifier());
+    }
+
+    /** 入れ物の型。自分のクラスが ArrayList&lt;UserMapper&gt; などを継承していれば、その継承した型にする */
+    private Type containerType(Expression e) {
+        Type t = exprType(e);
+        if (members == null || !(t instanceof ClassOrInterfaceType c) || c.getTypeArguments().isPresent()) {
+            return t;
+        }
+        ClassOrInterfaceType parent = e.findCompilationUnit().map(u -> members.libraryParent(u, c)).orElse(null);
+        return parent != null ? parent : t;
     }
 
     /** 入れ物から値を取り出すメソッドの名前か */
     private static boolean containerCall(String name) {
         return ELEMENT_GETTERS.contains(name) || MAP_VALUES.contains(name) || ENTRY_GETTERS.contains(name);
-    }
-
-    private static ClassOrInterfaceType entryType(List<Type> args) {
-        ClassOrInterfaceType entry = new ClassOrInterfaceType(null, "Entry");
-        entry.setTypeArguments(args.get(0).clone(), args.get(1).clone());
-        return entry;
     }
 
     /** メソッドかフィールドを持つ側の式の型。宣言の無い大文字で始まる名前は、クラスの名前（Holder.of() の Holder）とする */
@@ -949,7 +1110,9 @@ final class Declarations {
                     if (variable) {
                         return List.of();
                     }
-                    addDistinct(out, d.getType());
+                    if (!d.getType().isVoidType()) {
+                        addDistinct(out, d.getType());
+                    }
                 }
                 return out;
             }
@@ -989,6 +1152,12 @@ final class Declarations {
         }
     }
 
+    /** 式の型の単純名。Object は、型引数の分からない値を仮に Object としたものかもしれないので、分からないとする */
+    private String argumentType(Expression e) {
+        String name = MemberTypes.simpleName(exprType(e));
+        return "Object".equals(name) ? null : name;
+    }
+
     /** 渡した値の型の単純名。分からない値は null */
     private List<String> argumentTypes(MethodCallExpr m) {
         List<String> out = new ArrayList<>();
@@ -997,10 +1166,11 @@ final class Declarations {
                     || a instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr ? "String"
                     : a instanceof com.github.javaparser.ast.expr.IntegerLiteralExpr ? "int"
                     : a instanceof com.github.javaparser.ast.expr.LongLiteralExpr ? "long"
-                    : a instanceof com.github.javaparser.ast.expr.DoubleLiteralExpr ? "double"
+                    : a instanceof com.github.javaparser.ast.expr.DoubleLiteralExpr d
+                            ? d.getValue().toLowerCase(java.util.Locale.ROOT).endsWith("f") ? "float" : "double"
                     : a instanceof com.github.javaparser.ast.expr.BooleanLiteralExpr ? "boolean"
                     : a instanceof com.github.javaparser.ast.expr.CharLiteralExpr ? "char"
-                    : MemberTypes.simpleName(exprType(a)));
+                    : a instanceof ObjectCreationExpr o ? MemberTypes.simpleName(o.getType()) : argumentType(a));
         }
         return out;
     }
@@ -1008,6 +1178,28 @@ final class Declarations {
     /** 呼び出したメソッドの戻り値の型の名前の候補（{@link #memberTypes}） */
     List<String> returnTypeNames(MethodCallExpr m) {
         return memberTypes(m).stream().map(Declarations::typeName).filter(n -> !n.isEmpty()).distinct().toList();
+    }
+
+    /**
+     * 戻り値の型が、持ち主の型引数で決まるメソッドの呼び出し（Result&lt;UserMapper&gt; の getData()、Base&lt;UserMapper&gt; を継承した
+     * クラスの get()）の、決まった型の名前。宣言した型と同じか、分からなければ null
+     */
+    String genericReturnType(MethodCallExpr m) {
+        if (members == null || m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr) {
+            return null;
+        }
+        List<Type> types = memberTypes(m);
+        ClassOrInterfaceType owner = types.size() == 1 ? ownerType(m.getScope().get()) : null;
+        return owner != null && types.get(0) instanceof ClassOrInterfaceType && m.findCompilationUnit().map(u ->
+                members.returnsVariable(u, owner, m.getNameAsString(), m.getArguments().size())).orElse(false)
+                ? typeName(types.get(0)) : null;
+    }
+
+    /** 型が、持ち主の型引数で決まるフィールド（Box&lt;UserMapper&gt; の value）の、決まった型の名前。そうでなければ null */
+    String genericFieldType(FieldAccessExpr f) {
+        ClassOrInterfaceType owner = members == null ? null : ownerType(f.getScope());
+        return owner == null || !f.findCompilationUnit().map(u -> members.variableField(u, owner, f.getNameAsString()))
+                .orElse(false) ? null : expressionTypeName(f);
     }
 
     /** 式の型の名前。変数の宣言、入れ物、ほかのファイルのメソッドとフィールドから決める。分からなければ null */
@@ -1042,36 +1234,42 @@ final class Declarations {
                     return first instanceof LambdaExpr l ? bodyType(l) : null;
                 }
             }
-            if (SAME_ELEMENT.contains(name) || name.equals("collect") && first != null
-                    && first.toString().matches("(?:Collectors\\.)?to(?:Unmodifiable)?(?:List|Set)\\(\\)")) {
-                return elementType(scope);
+            if (SAME_ELEMENT.contains(name) || name.equals("reduce") && m.getArguments().size() == 1) {
+                // 自分のクラスの同じ名前のメソッドなら、宣言した戻り値の型の要素にする
+                Type own = memberType(m);
+                List<Type> ownArgs = typeArguments(own);
+                return own == null ? elementType(scope) : ownArgs.size() == 1 ? ownArgs.get(0) : null;
+            }
+            if (name.equals("concat") && scope.toString().equals("Stream") && first != null) {
+                return elementType(first);
             }
             if (name.equals("flatMap") || name.equals("thenCompose")) {
                 // flatMap(h -> h.getAll().stream()) と flatMap(List::stream)
                 if (first instanceof LambdaExpr l) {
                     return l.getExpressionBody().map(this::elementType).orElse(null);
                 }
-                List<Type> inner = typeArguments(elementType(scope));
-                return first instanceof com.github.javaparser.ast.expr.MethodReferenceExpr ref
-                        && ref.getIdentifier().equals("stream") && inner.size() == 1 ? inner.get(0) : null;
+                if (!(first instanceof com.github.javaparser.ast.expr.MethodReferenceExpr ref)) {
+                    return null;
+                }
+                List<Type> inner = typeArguments(ref.getIdentifier().equals("stream") ? elementType(scope)
+                        : functionResult(ref, scope));
+                return inner.size() == 1 ? inner.get(0) : null;
             }
             if (name.equals("values") || name.equals("keySet") || name.equals("entrySet")) {
-                List<Type> args = typeArguments(exprType(scope));
+                List<Type> args = typeArguments(containerType(scope));
                 if (args.size() != 2) {
                     return null;
                 }
                 if (name.equals("entrySet")) {
-                    return entryType(args);
+                    return holder("Entry", args.get(0), args.get(1));
                 }
                 return args.get(name.equals("keySet") ? 0 : 1);
             }
-            if (name.equals("map") || name.equals("thenApply") || name.equals("thenApplyAsync")) {
-                return first instanceof LambdaExpr l ? bodyType(l)
-                        : first instanceof com.github.javaparser.ast.expr.MethodReferenceExpr ref
-                                ? referenceType(elementType(scope), ref) : null;
+            if (name.equals("map") || name.equals("mapToObj") || name.equals("thenApply") || name.equals("thenApplyAsync")) {
+                return first == null ? null : functionResult(first, scope);
             }
         }
-        Type t = exprType(e);
+        Type t = containerType(e);
         List<Type> args = typeArguments(t);
         return t instanceof ArrayType a ? a.getComponentType() : args.size() == 1 ? args.get(0) : null;
     }
@@ -1249,7 +1447,12 @@ final class Declarations {
         } else {
             return null;
         }
-        Node n = e;
+        return declaredTypeNode(e, name, fieldsOnly);
+    }
+
+    /** at から見える名前 name を宣言した型（型引数を含む）。分からなければ null */
+    private Type declaredTypeNode(Node at, String name, boolean fieldsOnly) {
+        Node n = at;
         while (n.getParentNode().isPresent()) {
             n = n.getParentNode().get();
             if (!fieldsOnly) {
@@ -1265,7 +1468,7 @@ final class Declarations {
                     }
                 }
                 if (n instanceof CallableDeclaration || n instanceof LambdaExpr || n instanceof InitializerDeclaration) {
-                    Optional<VariableDeclarator> v = visibleLocal(n, e, name);
+                    Optional<VariableDeclarator> v = visibleLocal(n, at, name);
                     if (v.isPresent()) {
                         return v.get().getType().isVarType() ? varTypeNode(v.get()) : v.get().getType();
                     }

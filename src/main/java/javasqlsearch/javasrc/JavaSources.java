@@ -132,13 +132,13 @@ public final class JavaSources {
 
     /**
      * どちらの文字コードでも読めるバイトの並びが、EUC-JP らしいか。EUC-JP の文は Windows-31J として読むと半角カナの混じった
-     * 並びになる。Windows-31J の半角カナだけの文も EUC-JP として読めてしまうので、EUC-JP として読んだときに、ひらがなと
-     * カタカナが多いか、Windows-31J として読んだときに半角カナのほかの文字も混じるときだけ、EUC-JP とする
+     * 並びになる。Windows-31J の半角カナだけの文も EUC-JP として読めてしまうので、EUC-JP として読んだときに、かなと
+     * 句読点が多いか、Windows-31J として読んだときに半角カナのほかの文字も混じるときだけ、EUC-JP とする
      */
     private static boolean looksEuc(String euc, String sjis) {
         long half = sjis.chars().filter(c -> c >= 0xFF61 && c <= 0xFF9F).count();
         long wide = sjis.chars().filter(c -> c > 0x7F && !(c >= 0xFF61 && c <= 0xFF9F)).count();
-        long kana = euc.chars().filter(c -> c >= 0x3041 && c <= 0x30FE).count();
+        long kana = euc.chars().filter(c -> c >= 0x3000 && c <= 0x30FE).count();
         long all = euc.chars().filter(c -> c > 0x7F).count();
         return half > 0 && (wide > 0 || kana * 3 >= all);
     }

@@ -1102,3 +1102,41 @@
   - 影響範囲の Markdown で、パスや名前の `*`、`[`、語の端の `_` が、強調やリンクになることがあった（`app.js`）
   - 指摘の外で見つけたもの: `class MyTemplate extends JdbcTemplate` の型の変数からの呼び出しを、警告なしに落としていた（`MemberTypes`、`JdbcQueryReader`、`JdbcConnectionVarTest`）
   - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道の結果は、直す前と同じだった。芋道の呼び出しの木を作る時間は、26 秒から 28 秒になった
+
+## 2026-12-22 指摘への対応（69e86ce）のセルフレビュー
+
+- 観点: 直前の対応で足した型の推定、オーバーロードの絞り込み、JPQL の子のエンティティ、文字コードの判定
+- 範囲: 9eb9c8a から 69e86ce までの差分。オーバーロードと受け継いだメソッド（32 とおり）、子のエンティティのクエリ（12 とおり）、JDBC の型（9 とおり）、文字コード（10 とおり）を試した。画面は対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 指摘 11 件。すべて直した。上の 4 件は 69e86ce で入れたもの、次の 4 件は前からあったもの、最後の 3 件は直したコードをもう一度読んで見つけたもの
+  - 孫のエンティティがフィールドを受け継いでいるだけで、どの子のフィールドか決まらないという注意を出していた（`JpaEntities`、`JpaMappingVariantsTest`）
+  - `TREAT` に書いたエンティティが見つからないときに、知らせずにほかの子の列にしていた（`Jpql`、`JpaMappingVariantsTest`）
+  - オーバーロードの絞り込みが Java の規則と違っていた。クラスの型変数の引数を合わないものとし、`int` の値を `Long` の引数に渡せるものとし、`f(long)` と `f(double)` を 1 つに決めていなかった（`Overloads`、`MemberTypes`、`HeldValueCallsTest`）
+  - 句読点とかぎ括弧だけの EUC-JP を、半角カナとして読んでいた（`JavaSources`）
+  - 方式を書かない `@Inheritance`（既定の SINGLE_TABLE）の子のエンティティを、別のテーブルにしていた（`JpaEntities`、`JpaMappingVariantsTest`）
+  - ほかのファイルの親クラスやインターフェースから受け継いだメソッドの戻り値からの呼び出しを、落とすか、見つけているのに型が決まらないという警告を出していた（`CallerFinder`、`HeldValueCallsTest`）
+  - `class Bag extends ArrayList<UserMapper>` のように入れ物を継承したクラスから取り出した mapper の呼び出しを、警告なしに落としていた（`MemberTypes`、`Declarations`、`HeldValueCallsTest`）
+  - enum の定数を渡した値の型を決めていなかった（`MemberTypes`、`HeldValueCallsTest`）
+  - `f(Object)` と `f(Bar)` に型の継承が分からない値を渡すと、`f(Bar)` だけに絞り、呼び出し元から落としていた。型が違う引数に、数と String のほかの値を渡しているときは絞らない（`Overloads`、`HeldValueCallsTest`）
+  - 型引数が分からず仮に Object とした値を、Object の値として絞っていた（`Declarations`、`HeldValueCallsTest`）
+  - 1 つの呼び出しを調べる途中で例外が起きると、知らせずに飛ばしていた。1,500 回つないだ式の呼び出しで起きることを確かめ、警告に出すようにした。テストは、起きるかどうかがスタックの大きさで変わるので書いていない（`CallerFinder`、`LibraryReport`）。4 つのプロジェクトの読み込みでは、飛ばされていた例外は無かった
+  - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道の結果は、直す前と同じだった
+  - 直さないもの:
+    - `f(Collection)` と `f(List)` に `ArrayList` を渡したとき、両方を候補に残すこと。JDK の型の継承は調べていない。候補が増える側の誤りで、漏れにはならない
+    - GBK の Java のソース。UTF-8 でないソースは Windows-31J か EUC-JP として読む
+
+## 2026-12-22 javac と比べるセルフレビュー（69e86ce のあとの未コミットの変更を含む）
+
+- 観点: 型の推定の漏れと誤った帰属を、手で選んだ例ではなく、機械的に作った例で確かめる
+- 範囲: `Declarations`、`Overloads`、`MemberTypes` の型の決め方。JPA、SQL の解析、画面は対象外
+  - オーバーロード: 引数の型 28 種類と渡す値 45 種類を乱数で組み合わせ、`javac` が選んだメソッドと比べた（23 回、約 12,000 の呼び出し）
+  - 入れ物から取り出す式: List、Map、Stream、Optional などの式と使い方を乱数で組み合わせ、`javac` でコンパイルできたものを、呼び出し元の検索と呼び出しの木の両方で調べた（6 回、約 5,400 の式）。同じ id を持つおとりの mapper を混ぜた版でも 3 回調べた
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: はじめの 1 回ずつで、オーバーロードは 522 のうち 6、取り出す式は 896 のうち 197 が、警告なしに漏れていた。直したあとは、どの回も漏れは 0 で、おとりとの取り違えも 0
+  - オーバーロードを Java と違う順に選んでいた。箱から出して `f(int)` を呼ぶより先に、継承で `f(Object)` を呼ぶ。`Number` に String を、`CharSequence` に数を渡せるものとし、`1.5f` を double としていた（`Overloads`、`Declarations`、`HeldValueCallsTest`）
+  - `collect(Collectors.toMap(...))`、`groupingBy(...)`、`mapping(...)` で集めた Map と List から取り出した mapper の呼び出しを落としていた（`Declarations`、`HeldValueCallsTest`）
+  - `new ArrayList<>(mappers)`、`List.copyOf(mappers)`、`Collections.unmodifiableList(mappers)` で写したものも落としていた（同上）
+  - `map(byName::get)`、`mapToObj(i -> mappers.get(i))`、`flatMap(Holder::find)`、`reduce(...)`、`Stream.concat(...)` の先も落としていた（同上）
+  - `Result<UserMapper>` の `getData()` のように、戻り値やフィールドの型が型引数で決まるもの、`var x = holder.mapper;`、2 次元の配列、`toArray(new UserMapper[0])[0]` も落としていた。呼び出しの木でも同じだった（`Declarations`、`MemberTypes`、`CallerFinder`、`CallGraph`、`HeldValueCallsTest`）
+  - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道の結果は、直す前と同じだった
+  - 乱数で作る検証のプログラムは、リポジトリに入れていない。見つけた書き方は `HeldValueCallsTest` に入れた

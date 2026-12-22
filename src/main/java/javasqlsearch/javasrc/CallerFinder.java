@@ -320,6 +320,20 @@ public final class CallerFinder {
         return undeterminedIds;
     }
 
+    /** 調べる途中で誤りが起きて、どの文の呼び出しか決められなかった所（とても長くつないだ式など） */
+    private final List<Caller> failedCalls = new ArrayList<>();
+
+    public List<Caller> failedCalls() {
+        return failedCalls;
+    }
+
+    /** 文の id か SqlSession のメソッドと同じ名前のときだけ記録する。ほかの名前なら、文の呼び出しではない */
+    private void noteFailed(String method, Node at) {
+        if (allIds.contains(method) || SESSION_METHODS.contains(method) || commonDefaultNames.contains(method)) {
+            failedCalls.add(callerAt(at));
+        }
+    }
+
     /** {@link #find} で見つけた、相手の型が決まらない式から文の id と同じ名前のメソッドを呼んでいる所 */
     public List<Caller> untypedCalls() {
         return untypedCalls;
@@ -1745,6 +1759,7 @@ public final class CallerFinder {
                 }
             } catch (RuntimeException | StackOverflowError e) {
                 // 1 つの呼び出しで失敗しても、ほかの呼び出しは調べる
+                noteFailed(call.getNameAsString(), call);
             }
         }
         // メソッド参照（ids.stream().map(userMapper::findById) や UserMapper::findById）
@@ -1779,6 +1794,7 @@ public final class CallerFinder {
                 }
             } catch (RuntimeException | StackOverflowError e) {
                 // 1 つの参照で失敗しても、ほかの参照は調べる
+                noteFailed(ref.getIdentifier(), ref);
             }
         }
     }
@@ -2728,11 +2744,14 @@ public final class CallerFinder {
             if (element != null && !element.isEmpty()) {
                 return element;
             }
-            // Bootstrap.getInstance().getLogMapper().find() の getLogMapper() のような、ほかのクラスのメソッドの戻り値
-            String returned = otherReturnType(m, at);
+            // Bootstrap.getInstance().getLogMapper().find() の getLogMapper() のような、ほかのクラスのメソッドの戻り値。
+            // 受け継いだメソッドと、型引数で決まる戻り値（Result<UserMapper> の getData()）も決める
+            List<String> names = declarations.returnTypeNames(m);
+            String returned = names.isEmpty() ? otherReturnType(m, at) : names.get(0);
             return returned != null ? returned : element;
         }
-        return value;
+        // var x = holder.mapper; の holder.mapper など
+        return value != null ? value : declarations.expressionTypeName(scope);
     }
 
     /** var m = holder.mapper(); の m のような、型を書かずに宣言した変数の初期値の式の型。分からなければ null */
@@ -2826,7 +2845,10 @@ public final class CallerFinder {
             // 入れ物から取り出した値と、渡した値の型で 1 つに絞れたオーバーロード
             return List.of(type);
         }
-        List<String> types = otherReturnTypes(m, at);
+        List<String> types = declarations.returnTypeNames(m);
+        if (types.isEmpty()) {
+            types = otherReturnTypes(m, at);
+        }
         return types.size() > 1 && types.contains(type) ? types : List.of(type);
     }
 

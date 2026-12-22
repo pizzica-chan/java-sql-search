@@ -630,10 +630,20 @@ public final class JpaEntities {
         return List.copyOf(out);
     }
 
-    /** 親のエンティティに無いフィールド name を持つ、子のエンティティ（a.rate の a が親のエンティティのとき）。無ければ空 */
+    /**
+     * 親のエンティティに無いフィールド name を持つ、子のエンティティ（a.rate の a が親のエンティティのとき）。同じテーブルの同じ列に
+     * なるもの（フィールドを受け継いだ孫など）は 1 つだけ返す。無ければ空
+     */
     public List<Entity> childrenWithField(Entity e, String name) {
-        return allChildren.getOrDefault(e.className(), Set.of()).stream().map(byClass::get)
-                .filter(c -> c != null && c.field(name) != null).toList();
+        Map<String, Entity> out = new LinkedHashMap<>();
+        for (String child : allChildren.getOrDefault(e.className(), Set.of())) {
+            Entity c = byClass.get(child);
+            Field f = c == null ? null : c.field(name);
+            if (f != null) {
+                out.putIfAbsent((tableOf(f) != null ? tableOf(f) : c.table()) + "." + f.column(), c);
+            }
+        }
+        return List.copyOf(out.values());
     }
 
     /** エンティティの行を作るときに、いつも行を作るほかのテーブル（継承の JOINED の親のテーブル） */
@@ -677,7 +687,9 @@ public final class JpaEntities {
                 continue;
             }
             Optional<AnnotationExpr> inh = annotation(anns, "Inheritance");
-            if (inh.isPresent() && !inh.get().toString().contains("SINGLE_TABLE")) {
+            // 方式を書かない @Inheritance は、既定の SINGLE_TABLE
+            if (inh.isPresent() && (inh.get().toString().contains("JOINED")
+                    || inh.get().toString().contains("TABLE_PER_CLASS"))) {
                 return null;
             }
             Entity p = read(parent);

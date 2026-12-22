@@ -47,13 +47,19 @@ final class MemberTypes {
         return accepts(params, params > 0 && m.getParameter(params - 1).isVarArgs(), args);
     }
 
-    /** 引数の型の単純名。可変長の引数と、メソッドの型変数の引数は null */
+    /** 引数の型の単純名。可変長の引数と、メソッドかクラスの型変数の引数は null */
     static List<String> parameterTypes(MethodDeclaration m) {
         List<String> out = new ArrayList<>();
+        java.util.Set<String> variables = new java.util.HashSet<>();
+        m.getTypeParameters().forEach(v -> variables.add(v.getNameAsString()));
+        if (m.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration c) {
+            c.getTypeParameters().forEach(v -> variables.add(v.getNameAsString()));
+        } else if (m.getParentNode().orElse(null) instanceof RecordDeclaration r) {
+            r.getTypeParameters().forEach(v -> variables.add(v.getNameAsString()));
+        }
         for (Parameter p : m.getParameters()) {
             String name = simpleName(p.getType());
-            out.add(p.isVarArgs() || m.getTypeParameters().stream().anyMatch(v -> v.getNameAsString().equals(name))
-                    ? null : name);
+            out.add(p.isVarArgs() || variables.contains(name) ? null : name);
         }
         return out;
     }
@@ -103,6 +109,32 @@ final class MemberTypes {
         });
     }
 
+    /** メソッドの宣言の戻り値が、クラスの型変数（T getData()）か */
+    boolean returnsVariable(CompilationUnit unit, ClassOrInterfaceType owner, String name, int args) {
+        boolean[] variable = {false};
+        findAll(Imports.of(unit), owner, 0, info -> {
+            List<Type> types = info.methods().getOrDefault(name, List.of()).stream().filter(m -> m.accepts(args))
+                    .map(Method::type).toList();
+            if (types.isEmpty() && args == 0) {
+                types = listOf(info.fields().get(getterField(name)));
+            }
+            variable[0] = types.stream().anyMatch(t -> info.typeParams().contains(t.asString()));
+            return types;
+        });
+        return variable[0];
+    }
+
+    /** フィールドの宣言の型が、クラスの型変数か */
+    boolean variableField(CompilationUnit unit, ClassOrInterfaceType owner, String name) {
+        boolean[] variable = {false};
+        findAll(Imports.of(unit), owner, 0, info -> {
+            Type t = info.fields().get(name);
+            variable[0] = t != null && info.typeParams().contains(t.asString());
+            return listOf(t);
+        });
+        return variable[0];
+    }
+
     /** 引数を args 個渡して呼べる、同じ名前のメソッドの数。継承した型では、はじめに見つけた型だけを数える */
     int overloads(CompilationUnit unit, ClassOrInterfaceType owner, String name, int args) {
         int[] count = {0};
@@ -113,6 +145,34 @@ final class MemberTypes {
             return same;
         });
         return count[0];
+    }
+
+    /**
+     * 読み込んだフォルダの型 owner が継承した、フォルダの外の型引数のある型（class Mappers extends ArrayList&lt;UserMapper&gt;
+     * の ArrayList&lt;UserMapper&gt;）。無ければ null
+     */
+    ClassOrInterfaceType libraryParent(CompilationUnit unit, ClassOrInterfaceType owner) {
+        return libraryParent(Imports.of(unit), owner, 0);
+    }
+
+    private ClassOrInterfaceType libraryParent(Imports imports, ClassOrInterfaceType owner, int depth) {
+        Info info = depth > MAX_DEPTH ? null : info(imports, owner.getNameWithScope());
+        if (info == null) {
+            return depth > 0 && owner.getTypeArguments().isPresent() ? owner : null;
+        }
+        Map<String, Type> bound = new HashMap<>();
+        List<Type> args = Declarations.typeArguments(owner);
+        for (int i = 0; i < info.typeParams().size(); i++) {
+            bound.put(info.typeParams().get(i), i < args.size() ? args.get(i) : null);
+        }
+        for (ClassOrInterfaceType s : info.supers()) {
+            ClassOrInterfaceType found = substitute(s, bound) instanceof ClassOrInterfaceType c
+                    ? libraryParent(Imports.NONE, c, depth + 1) : null;
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
     }
 
     /**
@@ -188,7 +248,9 @@ final class MemberTypes {
                 if (t == null) {
                     return List.of();
                 }
-                Declarations.addDistinct(out, t);
+                if (!t.isVoidType()) {
+                    Declarations.addDistinct(out, t);
+                }
             }
             return out;
         }
@@ -359,6 +421,11 @@ final class MemberTypes {
                     methods.put(p.getNameAsString(), List.of(new Method(0, false, List.of(), type)));
                 }
             }
+        }
+        if (t instanceof com.github.javaparser.ast.body.EnumDeclaration e) {
+            // enum の定数（Kind.X）の型は、その enum
+            String full = t.getFullyQualifiedName().orElse(t.getNameAsString());
+            e.getEntries().forEach(x -> fields.put(x.getNameAsString(), new ClassOrInterfaceType(null, full)));
         }
         for (FieldDeclaration f : t.getFields()) {
             for (VariableDeclarator v : f.getVariables()) {

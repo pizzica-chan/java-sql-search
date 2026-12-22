@@ -41,7 +41,23 @@ class HeldValueCallsTest {
             "recs.stream().map(r -> r.held()).filter(Objects::nonNull).map(m -> m.?).toList();",
             "if (o instanceof Rec(var m, var n)) m.?;",
             "load().get(0).?;",
-            "Arrays.stream(arr).forEach(m -> m.?);");
+            "Arrays.stream(arr).forEach(m -> m.?);",
+            // 集める、写す、変数のメソッドの参照を渡す書き方
+            "all.stream().collect(Collectors.toMap(x -> 1, x -> x)).get(1).?;",
+            "all.stream().collect(Collectors.toMap(x -> 1, Function.identity())).get(1).?;",
+            "all.stream().collect(Collectors.groupingBy(x -> 1)).get(1).get(0).?;",
+            "recs.stream().collect(Collectors.groupingBy(Rec::n, Collectors.mapping(Rec::held, Collectors.toList()))).get(1).get(0).?;",
+            "names.stream().map(byKey::get).filter(x -> x != null).forEach(m -> m.?);",
+            "IntStream.range(0, 3).mapToObj(i -> all.get(i)).forEach(m -> m.?);",
+            "for (var m : new ArrayList<>(all)) m.?;",
+            "List.copyOf(all).stream().skip(1).forEach(m -> m.?);",
+            "Collections.unmodifiableList(all).get(0).?;",
+            "all.stream().reduce((a, b) -> a).ifPresent(m -> m.?);",
+            "Optional.of(this).flatMap(A::first).ifPresent(m -> m.?);",
+            "Stream.concat(all.stream(), all.stream()).forEach(m -> m.?);",
+            "grid[0][1].?;",
+            "all.toArray(new X[0])[0].?;",
+            "var v = this.one; v.?;");
 
     private void write(String relative, String text) throws Exception {
         Path p = dir.resolve(relative);
@@ -53,10 +69,13 @@ class HeldValueCallsTest {
     private static String caller(String cls, String type, String prefix) {
         String methods = IntStream.range(0, STATEMENTS.size()).mapToObj(i -> "  void c" + i + "(Object o) { "
                 + STATEMENTS.get(i).replace("?", prefix + i + "()").replace("<String, X>", "<String, " + type + ">")
-                        .replace("<X>", "<" + type + ">") + " }\n").collect(Collectors.joining());
-        return "package p;\nimport java.util.*;\nimport java.util.concurrent.*;\nclass " + cls + " {\n"
+                        .replace("<X>", "<" + type + ">").replace("new X[", "new " + type + "[")
+                        .replace("A::first", cls + "::first") + " }\n").collect(Collectors.joining());
+        return "package p;\nimport java.util.*;\nimport java.util.concurrent.*;\n"
+                + "import java.util.function.*;\nimport java.util.stream.*;\nclass " + cls + " {\n"
                 + "  record Rec(" + type + " held, int n) { }\n  Map<String, " + type + "> byKey; List<" + type
-                + "> all; " + type + " one; " + type + "[] arr; List<Rec> recs;\n  List<" + type
+                + "> all; " + type + " one; " + type + "[] arr; " + type + "[][] grid; List<String> names; List<Rec> recs;\n"
+                + "  Optional<" + type + "> first() { return null; }\n  List<" + type
                 + "> load() { return all; }\n" + methods + "}\n";
     }
 
@@ -112,6 +131,7 @@ class HeldValueCallsTest {
             "holds.stream().flatMap(h -> h.getAll().stream()).forEach(m -> m.?);",
             "holds.stream().map(Hold::getAll).flatMap(List::stream).forEach(m -> m.?);",
             "hold.getLombok().get(0).?;", "sub.inherited().get(0).?;", "result.getData().get(0).?;",
+            "one.getData().?;", "one.data.?;", "sub.single().?;", "var v = hold.pub; v.?;", "holds.stream().map(x -> x.pub).forEach(m -> m.?);",
             "hold.getAll().stream().filter(Objects::nonNull).collect(Collectors.toList()).get(0).?;");
 
     @Test
@@ -123,13 +143,13 @@ class HeldValueCallsTest {
                 .mapToObj(i -> "int q" + i + "(); ").collect(Collectors.joining()) + "}");
         write("a/Svc.java", "package a; public class Svc { " + IntStream.range(0, n)
                 .mapToObj(i -> "int s" + i + "() { return 1; } ").collect(Collectors.joining()) + "}");
-        write("b/Result.java", "package b; public class Result<T> { private T data; public T getData() { return data; } }");
+        write("b/Result.java", "package b; public class Result<T> { public T data; public T getData() { return data; } }");
         for (String[] v : new String[][] {{"m", "UserMapper", "q"}, {"s", "Svc", "s"}}) {
             // 取り出す型は、入れ物を書いたファイルだけが import する
             String pkg = "b." + v[0];
             write("b/" + v[0] + "/Rec.java", "package " + pkg + "; import a.*; public record Rec(" + v[1] + " held, int n) { }");
             write("b/" + v[0] + "/Base.java", "package " + pkg + "; import java.util.*; public class Base<T> { "
-                    + "public List<T> inherited() { return null; } }");
+                    + "public List<T> inherited() { return null; } public T single() { return null; } }");
             write("b/" + v[0] + "/Sub.java", "package " + pkg + "; import a." + v[1] + "; public class Sub extends Base<"
                     + v[1] + "> { }");
             write("b/" + v[0] + "/Hold.java", ("package " + pkg + "; import a.X; import java.util.*;\n"
@@ -140,7 +160,7 @@ class HeldValueCallsTest {
             String cls = "User" + v[1];
             write("c/" + cls + ".java", "package c; import " + pkg + ".*; import java.util.*; import java.util.stream.*;\n"
                     + "class " + cls + " { Hold hold; List<Rec> recs; List<Hold> holds; Sub sub; b.Result<List<a." + v[1]
-                    + ">> result;\n" + IntStream.range(0, n).mapToObj(i -> "  void c" + i + "(Object o) { "
+                    + ">> result; b.Result<a." + v[1] + "> one;\n" + IntStream.range(0, n).mapToObj(i -> "  void c" + i + "(Object o) { "
                             + OTHER_FILES.get(i).replace("?", v[2] + i + "()") + " }\n").collect(Collectors.joining())
                     + "}\n");
         }
@@ -200,5 +220,119 @@ class HeldValueCallsTest {
         // 引数の型が分からず、オーバーロードの型が分かれるときは、警告に出す
         assertTrue(r.warnings().stream().anyMatch(w -> w.startsWith("型が決まらない式から") && w.contains("1 か所")
                 && w.contains("amb(")), r.warnings()::toString);
+    }
+
+    /** 書き方と、Java が呼ぶオーバーロードの戻り値の mapper（A か B） */
+    private static final List<String[]> OVERLOADS = List.of(
+            new String[] {"h.g(1).?;", "A"}, new String[] {"h.v(\"x\").?;", "A"},
+            new String[] {"h.l(\"x\").get(0).?;", "B"}, new String[] {"h.l(new Object()).get(0).?;", "A"},
+            new String[] {"h.n(1).?;", "A"}, new String[] {"h.n(1.5).?;", "B"},
+            new String[] {"h.va(\"a\", \"b\").?;", "A"}, new String[] {"h.va(1, 2).?;", "B"},
+            new String[] {"h.e(E.X).?;", "A"}, new String[] {"h.e(3).?;", "B"},
+            new String[] {"h.arr(names).?;", "A"}, new String[] {"h.arr(\"s\").?;", "B"},
+            // 別のファイルの親クラスとインターフェースから受け継いだメソッドと、入れ物を継承したクラス
+            new String[] {"sub.v(\"x\").?;", "A"}, new String[] {"sub.g(\"x\").?;", "A"},
+            new String[] {"sub.own().?;", "B"}, new String[] {"sub.made().?;", "B"},
+            new String[] {"bag.get(0).?;", "A"}, new String[] {"bag.stream().findFirst().get().?;", "A"});
+
+    @Test
+    void overloadsFollowJavaRulesAndInheritedMethods() throws Exception {
+        int n = OVERLOADS.size();
+        for (String m : List.of("A", "B")) {
+            write(m + ".xml", "<mapper namespace=\"p." + m + "Mapper\">" + IntStream.range(0, n).mapToObj(i -> "<select id=\"q"
+                    + i + "\">SELECT 1 FROM t" + i + "</select>").collect(Collectors.joining()) + "</mapper>");
+            write("p/" + m + "Mapper.java", "package p; public interface " + m + "Mapper { " + IntStream.range(0, n)
+                    .mapToObj(i -> "int q" + i + "(); ").collect(Collectors.joining()) + "}");
+        }
+        write("p/H.java", """
+                package p; import java.util.*;
+                public class H<T> { AMapper g(T k) { return null; } BMapper g(Long k) { return null; }
+                    void v(int i) { } AMapper v(String s) { return null; }
+                    List<AMapper> l(Object o) { return null; } List<BMapper> l(String s) { return null; }
+                    AMapper n(long x) { return null; } BMapper n(double x) { return null; }
+                    AMapper va(String... s) { return null; } BMapper va(int a, int b) { return null; }
+                    AMapper e(E e) { return null; } BMapper e(int i) { return null; }
+                    AMapper arr(String[] s) { return null; } BMapper arr(String s) { return null; } }
+                """);
+        write("p/E.java", "package p; public enum E { X }");
+        write("p/Maker.java", "package p; public interface Maker { BMapper made(); }");
+        write("p/Sub.java", "package p; public abstract class Sub extends H<String> implements Maker { BMapper own() { return null; } }");
+        write("p/Bag.java", "package p; public class Bag extends java.util.ArrayList<AMapper> { }");
+        write("p/U.java", "package p; class U { H<Integer> h; Sub sub; Bag bag; String[] names;\n"
+                + IntStream.range(0, n).mapToObj(i -> "void c" + i + "() { "
+                        + OVERLOADS.get(i)[0].replace("?", "q" + i + "()") + " }\n").collect(Collectors.joining()) + "}\n");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        for (int i = 0; i < n; i++) {
+            String id = "q" + i;
+            assertEquals(OVERLOADS.get(i)[1], r.statements().stream()
+                    .filter(s -> s.id().equals(id) && !s.callers().isEmpty()).map(s -> s.namespace().substring(2, 3))
+                    .collect(Collectors.joining()), OVERLOADS.get(i)[0]);
+        }
+        assertTrue(r.warnings().stream().noneMatch(w -> w.startsWith("型が決まらない式から")), r.warnings()::toString);
+    }
+
+    /** javac と比べて見つけた、絞り方の誤り。呼び出しと、Java が呼ぶオーバーロードの戻り値の mapper */
+    @Test
+    void overloadsAreChosenInJavaOrder() throws Exception {
+        List<String[]> calls = List.of(new String[] {"num(\"s\")", "B"}, new String[] {"num('c')", "B"},
+                new String[] {"num(1)", "A"}, new String[] {"chars(1L)", "B"}, new String[] {"chars(\"s\")", "A"},
+                new String[] {"box(boxed)", "B"}, new String[] {"box(1)", "A"}, new String[] {"real(1.5f)", "A"},
+                new String[] {"real(1.5)", "B"});
+        for (String m : List.of("A", "B")) {
+            write(m + ".xml", "<mapper namespace=\"p." + m + "Mapper\">" + IntStream.range(0, calls.size())
+                    .mapToObj(i -> "<select id=\"q" + i + "\">SELECT 1 FROM t" + i + "</select>")
+                    .collect(Collectors.joining()) + "</mapper>");
+            write("p/" + m + "Mapper.java", "package p; public interface " + m + "Mapper { " + IntStream
+                    .range(0, calls.size()).mapToObj(i -> "int q" + i + "(); ").collect(Collectors.joining()) + "}");
+        }
+        write("p/H.java", """
+                package p;
+                public class H { AMapper num(Number n) { return null; } BMapper num(Object o) { return null; }
+                    AMapper chars(CharSequence c) { return null; } BMapper chars(Object o) { return null; }
+                    AMapper box(int i) { return null; } BMapper box(Object o) { return null; }
+                    AMapper real(float f) { return null; } BMapper real(double d) { return null; } }
+                """);
+        write("p/U.java", "package p; class U { H h; Integer boxed;\n" + IntStream.range(0, calls.size())
+                .mapToObj(i -> "void c" + i + "() { h." + calls.get(i)[0] + ".q" + i + "(); }\n")
+                .collect(Collectors.joining()) + "}\n");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        for (int i = 0; i < calls.size(); i++) {
+            String id = "q" + i;
+            assertEquals(calls.get(i)[1], r.statements().stream().filter(s -> s.id().equals(id) && !s.callers().isEmpty())
+                    .map(s -> s.namespace().substring(2, 3)).collect(Collectors.joining()), calls.get(i)[0]);
+        }
+    }
+
+    @Test
+    void overloadsAreKeptWhenArgumentTypesAreUnknown() throws Exception {
+        // 値の型が分からないときと、型の継承が分からないときは、呼ばれるかもしれないオーバーロードをすべて残す
+        List<String> calls = List.of("f(lib.key())", "f(foo)", "f(raw.get(0))", "f(any)", "two(lib.key(), 1)");
+        for (String m : List.of("A", "B")) {
+            write(m + ".xml", "<mapper namespace=\"p." + m + "Mapper\">" + IntStream.range(0, calls.size())
+                    .mapToObj(i -> "<select id=\"q" + i + "\">SELECT 1 FROM t" + i + "</select>")
+                    .collect(Collectors.joining()) + "</mapper>");
+            write("p/" + m + "Mapper.java", "package p; public interface " + m + "Mapper { " + IntStream
+                    .range(0, calls.size()).mapToObj(i -> "int q" + i + "(); ").collect(Collectors.joining()) + "}");
+        }
+        write("p/H.java", """
+                package p;
+                public class H { AMapper f(Object o) { return null; } BMapper f(Bar b) { return null; }
+                    BMapper f(String s) { return null; }
+                    AMapper two(Object o, long n) { return null; } BMapper two(String s, double n) { return null; } }
+                """);
+        write("p/Box.java", "package p; public class Box<T> { T get(int i) { return null; } "
+                + "java.util.List<T> list() { return null; } }");
+        write("p/U.java", "package p; class U { H h; Foo foo; java.util.List raw; Object any;\n"
+                + IntStream.range(0, calls.size()).mapToObj(i -> "void c" + i + "(Lib lib) { h." + calls.get(i) + ".q" + i
+                        + "(); }\n").collect(Collectors.joining()) + "void own(Box box) { h.f(box.list().get(0)).q0(); } }\n");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        for (int i = 0; i < calls.size(); i++) {
+            String id = "q" + i;
+            assertEquals("AB", r.statements().stream().filter(s -> s.id().equals(id) && !s.callers().isEmpty())
+                    .map(s -> s.namespace().substring(2, 3)).sorted().collect(Collectors.joining()), calls.get(i));
+        }
+        // 型引数を書かない Box の要素の型は分からない
+        assertEquals(List.of(2, 2), r.statements().stream().filter(s -> s.id().equals("q0"))
+                .map(s -> s.callers().size()).toList());
     }
 }

@@ -191,4 +191,34 @@ class JpaMappingVariantsTest {
                 && columns.contains("chk_acct.chk_brand(SET)") && !columns.contains("chk_acct.owner"), columns);
         assertEquals("card_acct(C), acct(C)", statement(r, "insertCard").tables());
     }
+
+    @Test
+    void childFieldsWithoutTreat() throws Exception {
+        write("A", "@Entity @Table(name = \"a\") @Inheritance(strategy = InheritanceType.JOINED) "
+                + "public class A { @Id private Long id; }");
+        write("Card", "@Entity @Table(name = \"card\") public class Card extends A { private String brand; }");
+        write("Gold", "@Entity @Table(name = \"gold\") public class Gold extends Card { private int bonus; }");
+        // 方式を書かない @Inheritance は SINGLE_TABLE
+        write("P", "@Entity @Table(name = \"p\") @Inheritance public class P { @Id private Long id; }");
+        write("P1", "@Entity public class P1 extends P { private String tag; }");
+        write("P2", "@Entity public class P2 extends P { private String tag; }");
+        write("R", """
+                import org.springframework.data.jpa.repository.*;
+                public interface R extends JpaRepository<A, Long> {
+                    @Query("select a.id from A a where a.brand = ?1") List<Long> grandchild(String b);
+                    @Query("select p.id from P p where p.tag = ?1") List<Long> single(String b);
+                    @Query("select a.id from A a where treat(a as Nope).brand = ?1") List<Long> unknown(String b);
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        // 孫が受け継いだフィールドは同じ列なので、どの子か決まらないとはしない
+        assertEquals("a(R), card(R)", statement(r, "grandchild").tables());
+        assertTrue(statement(r, "grandchild").notes().stream().noneMatch(n -> n.contains("どれにもある")),
+                statement(r, "grandchild").notes()::toString);
+        assertEquals("p(R)", statement(r, "single").tables());
+        assertTrue(statement(r, "single").notes().stream().noneMatch(n -> n.contains("どれにもある")),
+                statement(r, "single").notes()::toString);
+        assertTrue(statement(r, "unknown").notes().stream().anyMatch(n -> n.contains("TREAT に書いたエンティティ Nope")),
+                statement(r, "unknown").notes()::toString);
+    }
 }

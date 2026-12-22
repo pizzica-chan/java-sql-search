@@ -1138,6 +1138,10 @@ public final class CallGraph {
                 return new Recv(Receiver.TYPE, text, null);
             }
             // ほかのオブジェクトのフィールド（holder.service）と、ほかのクラスの static の定数（Holder.SERVICE）
+            String fixed = declarations.genericFieldType(f);
+            if (fixed != null) {
+                return new Recv(Receiver.TYPE, fixed, null);
+            }
             Recv inner = receiver(f.getScope(), at, declarations);
             return inner == null ? null : new Recv(Receiver.MEMBER, last, null, inner, 0);
         }
@@ -1159,6 +1163,11 @@ public final class CallGraph {
         }
         if (value == null && scope instanceof MethodCallExpr mc) {
             // getService().find() や UserDao.getInstance().find()。呼び出しの木を作るときに、メソッドの戻り値の型で決める
+            // 型引数で決まる戻り値（Result<UserService> の getData()）は、宣言の型変数ではなく、決まった型にする
+            String fixed = declarations.genericReturnType(mc);
+            if (fixed != null) {
+                return new Recv(Receiver.TYPE, fixed, null);
+            }
             Recv inner = receiver(mc.getScope().orElse(null), at, declarations);
             return inner == null ? null : new Recv(Receiver.RETURN, mc.getNameAsString(), null, inner, mc.getArguments().size());
         }
