@@ -1014,6 +1014,9 @@ final class WebServer {
         List<Map<String, Object>> sites = new ArrayList<>();
         for (GraphJson.UpSite u : up) {
             Map<String, Object> sm = GraphJson.siteJson(u.site());
+            if (u.recursive()) {
+                sm.put("recursive", true);
+            }
             if (u.alternatives() >= 2) {
                 sm.put("alternatives", u.alternatives());
             }

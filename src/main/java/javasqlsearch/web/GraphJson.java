@@ -134,8 +134,8 @@ final class GraphJson {
         return node;
     }
 
-    /** さかのぼった呼び出しで渡している値。alternatives は CallGraph.CallSite と同じ */
-    record UpSite(SqlVariable.Site site, int alternatives) {
+    /** さかのぼった呼び出しで渡している値。alternatives は CallGraph.CallSite と同じ。recursive は、そのメソッド自身の中の呼び出しか */
+    record UpSite(SqlVariable.Site site, int alternatives, boolean recursive) {
     }
 
     /**
@@ -156,9 +156,7 @@ final class GraphJson {
             String simpleType = method.simpleType().substring(method.simpleType().lastIndexOf('.') + 1);
             // f(s) の中で f("x") と呼ぶ再帰でも、引数に別の値が入る
             List<CallGraph.CallSite> sites = new ArrayList<>(c.graph().callersOf(method.id()));
-            if (!sites.isEmpty()) {
-                sites.addAll(c.graph().selfCallsOf(method.id()));
-            }
+            sites.addAll(c.graph().selfCallsOf(method.id()));
             for (CallGraph.CallSite cs : sites) {
                 CallGraph.Method from = c.graph().method(cs.from());
                 List<SqlVariable.Site> found = c.tracer().argumentsAt(from.file(), cs.line(), from.displayName(),
@@ -169,7 +167,7 @@ final class GraphJson {
                             SqlVariable.Kind.UNKNOWN, List.of(), "呼び出しの式を読み取れないので、値をたどれません。", "", 0));
                 }
                 for (SqlVariable.Site site : found) {
-                    out.add(new UpSite(site, cs.alternatives()));
+                    out.add(new UpSite(site, cs.alternatives(), cs.from() == method.id()));
                 }
             }
         }
@@ -254,11 +252,12 @@ final class GraphJson {
                 }
                 Path file = r.root().resolve(s.relativePath());
                 List<UpSite> up = upstream(c, file, s.line(), s.detail());
-                if (up == null || up.isEmpty()) {
-                    // 呼び出し元が見つからない（API の入口など）。値は外から渡される
+                if (up == null) {
                     open = true;
                     continue;
                 }
+                // 自分自身のほかに呼び出し元が見つからない（API の入口など）。値は外から渡される
+                open |= up.stream().allMatch(UpSite::recursive);
                 for (UpSite u : up) {
                     count++;
                     queue.add(new Item(u.site(), item.depth() + 1));

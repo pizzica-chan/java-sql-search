@@ -329,7 +329,7 @@ public final class JavaMapperReader {
                 }
             }
             if (branchSqls.size() > 1) {
-                notes.add(ExprEvaluator.ifBranchesNote(branchSqls.size()));
+                notes.add(evaluator.ifBranchesNote(branchSqls.size()));
             }
             resolved = new SqlResolver.Resolved(formatted, formatted, variants);
         }

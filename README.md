@@ -68,6 +68,8 @@ Provider のメソッドは実行しないで、ソースを読んで SQL を組
 - 文字列の組み立ては、`+` による連結、`+=`、`StringBuilder#append`、`StringJoiner#add`、`String.join`（`List.of` や `Arrays.asList` で並べた値を含む）、`list.stream().collect(Collectors.joining(...))`、`String.format`、メソッドの戻り値を追う。メソッドに渡した値（`build("users")` の `"users"`）は、そのメソッドの引数の値として使う
 - 追うメソッドは同じクラスと外側のクラス、親クラスのメソッド、static import したメソッド、`SqlUtils.where(...)` のように型の名前で呼ぶほかのクラスの static メソッド。変数に入れたオブジェクトのメソッド（`helper.where()`）は追わない。StringBuilder を渡したメソッド（`addConditions(sb)`）の中で足す文字列も、呼んだ位置に入れる。親クラスのメソッドの中で呼ぶ `table()` のようなメソッドは、Java と同じく、Provider に指定したクラスで上書きしたものを使う
 - `if` の中で足す句もすべて含める。`if` と `else`（`else if` を含む）で別の句を足すときは、すべてつなげると文にならないので、分かれ道の側ごとに SQL を作り、そのすべてのテーブルと列を解析に含める。条件演算子（`条件 ? a : b`）、switch、2 つ以上の `return`、`if` の中で変数に別の値を入れ直す書き方も、同じように側ごとに SQL を作る。どの側も 1 回は通るように作り、すべての組み合わせは作らない。表示するのは、それぞれの分かれ道の最初の側（`return` では最後の `return`、入れ直しでは最後に入れた値）の SQL。64 通りまで作り、通っていない側が残ったときは「注意」に表示する
+- `sb.setLength(0)` と `list.clear()` で空にしたものは、空にしたあとの文字列だけを使う。`sb.setLength(sb.length() - 2)` のように末尾を削る書き方も読む
+- 引数の数が同じオーバーロードは、渡した値の型で選ぶ。型で 1 つに決まらないときは、`if` と `else` と同じように、メソッドごとに SQL を作る
 - enum の定数の `name()` と `final` のフィールド（`Sort.NAME.column`、`Sort.NAME.getColumn()`）は、[`${...}` に入る値](#-に入る値)と同じ規則で値を読む。enum の定数を入れたローカル変数（`Sort sort = Sort.NAME;` の `sort.column`。`var` で宣言したものを含む）も読む。値を 1 つに決めるので、あとで別の値を入れる変数は `${式}` の形で残す
 - メソッドの引数のように、ソースから値が決まらない部分は `${式}` の形で残す
 

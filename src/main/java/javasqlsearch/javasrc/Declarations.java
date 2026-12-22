@@ -463,6 +463,30 @@ final class Declarations {
     }
 
     /**
+     * owner（メソッドかブロック）で宣言した変数 name を、at に書いた name が指しているか。間にある無名クラスやローカルクラスの
+     * フィールド、メソッドとラムダの引数、その中のローカル変数が同じ名前なら、別のものを指している
+     */
+    static boolean refersTo(Node at, String name, Node owner) {
+        for (Node p = at.getParentNode().orElse(null); p != null && p != owner; p = p.getParentNode().orElse(null)) {
+            boolean hidden = p instanceof NodeWithParameters<?> q
+                    && q.getParameters().stream().anyMatch(x -> x.getNameAsString().equals(name))
+                    || p instanceof CallableDeclaration<?> && visibleLocal(p, at, name).isPresent()
+                    || p instanceof ObjectCreationExpr o && o.getAnonymousClassBody().isPresent()
+                            && o.getAnonymousClassBody().get().stream().anyMatch(b -> declares(b, name))
+                    || p instanceof TypeDeclaration<?> t && t.getMembers().stream().anyMatch(b -> declares(b, name));
+            if (hidden) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean declares(Node member, String name) {
+        return member instanceof FieldDeclaration f
+                && f.getVariables().stream().anyMatch(v -> v.getNameAsString().equals(name));
+    }
+
+    /**
      * 変数を変える式 n が、そのあとに書いた use の前に動くことがあるか。n と use を同じ繰り返し（for、while、do）が囲み、
      * その繰り返しが変数の宣言を使える範囲 scope の中にあれば、前の回で n が動いてから use が動く
      */
@@ -1192,7 +1216,7 @@ final class Declarations {
     }
 
     /** 渡した値の型の単純名。分からない値は null */
-    private List<String> argumentTypes(MethodCallExpr m) {
+    List<String> argumentTypes(MethodCallExpr m) {
         List<String> out = new ArrayList<>();
         for (Expression a : m.getArguments()) {
             out.add(a instanceof com.github.javaparser.ast.expr.StringLiteralExpr

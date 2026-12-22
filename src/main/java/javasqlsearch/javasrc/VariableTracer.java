@@ -1079,7 +1079,7 @@ public final class VariableTracer {
         Node scope = local.isPresent() ? scopeOf(local.get()) : method;
         long callAt = position(call);
         if (!scope.findAll(AssignExpr.class, x -> x.getTarget() instanceof NameExpr t
-                && t.getNameAsString().equals(name)).isEmpty()) {
+                && t.getNameAsString().equals(name) && Declarations.refersTo(t, name, scope)).isEmpty()) {
             return Val.unknown("変数 " + name + " に値を入れ直しているので、値が決まりません。");
         }
         Expression first = local.flatMap(VariableDeclarator::getInitializer).map(VariableTracer::unwrap).orElse(null);
@@ -1098,7 +1098,8 @@ public final class VariableTracer {
         String setter = "set" + Character.toUpperCase(key.charAt(0)) + key.substring(1);
         // ラムダ式の中の呼び出しは、いつ動くか分からないので、あとに書いた書き込みも届くものとする
         boolean later = deferred(call, scope) != null;
-        for (NameExpr u : scope.findAll(NameExpr.class, x -> x.getNameAsString().equals(name) && !x.isDescendantOf(call))) {
+        for (NameExpr u : scope.findAll(NameExpr.class, x -> x.getNameAsString().equals(name) && !x.isDescendantOf(call)
+                && Declarations.refersTo(x, name, scope))) {
             String how = position(u) >= callAt && !later && !inSameLoop(u, call, scope) ? null
                     : changedBy(u, key, setter, typeName);
             if (how != null) {
@@ -1111,7 +1112,7 @@ public final class VariableTracer {
         List<Expression> anytime = new ArrayList<>();
         for (Node x : scope.findAll(Node.class, y -> y instanceof MethodCallExpr || y instanceof AssignExpr
                 || y instanceof com.github.javaparser.ast.expr.ObjectCreationExpr)) {
-            if (x == call || call.isDescendantOf(x)) {
+            if (x == call || call.isDescendantOf(x) || !Declarations.refersTo(x, name, scope)) {
                 continue;
             }
             // mapper の呼び出しよりあとの書き込みは、同じループの中なら次の回の呼び出しに届く
@@ -1549,10 +1550,10 @@ public final class VariableTracer {
             VariableDeclarator v = local.get();
             Node scope = scopeOf(v);
             List<AssignExpr> assigns = scope.findAll(AssignExpr.class, a -> a.getTarget() instanceof NameExpr t
-                    && t.getNameAsString().equals(name));
+                    && t.getNameAsString().equals(name) && Declarations.refersTo(t, name, scope));
             boolean modified = assigns.stream().anyMatch(a -> a.getOperator() != AssignExpr.Operator.ASSIGN)
                     || !scope.findAll(UnaryExpr.class, u -> u.getExpression() instanceof NameExpr t
-                    && t.getNameAsString().equals(name) && INCREMENTS.contains(u.getOperator())).isEmpty();
+                    && t.getNameAsString().equals(name) && Declarations.refersTo(t, name, scope) && INCREMENTS.contains(u.getOperator())).isEmpty();
             if (modified) {
                 return Val.unknown("ローカル変数 " + name + " に += などで値を足しているので、値が決まりません。");
             }
@@ -1602,10 +1603,10 @@ public final class VariableTracer {
     private Val parameterValue(NameExpr n, String name, CallableDeclaration<?> cd) {
         Val unchanged = new Val(Kind.PARAMETER, List.of(), name, false, "", 0);
         List<AssignExpr> assigns = cd.findAll(AssignExpr.class, a -> a.getTarget() instanceof NameExpr t
-                && t.getNameAsString().equals(name));
+                && t.getNameAsString().equals(name) && Declarations.refersTo(t, name, cd));
         if (assigns.stream().anyMatch(a -> a.getOperator() != AssignExpr.Operator.ASSIGN)
                 || !cd.findAll(UnaryExpr.class, u -> u.getExpression() instanceof NameExpr t
-                && t.getNameAsString().equals(name) && INCREMENTS.contains(u.getOperator())).isEmpty()) {
+                && t.getNameAsString().equals(name) && Declarations.refersTo(t, name, cd) && INCREMENTS.contains(u.getOperator())).isEmpty()) {
             return Val.unknown("引数 " + name + " に += などで値を足しているので、値が決まりません。");
         }
         if (assigns.isEmpty()) {

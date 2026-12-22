@@ -357,7 +357,7 @@ public final class JpaQueryReader {
                 variants.add(toSql(other, nativeQuery, null, file, notes, false, more));
                 variants.addAll(more);
             }
-            notes.add(ExprEvaluator.ifBranchesNote(variants.size()));
+            notes.add(evaluator.ifBranchesNote(variants.size()));
             s = new ResolvedStatement(s.file(), s.relativePath(), s.namespace(), s.id(), s.type(), s.databaseId(),
                     s.source(), s.startLine(), s.endLine(), new SqlResolver.Resolved(s.resolved().annotated(),
                     s.resolved().plain(), variants), s.raw(), notes);

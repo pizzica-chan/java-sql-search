@@ -83,4 +83,80 @@ class ProviderBranchesTest {
                   return "SELECT * FROM a WHERE " + w.stream().collect(Collectors.joining(" AND ")); }""");
         assertEquals("SELECT * FROM a WHERE x = 1 AND y = 2", s.plainSql());
     }
+
+    private String sql(String body) throws Exception {
+        return load(body).plainSql();
+    }
+
+    /** 引数の数の同じオーバーロードは、渡した値の型で選ぶ。型で決まらないときは、どれも読む */
+    @Test
+    void overloadedHelpers() throws Exception {
+        String helpers = """
+                private void add(StringBuilder x, String v) { x.append(" JOIN b ON b.id = a.id"); }
+                private void add(StringBuilder x, int v) { x.append(" JOIN c ON c.id = a.id"); }
+                static String w(String v) { return "b"; }
+                static String w(long v) { return "c"; }""";
+        String start = "public String q(int k) { StringBuilder sb = new StringBuilder(\"SELECT * FROM a\"); ";
+        assertEquals("[a, c]", tables(start + "add(sb, 1); return sb.toString(); }\n" + helpers));
+        assertEquals("[a, b]", tables(start + "add(sb, \"z\"); return sb.toString(); }\n" + helpers));
+        assertEquals("[a, b, c]", tables(start + "add(sb, Unknown.value()); return sb.toString(); }\n" + helpers));
+        assertEquals("[c]", tables("public String q(int k) { return \"SELECT * FROM \" + w(1L); }\n" + helpers));
+    }
+
+    @Test
+    void clearedAndCutBuilders() throws Exception {
+        assertEquals("SELECT * FROM a", sql("""
+                public String q(int k) { StringBuilder sb = new StringBuilder("SELECT * FROM b"); sb.setLength(0);
+                  sb.append("SELECT * FROM a"); return sb.toString(); }"""));
+        assertEquals("SELECT x FROM a", sql("""
+                public String q(int k) { StringBuilder sb = new StringBuilder("SELECT "); sb.append("x, ");
+                  sb.setLength(sb.length() - 2); sb.append(" FROM a"); return sb.toString(); }"""));
+        assertEquals("[a, b]", tables("""
+                public String q(int k) { StringBuilder sb = new StringBuilder("SELECT * FROM a");
+                  if (k == 1) { sb.setLength(0); sb.append("SELECT * FROM b"); } return sb.toString(); }"""));
+        // if と else の両方で空にしても、そのあとの句は残る
+        assertEquals("[a, b, c]", tables("""
+                public String q(int k) { StringBuilder sb = new StringBuilder("SELECT ");
+                  if (k == 1) { sb.setLength(0); sb.append("SELECT * FROM a"); } else { sb.setLength(0); sb.append("SELECT * FROM b"); }
+                  sb.append(" JOIN c ON c.id = 1"); return sb.toString(); }"""));
+        assertEquals("SELECT * FROM a WHERE x = 1", sql("""
+                public String q(int k) { List<String> w = new ArrayList<>(); w.add("y = 2"); w.clear(); w.add("x = 1");
+                  return "SELECT * FROM a WHERE " + w.stream().collect(Collectors.joining(" AND ")); }"""));
+    }
+
+    /** StringBuilder を渡した先で、入れ直すか空にする */
+    @Test
+    void replacedInHelpers() throws Exception {
+        assertEquals("SELECT * FROM a WHERE x = 1", sql("""
+                public String q(int k) { StringBuilder sb = new StringBuilder("SELECT * FROM a"); add(sb); return sb.toString(); }
+                private void add(StringBuilder x) { x.append(" WHERE x = 1"); x = new StringBuilder(); x.append(" AND y = 2"); }"""));
+        // 空にする側と、しない側で、その前の分かれ道のどの側も読む
+        assertEquals("[a, b, c, d]", tables("""
+                public String q(int k) { StringBuilder sb = new StringBuilder("SELECT * FROM ");
+                  if (k == 1) { sb.append("a"); } else { sb.append("b"); }
+                  reset(sb); return sb.toString(); }
+                private void reset(StringBuilder x) { if (x.length() > 9) { x.setLength(0); x.append("SELECT * FROM c"); }
+                  x.append(" JOIN d ON d.id = 1"); }"""));
+        assertEquals("[a, c]", tables("""
+                public String q(int k) { StringBuilder sb = new StringBuilder("SELECT * FROM a");
+                  try { run(); } catch (RuntimeException e) { reset(sb); } return sb.toString(); }
+                private void run() { }
+                private void reset(StringBuilder x) { x.setLength(0); x.append("SELECT * FROM c"); }"""));
+    }
+
+    /** 分かれ道が多くて打ち切ったときは、残りが入っていないと書く */
+    @Test
+    void tooManyBranches() throws Exception {
+        StringBuilder body = new StringBuilder("public String q(int k) {\n");
+        for (int i = 0; i < 80; i++) {
+            body.append("if (k == ").append(i).append(") return \"SELECT * FROM t").append(i).append("\";\n");
+        }
+        Files.writeString(dir.resolve("P.java"), "import org.apache.ibatis.annotations.*;\npublic interface P {\n"
+                + " @SelectProvider(type = PP.class, method = \"q\") Object q(@Param(\"k\") int k);\n class PP {\n"
+                + body + "return \"SELECT * FROM t\"; }\n } }", StandardCharsets.UTF_8);
+        SqlStatement s = MapperScanner.load(dir, null, true).statements().get(0);
+        assertEquals(64, s.analysis().tables().size());
+        assertTrue(s.notes().stream().anyMatch(n -> n.contains("テーブルと列は入っていません")), s.notes()::toString);
+        assertTrue(s.notes().stream().noneMatch(n -> n.contains("すべてのテーブルと列を解析に含めています")), s.notes()::toString);
+    }
 }

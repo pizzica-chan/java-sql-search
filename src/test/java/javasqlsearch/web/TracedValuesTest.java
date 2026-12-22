@@ -68,4 +68,19 @@ class TracedValuesTest {
     void severalMethodsOnOneLine() throws Exception {
         assertTrue(values(" void f(String s) { m.q(s); } void g(String s) { f(s); }\n void c() { g(\"name\"); }").endsWith("?"));
     }
+
+    /** 自分自身だけが呼ぶメソッドでは、渡している値を候補に入れ、ほかの値もあり得るとする */
+    @Test
+    void onlyRecursiveCalls() throws Exception {
+        assertEquals("[id]?", values(" void f(String s) {\n if (s == null) { f(\"id\"); return; }\n m.q(s);\n }\n"));
+    }
+
+    /** 引数と同じ名前の、無名クラスのフィールドとラムダの引数に入れた値は、引数の値にしない */
+    @Test
+    void sameNameInInnerScopes() throws Exception {
+        String call = " void c() { f(\"name\"); }";
+        assertEquals("[name]", values(" void f(String s) {\n new Object() { String s; void run() { s = \"id\"; } }.run();\n m.q(s);\n }\n" + call));
+        assertEquals("[name]", values(" void f(String s) {\n Runnable r = new Runnable() { public void run() { String s = \"a\"; s = \"id\"; } };\n"
+                + " m.q(s);\n }\n" + call));
+    }
 }

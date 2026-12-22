@@ -592,7 +592,7 @@ public final class JdbcQueryReader {
             variants.add(SqlText.format(v));
         }
         if (variants.size() > 1) {
-            notes.add(ExprEvaluator.ifBranchesNote(variants.size()));
+            notes.add(evaluator.ifBranchesNote(variants.size()));
         }
         add(file, lines, unit, call, idSuffix, variants, notes, out);
     }

@@ -2296,14 +2296,16 @@ async function traceUp(li, s, chain, btn) {
   btn.disabled = false;
   btn.textContent = 'さかのぼるのをやめる';
   const box = el('div', { class: 'var-up' });
-  if (!r.sites.length) {
+  // 自分自身を呼ぶ所（再帰）しか無いときも、外の呼び出し元は見つかっていない
+  if (r.sites.every((x) => x.recursive)) {
     const entry = r.method.entry;
     box.append(el('div', {
       class: 'var-why',
       text: `${r.method.name} の呼び出し元は見つかりません。`
         + (entry ? `このメソッドは${withParticle(entry.kindLabel, 'の')}入口（${entry.label}）です。` : ''),
     }));
-  } else {
+  }
+  if (r.sites.length) {
     box.append(el('ul', { class: 'var-sites' }, ...r.sites.map((x) => renderVarSite(x, chain))));
   }
   li.append(box);
