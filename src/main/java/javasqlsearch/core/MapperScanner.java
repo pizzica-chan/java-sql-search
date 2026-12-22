@@ -33,6 +33,7 @@ import javasqlsearch.javasrc.JdbcQueryReader;
 import javasqlsearch.javasrc.JpaEntities;
 import javasqlsearch.javasrc.JpaQueryReader;
 import javasqlsearch.javasrc.MybatisPlusMethods;
+import javasqlsearch.javasrc.WrapperColumns;
 import javasqlsearch.javasrc.LibraryMappers;
 import javasqlsearch.model.Caller;
 import javasqlsearch.model.LoadResult;
@@ -237,11 +238,25 @@ public final class MapperScanner {
             }
         }
 
+        // MyBatis-Plus の文は、呼び出し元で組み立てている Wrapper の条件の列も読む
+        Map<String, List<Caller>> generatedCallers = new LinkedHashMap<>();
+        for (ResolvedStatement r : resolved) {
+            if (generated.contains(r)) {
+                String fullId = qualify(r.namespace(), r.id());
+                generatedCallers.put(fullId, nested.callers().getOrDefault(fullId, List.of()));
+            }
+        }
+        if (!generatedCallers.isEmpty()) {
+            report.accept("MyBatis-Plus の Wrapper を読み込み中");
+        }
+        Map<String, WrapperColumns.Result> wrappers = new WrapperColumns(sources, library).read(generatedCallers);
+
         report.accept("SQL を構文解析中: " + resolved.size() + " 件");
         List<SqlStatement> statements = resolved.parallelStream()
                 .map(r -> analyze(r, nested.callers().getOrDefault(qualify(r.namespace(), r.id()), List.of()),
                         nested.runBy().getOrDefault(qualify(r.namespace(), r.id()), List.of()),
-                        variables.getOrDefault(r, List.of())))
+                        variables.getOrDefault(r, List.of()),
+                        generated.contains(r) ? wrappers.get(qualify(r.namespace(), r.id())) : null))
                 .toList();
 
         report.accept("読み込み完了");
@@ -280,7 +295,7 @@ public final class MapperScanner {
     }
 
     private static SqlStatement analyze(ResolvedStatement r, List<Caller> callers, List<String> runBy,
-                                        List<SqlVariable> variables) {
+                                        List<SqlVariable> variables, WrapperColumns.Result wrapper) {
         SqlResolver.Resolved sql = r.resolved();
         SqlAnalysis analysis;
         try {
@@ -342,6 +357,13 @@ public final class MapperScanner {
                 notes.add("${...} に呼び出し元が渡す値の組み合わせが多いので（" + MAX_VALUE_SQLS
                         + " 通りを超えます）、どの値も 1 回ずつ入れた SQL だけを解析しました。入れなかった組み合わせのテーブルと列は、テーブルと列の条件の検索、CRUD 表、"
                         + "列の使われ方の表に入っていないことがあります。");
+            }
+        }
+        if (wrapper != null) {
+            SqlAnalysis before = analysis;
+            analysis = withWrapper(analysis, wrapper, r.type(), notes);
+            if (analysis != before) {
+                searchText += "\n" + String.join("\n", wrapper.sqls());
             }
         }
         for (String key : selectKeys(sql.annotated())) {
@@ -490,6 +512,45 @@ public final class MapperScanner {
         }
         return list;
     }
+
+    /** 呼び出し元の Wrapper の条件を付けた SQL のテーブルと列を、文の解析の結果に足す。読んだものと読めなかったものを notes に書く */
+    private static SqlAnalysis withWrapper(SqlAnalysis analysis, WrapperColumns.Result wrapper, String type,
+                                           List<String> notes) {
+        SqlAnalysis out = analysis;
+        int failed = 0;
+        for (String sql : wrapper.sqls()) {
+            try {
+                SqlAnalysis one = SqlAnalyzer.analyze(List.of(sql), sql, type);
+                failed += one.failed();
+                out = merge(out, one);
+            } catch (RuntimeException | StackOverflowError e) {
+                failed++;
+            }
+        }
+        if (!wrapper.sqls().isEmpty()) {
+            notes.add("呼び出し元の Wrapper から読んだ条件の列を、検索、CRUD 表、列の使われ方の表に入れました（"
+                    + wrapper.sqls().size() + " 通り）: " + String.join("; ", wrapper.sqls().stream().limit(MAX_WRAPPER_NOTES)
+                            .toList()) + (wrapper.sqls().size() > MAX_WRAPPER_NOTES ? " など" : ""));
+        }
+        if (failed > 0) {
+            notes.add("呼び出し元の Wrapper の条件を付けた SQL のうち " + failed + " 通りは構文解析できませんでした。"
+                    + "そのテーブルと列は入っていないことがあります。");
+        }
+        List<Caller> unread = wrapper.unread();
+        int at = notes.indexOf(MybatisPlusMethods.WRAPPER_NOTE);
+        if (at >= 0) {
+            notes.remove(at);
+        }
+        if (!unread.isEmpty()) {
+            notes.add("Wrapper の条件の列を読み切れない呼び出しが " + unread.size() + " か所あります（" + String.join("、",
+                    unread.stream().limit(MAX_WRAPPER_NOTES).map(c -> c.relativePath() + ":" + c.line()).toList())
+                    + (unread.size() > MAX_WRAPPER_NOTES ? " など" : "") + "）。その列は入っていません。");
+        }
+        return out;
+    }
+
+    /** 注意に書く、Wrapper の SQL と呼び出し元の数 */
+    private static final int MAX_WRAPPER_NOTES = 5;
 
     /** selectKey の SQL が読むテーブルと列を、文の解析の結果に足す */
     private static SqlAnalysis withSelectKey(SqlAnalysis analysis, String key) {

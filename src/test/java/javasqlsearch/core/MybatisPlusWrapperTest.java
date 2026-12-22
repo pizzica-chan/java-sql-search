@@ -1,0 +1,122 @@
+package javasqlsearch.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import javasqlsearch.model.LoadResult;
+import javasqlsearch.model.SqlStatement;
+import javasqlsearch.search.SearchQuery;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** 呼び出し元で組み立てている Wrapper の条件の列を、BaseMapper から受け継ぐメソッドの文に入れる */
+class MybatisPlusWrapperTest {
+
+    @TempDir
+    Path dir;
+
+    private void write(String name, String text) throws Exception {
+        Files.writeString(dir.resolve(name + ".java"), "package m;\nimport com.baomidou.mybatisplus.annotation.*;\n"
+                + "import com.baomidou.mybatisplus.core.mapper.BaseMapper;\n"
+                + "import com.baomidou.mybatisplus.core.conditions.query.*;\n"
+                + "import com.baomidou.mybatisplus.core.conditions.update.*;\n"
+                + "import com.baomidou.mybatisplus.core.toolkit.Wrappers;\n"
+                + "import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;\nimport java.util.*;\n" + text,
+                StandardCharsets.UTF_8);
+    }
+
+    /** S のメソッドの本体 body で m（UsrMapper）を呼んだときの、method の文 */
+    private SqlStatement load(String method, String body) throws Exception {
+        write("Base", "public class Base { Long id; @TableField(\"mk_by\") String maker; }");
+        write("Usr", "public class Usr extends Base { @TableField(\"usr_name\") String name; Integer age; String mail;"
+                + " Boolean isVip; Integer cnt; @TableLogic Integer del; }");
+        write("Ord", "public class Ord { Long id; Long uid; }");
+        write("Common", "public interface Common<T> extends BaseMapper<T> { }");
+        write("UsrMapper", "public interface UsrMapper extends Common<Usr> { }");
+        write("UsrService", "public class UsrService extends ServiceImpl<UsrMapper, Usr> { }");
+        write("S", "class S { UsrMapper m; UsrService s;\n  void f(int n, LambdaQueryWrapper<Usr> given) {\n    " + body
+                + "\n  }\n  LambdaQueryWrapper<Usr> build(int n) {\n    LambdaQueryWrapper<Usr> w = Wrappers.lambdaQuery();\n"
+                + "    w.eq(n > 0, Usr::getAge, n);\n    return w.orderByAsc(Usr::getId);\n  }\n"
+                + "  void more(LambdaQueryWrapper<Usr> x) { x.isNotNull(Usr::getMaker); }\n}");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        return r.statements().stream().filter(x -> x.fullId().equals("m.UsrMapper." + method)).findFirst().orElseThrow();
+    }
+
+    private static void has(SqlStatement s, String... columns) {
+        for (String c : columns) {
+            String name = c.substring(0, c.indexOf('('));
+            String clause = c.substring(c.indexOf('(') + 1, c.length() - 1);
+            assertTrue(s.analysis().columns().getOrDefault("usr." + name, java.util.Set.of()).stream()
+                    .anyMatch(x -> x.name().equals(clause)), c + " / " + s.analysis().columnsLabel());
+        }
+    }
+
+    private static boolean unread(SqlStatement s) {
+        return s.notes().stream().anyMatch(n -> n.contains("読み切れない"));
+    }
+
+    @Test
+    void chainedConditions() throws Exception {
+        SqlStatement s = load("selectList", """
+                m.selectList(new LambdaQueryWrapper<Usr>().eq(n > 0, Usr::getName, "x").eq(Usr::getIsVip, true)
+                        .and(w -> w.like(Usr::getMail, "a").or().gt(Usr::getCnt, 1)).eq(Usr::getMaker, "y")
+                        .orderByDesc(Usr::getAge));""");
+        has(s, "usr_name(WHERE)", "is_vip(WHERE)", "mail(WHERE)", "cnt(WHERE)", "mk_by(WHERE)", "age(ORDER)", "del(WHERE)");
+        assertTrue(!unread(s), s.notes()::toString);
+        assertTrue(s.notes().stream().anyMatch(n -> n.contains("usr_name = ?")), s.notes()::toString);
+        assertTrue(SearchQuery.compile("where:usr.mail",
+                new SearchQuery.Options(SearchQuery.Mode.ALL, false, false, false, java.util.Set.of("SELECT", "INSERT", "UPDATE", "DELETE"))).matches(s));
+    }
+
+    @Test
+    void stringColumnsAndSqlFragments() throws Exception {
+        SqlStatement s = load("selectList", """
+                m.selectList(new QueryWrapper<Usr>().select("age", "count(*) as c").inSql("id", "select uid from ord")
+                        .apply("length(mail) > {0}", 3).groupBy("age").having("count(cnt) > {0}", 1));""");
+        has(s, "id(WHERE)", "mail(WHERE)", "age(GROUP)", "cnt(HAVING)");
+        assertTrue(s.analysis().tables().containsKey("ord"), s.tables());
+        assertTrue(!unread(s), s.notes()::toString);
+    }
+
+    @Test
+    void variablesAndOwnMethods() throws Exception {
+        SqlStatement s = load("selectList", """
+                LambdaQueryWrapper<Usr> w = build(n);
+                    if (n > 0) { w.like(Usr::getMail, "m"); }
+                    more(w);
+                    m.selectList(w);""");
+        has(s, "age(WHERE)", "id(ORDER)", "mail(WHERE)", "mk_by(WHERE)");
+        assertTrue(!unread(s), s.notes()::toString);
+    }
+
+    @Test
+    void updateDeleteAndService() throws Exception {
+        SqlStatement s = load("update", "m.update(null, new LambdaUpdateWrapper<Usr>().set(Usr::getMail, 1)"
+                + ".setSql(\"cnt = cnt + 1\").eq(Usr::getId, 1));");
+        has(s, "mail(SET)", "cnt(SET)", "id(WHERE)");
+        assertEquals("usr(U)", s.tables());
+        s = load("delete", "s.remove(new QueryWrapper<Usr>().lt(\"age\", 1));");
+        has(s, "age(WHERE)");
+        assertEquals("usr(U)", s.tables());
+        s = load("selectCount", "s.lambdaQuery().eq(Usr::getName, 1).count();");
+        has(s, "usr_name(WHERE)");
+        s = load("update", "s.lambdaUpdate().set(Usr::getMail, 1).eq(Usr::getCnt, 1).update();");
+        has(s, "mail(SET)", "cnt(WHERE)");
+    }
+
+    /** 読めない Wrapper は、呼び出しの場所を注意に出す */
+    @Test
+    void unreadWrappersAreNoted() throws Exception {
+        for (String body : new String[] {"m.selectList(given);", "m.selectList(new QueryWrapper<Usr>(new Usr()));",
+                "m.selectList(new QueryWrapper<Usr>().allEq(Map.of(\"mail\", 1)));",
+                "m.selectList(new QueryWrapper<Usr>().eq(String.valueOf(n), 1));"}) {
+            SqlStatement s = load("selectList", body);
+            assertTrue(s.notes().stream().anyMatch(n -> n.contains("読み切れない") && n.contains("S.java:11")),
+                    body + s.notes());
+        }
+        assertTrue(!unread(load("selectList", "m.selectList(null);")));
+    }
+}

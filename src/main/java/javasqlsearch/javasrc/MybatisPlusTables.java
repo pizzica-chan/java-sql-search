@@ -97,12 +97,15 @@ public final class MybatisPlusTables {
      * @param sets           update の SET に書く式（論理削除の列と、更新しない設定の列を除く）
      * @param deleteSets     論理削除の UPDATE で、一緒に値を入れる列（@TableField の fill が更新のとき）の式
      * @param orderBy        @OrderBy の ORDER BY に書く列と向き。無ければ空文字
+     * @param properties     フィールドの名前（小文字）から列。主キーと論理削除の列も含む
+     * @param classNames     エンティティと、その親クラスの単純名
      * @param notes          列を読み切れなかったこと（親クラスのソースが無い など）
      */
     public record Entity(String name, String table, String idColumn, List<String> columns, List<String> selectColumns,
                          String logicColumn, String logicDelete, String logicNotDelete, String versionColumn,
                          List<String> insertColumns, List<String> sets, List<String> deleteSets,
-                         String orderBy, List<String> notes) {
+                         String orderBy, Map<String, String> properties, Set<String> classNames,
+                         List<String> notes) {
     }
 
     private MybatisPlusTables() {
@@ -290,8 +293,11 @@ public final class MybatisPlusTables {
         List<String> filled = new ArrayList<>();
         TreeMap<Integer, List<String>> orders = new TreeMap<>();
         boolean annotatedLogic = false;
+        Map<String, String> properties = new HashMap<>();
+        Set<String> classNames = new HashSet<>();
         JavaSources.TypeLocation cur = loc.get();
         for (int depth = 0; cur != null && depth < 10; depth++) {
+            classNames.add(cur.type().getNameAsString());
             for (FieldDeclaration f : cur.type().getFields()) {
                 if (f.isStatic() || f.hasModifier(Modifier.Keyword.TRANSIENT)) {
                     continue;
@@ -373,6 +379,7 @@ public final class MybatisPlusTables {
                         continue;
                     }
                     column = column.toLowerCase(Locale.ROOT);
+                    properties.putIfAbsent(field.toLowerCase(Locale.ROOT), column);
                     if (isLogic && logicColumn == null) {
                         logicColumn = column;
                     }
@@ -429,7 +436,7 @@ public final class MybatisPlusTables {
                         .map(c -> c + " = " + updates.getOrDefault(c, "?")).toList(),
                 filled.stream().filter(c -> !c.equals(logic)).map(c -> c + " = " + updates.getOrDefault(c, "?")).toList(),
                 orders.values().stream().flatMap(List::stream).collect(java.util.stream.Collectors.joining(", ")),
-                List.copyOf(notes));
+                Map.copyOf(properties), Set.copyOf(classNames), List.copyOf(notes));
     }
 
     /** 挿入しない設定（insertStrategy か、古いバージョンの strategy が NEVER）と、更新しない設定 */

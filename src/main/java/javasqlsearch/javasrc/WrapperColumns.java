@@ -1,0 +1,673 @@
+package javasqlsearch.javasrc;
+
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.CallableDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
+import com.github.javaparser.ast.expr.CastExpr;
+import com.github.javaparser.ast.expr.ClassExpr;
+import com.github.javaparser.ast.expr.ConditionalExpr;
+import com.github.javaparser.ast.expr.EnclosedExpr;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.LambdaExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
+import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.expr.SuperExpr;
+import com.github.javaparser.ast.expr.ThisExpr;
+import com.github.javaparser.ast.stmt.ReturnStmt;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
+import javasqlsearch.model.Caller;
+
+/**
+ * MyBatis-Plus の文の呼び出し元で組み立てている Wrapper（eq(User::getName, name)、orderByAsc("id") など）から、
+ * 条件、並べ替え、更新の列を読み、その条件を付けた SQL を作る。
+ *
+ * <p>読むのは、呼び出しの引数に書いた式、同じメソッドのローカル変数、同じクラスのメソッドの戻り値。引数で受け取った
+ * Wrapper や、値の決まらない列の名前は読めないので、その呼び出しを {@link Result#unread} に入れる
+ */
+public final class WrapperColumns {
+
+    /**
+     * @param sqls   Wrapper の条件を付けた SQL（同じものは 1 つにする）
+     * @param unread Wrapper を読み切れなかった呼び出し元
+     */
+    public record Result(List<String> sqls, List<Caller> unread) {
+    }
+
+    /** Wrapper から読んだもの。raw の SQL は構文解析できないことがあるので、ほかと分けて SQL にする */
+    record Parts(Set<String> select, Set<String> sets, Set<String> where, Set<String> group, Set<String> order,
+                 Set<String> rawSets, Set<String> rawWhere) {
+        Parts() {
+            this(new LinkedHashSet<>(), new LinkedHashSet<>(), new LinkedHashSet<>(), new LinkedHashSet<>(),
+                    new LinkedHashSet<>(), new LinkedHashSet<>(), new LinkedHashSet<>());
+        }
+
+        boolean isEmpty() {
+            return select.isEmpty() && sets.isEmpty() && where.isEmpty() && group.isEmpty() && order.isEmpty()
+                    && rawSets.isEmpty() && rawWhere.isEmpty();
+        }
+    }
+
+    /** 1 つの列と値を受け取る条件のメソッドと、その条件の書き方（%s は列） */
+    private static final Map<String, String> CONDITIONS = conditions();
+
+    private static Map<String, String> conditions() {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("eq", "%s = ?");
+        m.put("ne", "%s <> ?");
+        m.put("gt", "%s > ?");
+        m.put("ge", "%s >= ?");
+        m.put("lt", "%s < ?");
+        m.put("le", "%s <= ?");
+        for (String like : List.of("like", "likeLeft", "likeRight")) {
+            m.put(like, "%s LIKE ?");
+            m.put("not" + Character.toUpperCase(like.charAt(0)) + like.substring(1), "%s NOT LIKE ?");
+        }
+        m.put("in", "%s IN (?)");
+        m.put("notIn", "%s NOT IN (?)");
+        m.put("between", "%s BETWEEN ? AND ?");
+        m.put("notBetween", "%s NOT BETWEEN ? AND ?");
+        m.put("isNull", "%s IS NULL");
+        m.put("isNotNull", "%s IS NOT NULL");
+        return m;
+    }
+
+    /** 条件の値に副問い合わせの SQL を書くメソッドと、その条件の書き方 */
+    private static final Map<String, String> SUBQUERIES = Map.of("inSql", "%s IN (%s)", "notInSql", "%s NOT IN (%s)",
+            "eqSql", "%s = (%s)", "gtSql", "%s > (%s)", "geSql", "%s >= (%s)", "ltSql", "%s < (%s)", "leSql", "%s <= (%s)");
+    /** SQL の断片を受け取るメソッド */
+    private static final Set<String> RAW = Set.of("apply", "exists", "notExists", "having", "last", "first", "setSql");
+    /** ラムダ式の引数で条件を組み立てるメソッド */
+    private static final Set<String> NESTED = Set.of("and", "or", "nested", "not", "func");
+    /** サービスか mapper から Wrapper を作るメソッド */
+    private static final Set<String> CREATORS = Set.of("query", "lambdaQuery", "ktQuery", "update", "lambdaUpdate",
+            "ktUpdate");
+    /** 列を足さないメソッド */
+    private static final Set<String> NEUTRAL = Set.of("lambda", "clone", "clear", "checkSqlInjection", "comment",
+            "setEntityClass", "build");
+    /** eqIfPresent や eqIfExists のような、自前の Wrapper で値のあるときだけ条件を足すメソッドの終わり */
+    private static final Pattern IF_SUFFIX = Pattern.compile("If[A-Z]\\w*$");
+    /** Wrapper を入れる型の名前 */
+    private static final Pattern WRAPPER_TYPE = Pattern.compile(".*Wrapper\\w*(?:<.*)?", Pattern.DOTALL);
+    /** Wrapper を渡して文を実行するメソッドの名前 */
+    private static final Pattern RUNS = Pattern.compile(
+            "(?i)(select|list|page|count|get|find|update|delete|remove|exist|one|query|save).*");
+    private static final int MAX_DEPTH = 5;
+
+    private final JavaSources sources;
+    private final ExprEvaluator evaluator;
+    private final Map<String, MybatisPlusTables.Entity> entities;
+
+    public WrapperColumns(JavaSources sources, LibraryMappers.Result library) {
+        this.sources = sources;
+        this.evaluator = new ExprEvaluator(sources);
+        this.entities = new LinkedHashMap<>();
+        for (LibraryMappers.LibraryMapper m : library.mappers()) {
+            if (m.entity() != null) {
+                entities.putIfAbsent(m.mapper(), m.entity());
+            }
+        }
+    }
+
+    /**
+     * 文ごとに、呼び出し元の Wrapper を読む。
+     *
+     * @param callers 文（「mapper の完全な名前.メソッド」）から、その呼び出し元。Wrapper を受け取らないメソッドの文は飛ばす
+     */
+    public Map<String, Result> read(Map<String, List<Caller>> callers) {
+        // 同じファイルを何度も構文解析しないように、ファイルごとにまとめる
+        Map<Path, List<Map.Entry<String, Caller>>> byFile = new LinkedHashMap<>();
+        callers.forEach((id, list) -> {
+            int dot = id.lastIndexOf('.');
+            if (dot > 0 && entities.containsKey(id.substring(0, dot))
+                    && MybatisPlusMethods.WRAPPER_METHODS.contains(id.substring(dot + 1))) {
+                list.stream().filter(c -> c.via().isEmpty())
+                        .forEach(c -> byFile.computeIfAbsent(c.file(), k -> new ArrayList<>()).add(Map.entry(id, c)));
+            }
+        });
+        Map<String, Set<String>> mappersAt = new java.util.HashMap<>();
+        byFile.values().forEach(list -> list.forEach(e -> mappersAt.computeIfAbsent(place(e.getValue()), k -> new HashSet<>())
+                .add(e.getKey().substring(0, e.getKey().lastIndexOf('.')))));
+        Map<String, Set<String>> sqls = new LinkedHashMap<>();
+        Map<String, List<Caller>> unread = new LinkedHashMap<>();
+        byFile.forEach((file, list) -> {
+            Map<Integer, List<MethodCallExpr>> calls = new LinkedHashMap<>();
+            CompilationUnit unit;
+            try {
+                unit = sources.parse(file).orElse(null);
+            } catch (RuntimeException | StackOverflowError e) {
+                unit = null;
+            }
+            if (unit != null) {
+                for (MethodCallExpr c : unit.findAll(MethodCallExpr.class)) {
+                    c.getBegin().ifPresent(p -> calls.computeIfAbsent(p.line, k -> new ArrayList<>()).add(c));
+                }
+            }
+            for (Map.Entry<String, Caller> e : list) {
+                String id = e.getKey();
+                String method = id.substring(id.lastIndexOf('.') + 1);
+                MybatisPlusTables.Entity entity = entities.get(id.substring(0, id.lastIndexOf('.')));
+                Reader reader = new Reader(unit, entity, mappersAt.get(place(e.getValue())).size() > 1);
+                try {
+                    calls.getOrDefault(e.getValue().line(), List.of()).forEach(c -> reader.call(c, method));
+                } catch (RuntimeException | StackOverflowError x) {
+                    reader.incomplete = true;
+                }
+                sqls.computeIfAbsent(id, k -> new LinkedHashSet<>())
+                        .addAll(MybatisPlusMethods.wrapperSqls(method, entity, reader.parts));
+                if (unit == null || reader.incomplete) {
+                    unread.computeIfAbsent(id, k -> new ArrayList<>()).add(e.getValue());
+                }
+            }
+        });
+        Map<String, Result> out = new LinkedHashMap<>();
+        sqls.forEach((id, set) -> out.put(id, new Result(List.copyOf(set), unread.getOrDefault(id, List.of()))));
+        return out;
+    }
+
+    private static String place(Caller c) {
+        return c.file() + ":" + c.line();
+    }
+
+    /** 1 つの呼び出し元の Wrapper を読む */
+    private final class Reader {
+        private final CompilationUnit unit;
+        private final MybatisPlusTables.Entity entity;
+        private final Parts parts = new Parts();
+        private boolean incomplete;
+        /** 引数で受け取る Wrapper を、呼んだ側でもう読んだメソッド */
+        private final Set<Node> givenTo = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        /** いくつもの mapper の文を呼ぶ共通の処理か。文字列の列は、エンティティにある列だけを読む */
+        private final boolean common;
+        /** 読み終えた変数とメソッドと呼び出し（同じものを 2 度読まない） */
+        private final Set<Object> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+
+        Reader(CompilationUnit unit, MybatisPlusTables.Entity entity, boolean common) {
+            this.common = common;
+            this.unit = unit;
+            this.entity = entity;
+        }
+
+        /** 呼び出し元の行にある呼び出し。文を実行する呼び出しの引数か、つないだ式の Wrapper を読む */
+        void call(MethodCallExpr call, String method) {
+            String name = call.getNameAsString();
+            if (conditionName(name) && !(MybatisPlusMethods.CHAIN_ENDS.containsKey(name) && call.getScope().isPresent())) {
+                return;
+            }
+            if (MybatisPlusMethods.CHAIN_ENDS.getOrDefault(name, List.of()).contains(method)
+                    && call.getScope().map(this::wrapperLike).orElse(false)) {
+                // userService.lambdaQuery().eq(...).list()
+                wrapper(call.getScope().get(), 0);
+                return;
+            }
+            if (!name.equals(method) && !RUNS.matcher(name).matches()) {
+                return;
+            }
+            for (int i = 0; i < call.getArguments().size(); i++) {
+                Expression arg = call.getArgument(i);
+                if (wrapperLike(arg)) {
+                    wrapper(arg, 0);
+                } else if (i == 0 && arg instanceof MethodReferenceExpr ref && entityReference(ref)) {
+                    // 共通の mapper の selectOne(User::getName, name)。値と列を交互に渡すものもある
+                    call.getArguments().stream().filter(a -> a instanceof MethodReferenceExpr r && entityReference(r))
+                            .forEach(a -> column(a, parts.where, "%s = ?"));
+                } else if (i == 0 && call.getArguments().size() > 1 && string(arg) != null
+                        && entity.properties().containsValue(string(arg).toLowerCase(Locale.ROOT))) {
+                    // 共通の mapper の selectOne("name", name)
+                    parts.where.add(string(arg) + " = ?");
+                }
+            }
+        }
+
+        private boolean conditionName(String name) {
+            String base = IF_SUFFIX.matcher(name).replaceFirst("");
+            return CONDITIONS.containsKey(base) || SUBQUERIES.containsKey(base) || RAW.contains(base)
+                    || NESTED.contains(base) || Set.of("set", "select", "groupBy", "orderBy", "orderByAsc", "orderByDesc")
+                            .contains(base);
+        }
+
+        /** 式が Wrapper か（Wrapper を作る式、条件をつないだ式、Wrapper の型の変数、Wrapper を返す同じクラスのメソッド） */
+        private boolean wrapperLike(Expression e) {
+            e = strip(e);
+            if (e instanceof ConditionalExpr c) {
+                return wrapperLike(c.getThenExpr()) || wrapperLike(c.getElseExpr());
+            }
+            if (e instanceof ObjectCreationExpr o) {
+                return WRAPPER_TYPE.matcher(o.getTypeAsString()).matches();
+            }
+            if (e instanceof NameExpr n) {
+                String type = typeOf(n);
+                return type != null && WRAPPER_TYPE.matcher(type).matches();
+            }
+            if (e instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr) {
+                String type = fieldType(f, f.getNameAsString());
+                return type != null && WRAPPER_TYPE.matcher(type).matches();
+            }
+            if (!(e instanceof MethodCallExpr m)) {
+                return false;
+            }
+            for (Expression x = m; x instanceof MethodCallExpr c; x = c.getScope().map(WrapperColumns::strip).orElse(null)) {
+                Expression scope = c.getScope().map(WrapperColumns::strip).orElse(null);
+                if (CREATORS.contains(c.getNameAsString()) && c.getArguments().stream().allMatch(a -> a instanceof ClassExpr)
+                        || scope instanceof NameExpr n && n.getNameAsString().endsWith("Wrappers")) {
+                    return true;
+                }
+                if (scope == null || scope instanceof ThisExpr || scope instanceof SuperExpr) {
+                    MethodDeclaration own = ownMethod(c);
+                    return own != null && WRAPPER_TYPE.matcher(own.getTypeAsString()).matches();
+                }
+                if (scope instanceof ObjectCreationExpr || scope instanceof NameExpr) {
+                    // QueryBuilder.lambda(User.class).eq(...) のような自前の作り方は、つないだメソッドで見分ける
+                    return wrapperLike(scope) || typeName(scope) && chainCalls(m).stream()
+                            .anyMatch(k -> conditionName(k.getNameAsString()));
+                }
+            }
+            return false;
+        }
+
+        /** Wrapper を作る式を読む */
+        private void wrapper(Expression e, int depth) {
+            e = strip(e);
+            if (depth > MAX_DEPTH) {
+                incomplete = true;
+            } else if (e instanceof ConditionalExpr c) {
+                wrapper(c.getThenExpr(), depth + 1);
+                wrapper(c.getElseExpr(), depth + 1);
+            } else if (e instanceof ObjectCreationExpr o) {
+                created(o.getArguments());
+            } else if (e instanceof NameExpr n) {
+                variable(n, depth);
+            } else if (e instanceof MethodCallExpr m) {
+                chain(m, depth);
+            } else if (!e.isNullLiteralExpr()) {
+                incomplete = true;
+            }
+        }
+
+        /** new QueryWrapper&lt;&gt;(entity) と Wrappers.query(entity) は、値のあるフィールドを条件にするので、列が分からない */
+        private void created(List<Expression> args) {
+            if (args.stream().anyMatch(a -> !(a instanceof ClassExpr) && !a.isNullLiteralExpr())) {
+                incomplete = true;
+            }
+        }
+
+        private void chain(MethodCallExpr m, int depth) {
+            for (Expression x = m; x instanceof MethodCallExpr c; x = c.getScope().map(WrapperColumns::strip).orElse(null)) {
+                Expression scope = c.getScope().map(WrapperColumns::strip).orElse(null);
+                if (CREATORS.contains(c.getNameAsString())
+                        && c.getArguments().stream().allMatch(a -> a instanceof ClassExpr)) {
+                    return;
+                }
+                if (scope == null || scope instanceof ThisExpr || scope instanceof SuperExpr) {
+                    ownWrapper(c, depth);
+                    return;
+                }
+                if (typeName(scope)) {
+                    // Wrappers.lambdaQuery(User.class)、ChainWrappers.lambdaQueryChain(mapper)、QueryBuilder.lambda(User.class)
+                    if (!scope.toString().endsWith("ChainWrappers")) {
+                        created(c.getArguments());
+                    }
+                    return;
+                }
+                condition(c);
+                if (scope instanceof ObjectCreationExpr o) {
+                    if (!o.getTypeAsString().contains("ChainWrapper")) {
+                        created(o.getArguments());
+                    }
+                } else if (scope instanceof NameExpr n) {
+                    String type = typeOf(n);
+                    if (type != null && WRAPPER_TYPE.matcher(type).matches()) {
+                        variable(n, depth);
+                    } else if (!c.getNameAsString().equals("lambda")) {
+                        // userMapper.lambda() のように mapper から作る Wrapper のほかは、分からない
+                        incomplete = true;
+                    }
+                } else if (!(scope instanceof MethodCallExpr)) {
+                    incomplete = true;
+                }
+            }
+        }
+
+        /** 変数に入れた Wrapper。初期値と、同じメソッドの中でその変数に足している条件をすべて読む */
+        private void variable(NameExpr n, int depth) {
+            String name = n.getNameAsString();
+            CallableDeclaration<?> in = n.findAncestor(CallableDeclaration.class).orElse(null);
+            VariableDeclarator local = in == null ? null : Declarations.visibleLocal(in, n, name).orElse(null);
+            if (local == null) {
+                // 引数かフィールドの Wrapper は、ほかの所で組み立てている
+                incomplete |= in == null || !givenTo.contains(in);
+                if (in == null || !seen.add(in)) {
+                    return;
+                }
+            } else {
+                if (!seen.add(local)) {
+                    return;
+                }
+                local.getInitializer().ifPresent(e -> wrapper(e, depth + 1));
+            }
+            built(in, name, depth);
+        }
+
+        /** メソッド in の中で、変数 name の Wrapper に足している条件 */
+        private void built(CallableDeclaration<?> in, String name, int depth) {
+            for (AssignExpr a : in.findAll(AssignExpr.class)) {
+                if (a.getTarget().toString().equals(name) && !name.equals(rootName(a.getValue()))) {
+                    wrapper(a.getValue(), depth + 1);
+                }
+            }
+            for (MethodCallExpr c : in.findAll(MethodCallExpr.class)) {
+                if (name.equals(rootName(c))) {
+                    condition(c);
+                    continue;
+                }
+                for (int i = 0; i < c.getArguments().size(); i++) {
+                    if (c.getArgument(i) instanceof NameExpr arg && arg.getNameAsString().equals(name)) {
+                        passed(c, i, depth);
+                    }
+                }
+            }
+        }
+
+        /** Wrapper の変数を、条件を足すメソッドに渡しているとき。同じクラスのメソッドなら、その中で足す条件を読む */
+        private void passed(MethodCallExpr c, int index, int depth) {
+            MethodDeclaration own = ownMethod(c);
+            if (own != null && index < own.getParameters().size() && depth < MAX_DEPTH) {
+                if (seen.add(own)) {
+                    built(own, own.getParameter(index).getNameAsString(), depth + 1);
+                }
+            } else if (!RUNS.matcher(c.getNameAsString()).matches()) {
+                incomplete = true;
+            }
+        }
+
+        /** 同じクラスの、Wrapper を返すメソッド（buildQueryWrapper(bo)） */
+        private void ownWrapper(MethodCallExpr c, int depth) {
+            MethodDeclaration own = ownMethod(c);
+            if (own == null || own.getBody().isEmpty()) {
+                incomplete = true;
+                return;
+            }
+            if (!seen.add(own)) {
+                return;
+            }
+            // metaQuery(new LambdaQueryWrapper<>()) のように、受け取った Wrapper に条件を足して返すメソッド
+            List<Expression> given = c.getArguments().stream().filter(this::wrapperLike).toList();
+            if (!given.isEmpty()) {
+                givenTo.add(own);
+                given.forEach(e -> wrapper(e, depth + 1));
+            }
+            for (ReturnStmt r : own.findAll(ReturnStmt.class)) {
+                if (r.findAncestor(LambdaExpr.class).filter(own::isAncestorOf).isEmpty()) {
+                    r.getExpression().ifPresent(e -> wrapper(e, depth + 1));
+                }
+            }
+        }
+
+        /** Wrapper に条件や列を足す 1 つの呼び出し */
+        private void condition(MethodCallExpr c) {
+            if (!seen.add(c)) {
+                return;
+            }
+            String name = IF_SUFFIX.matcher(c.getNameAsString()).replaceFirst("");
+            List<Expression> args = c.getArguments();
+            if (CONDITIONS.containsKey(name)) {
+                single(args, parts.where, CONDITIONS.get(name));
+            } else if (SUBQUERIES.containsKey(name)) {
+                String sql = args.isEmpty() ? null : string(args.get(args.size() - 1));
+                String column = args.size() < 2 ? null : columnName(args.get(args.size() - 2));
+                if (sql == null || column == null) {
+                    incomplete = true;
+                }
+                if (column != null) {
+                    parts.rawWhere.add(String.format(SUBQUERIES.get(name), column, sql == null ? "?" : sql));
+                }
+            } else if (name.equals("set") || name.equals("setIncrBy") || name.equals("setDecrBy")) {
+                single(args, parts.sets, name.equals("set") ? "%s = ?" : "%1$s = %1$s + ?");
+            } else if (name.equals("select")) {
+                several(args, parts.select, "%s");
+            } else if (name.startsWith("select")) {
+                // mybatis-plus-join の selectAs(User::getName, "n") と selectFunc("count(%s)", arg -> arg.accept(User::getId), "c")
+                List<MethodReferenceExpr> refs = c.getArguments().stream()
+                        .flatMap(a -> a.findAll(MethodReferenceExpr.class).stream()).toList();
+                refs.forEach(a -> column(a, parts.select, "%s"));
+                incomplete |= refs.isEmpty();
+            } else if (name.equals("groupBy")) {
+                several(args, parts.group, "%s");
+            } else if (name.startsWith("orderBy")) {
+                several(args, parts.order, name.endsWith("Desc") ? "%s DESC" : "%s");
+            } else if (RAW.contains(name)) {
+                raw(name, args);
+            } else if (NESTED.contains(name)) {
+                nested(args);
+            } else if (!NEUTRAL.contains(name) && !MybatisPlusMethods.CHAIN_ENDS.containsKey(name)) {
+                List<Expression> refs = args.stream().filter(a -> a instanceof MethodReferenceExpr).toList();
+                refs.forEach(a -> column(a, parts.where, "%s = ?"));
+                if (refs.isEmpty() && !name.startsWith("get") && !name.startsWith("is")) {
+                    // allEq(map)、setEntity(user) と、自前の Wrapper のメソッド
+                    incomplete = true;
+                }
+            }
+        }
+
+        /** 先頭か、条件の真偽値の次の引数に書いた 1 つの列 */
+        private void single(List<Expression> args, Set<String> out, String format) {
+            for (int i = 0; i < Math.min(2, args.size()); i++) {
+                if (column(args.get(i), out, format)) {
+                    return;
+                }
+            }
+            incomplete = true;
+        }
+
+        /** 並べて書いた列。List.of(...) に入れた列も読む */
+        private void several(List<Expression> args, Set<String> out, String format) {
+            boolean found = args.isEmpty();
+            for (Expression a : args) {
+                if (a instanceof MethodCallExpr list && list.getScope().map(Node::toString).orElse("")
+                        .matches("List|Arrays|Set|Lists|Collections")) {
+                    several(list.getArguments(), out, format);
+                    found = true;
+                } else {
+                    found |= column(a, out, format);
+                }
+            }
+            incomplete |= !found;
+        }
+
+        private boolean column(Expression e, Set<String> out, String format) {
+            if (e instanceof MethodReferenceExpr ref && !entityReference(ref)) {
+                // ほかのエンティティの列（結合する Wrapper）は、文のテーブルの列にしない
+                incomplete = true;
+                return true;
+            }
+            String column = columnName(e);
+            if (column == null || column.isBlank()) {
+                return false;
+            }
+            if (common && !(e instanceof MethodReferenceExpr)
+                    && !entity.properties().containsValue(column.toLowerCase(Locale.ROOT))) {
+                incomplete = true;
+                return true;
+            }
+            // "id, name" のように、いくつもの列を 1 つの文字列に書いたもの
+            for (String c : format.contains("?") || column.contains("(") ? new String[] {column} : column.split(",")) {
+                out.add(String.format(format, c.trim()));
+            }
+            return true;
+        }
+
+        /** User::getName か、文字列で書いた列の名前。分からなければ null */
+        private String columnName(Expression e) {
+            if (!(e instanceof MethodReferenceExpr ref)) {
+                return string(e);
+            }
+            if (!entityReference(ref)) {
+                return null;
+            }
+            String getter = ref.getIdentifier();
+            String property = getter.startsWith("get") ? getter.substring(3)
+                    : getter.startsWith("is") ? getter.substring(2) : getter;
+            for (String p : new String[] {property, "is" + property, getter}) {
+                String column = entity.properties().get(p.toLowerCase(Locale.ROOT));
+                if (column != null) {
+                    return column;
+                }
+            }
+            return null;
+        }
+
+        /** エンティティか、その親クラスのメソッドの参照か */
+        private boolean entityReference(MethodReferenceExpr ref) {
+            String type = ref.getScope().toString().replaceFirst("<.*", "");
+            return entity.classNames().contains(type.substring(type.lastIndexOf('.') + 1));
+        }
+
+        /** 文字列の値。値が決まらなければ null */
+        private String string(Expression e) {
+            if (e.isBooleanLiteralExpr() || e.isNullLiteralExpr() || e.isLambdaExpr() || e.isIntegerLiteralExpr()
+                    || e.isLongLiteralExpr() || e instanceof MethodReferenceExpr || e instanceof ObjectCreationExpr) {
+                return null;
+            }
+            TypeDeclaration<?> type = e.findAncestor(TypeDeclaration.class).orElse(null);
+            String value = evaluator.eval(e, new ExprEvaluator.Ctx(unit, type,
+                    e.findAncestor(MethodDeclaration.class).orElse(null)));
+            return value == null || value.contains("${") ? null : value.trim();
+        }
+
+        private void raw(String name, List<Expression> args) {
+            String sql = null;
+            for (int i = 0; i < Math.min(2, args.size()) && sql == null; i++) {
+                sql = string(args.get(i));
+            }
+            if (sql == null) {
+                incomplete |= !args.isEmpty();
+                return;
+            }
+            // apply("date(created) = {0}", day) の {0} は値になる
+            sql = sql.replaceAll("\\{\\d+[^}]*}", "?");
+            switch (name) {
+                case "setSql" -> parts.rawSets.add(sql);
+                case "exists" -> parts.rawWhere.add("EXISTS (" + sql + ")");
+                case "notExists" -> parts.rawWhere.add("NOT EXISTS (" + sql + ")");
+                case "apply" -> parts.rawWhere.add(sql);
+                case "having" -> parts.rawWhere.add("1 = 1 HAVING " + sql);
+                case "last" -> parts.rawWhere.add("1 = 1 " + sql);
+                default -> {
+                }
+            }
+        }
+
+        /** and(w -&gt; w.eq(...).or().like(...)) */
+        private void nested(List<Expression> args) {
+            for (Expression a : args) {
+                if (a instanceof LambdaExpr l) {
+                    Set<String> names = new HashSet<>();
+                    for (Parameter p : l.getParameters()) {
+                        names.add(p.getNameAsString());
+                    }
+                    for (MethodCallExpr c : l.findAll(MethodCallExpr.class)) {
+                        if (names.contains(rootName(c))) {
+                            condition(c);
+                        } else if (c.getArguments().stream().anyMatch(x -> x instanceof NameExpr n
+                                && names.contains(n.getNameAsString()))) {
+                            incomplete = true;
+                        }
+                    }
+                } else if (a instanceof MethodReferenceExpr || a instanceof NameExpr && args.size() == 1) {
+                    incomplete = true;
+                }
+            }
+        }
+
+        /** 受け手を書かずに（this か super で）呼んだ、同じクラスのメソッド */
+        private MethodDeclaration ownMethod(MethodCallExpr c) {
+            Expression scope = c.getScope().orElse(null);
+            if (scope != null && !(scope instanceof ThisExpr)) {
+                return null;
+            }
+            for (Optional<TypeDeclaration> t = c.findAncestor(TypeDeclaration.class); t.isPresent();
+                    t = t.get().findAncestor(TypeDeclaration.class)) {
+                for (Object m : t.get().getMethodsByName(c.getNameAsString())) {
+                    if (((MethodDeclaration) m).getParameters().size() == c.getArguments().size()) {
+                        return (MethodDeclaration) m;
+                    }
+                }
+            }
+            return null;
+        }
+
+        /** 変数の宣言の型。var なら、初期値が Wrapper なら Wrapper とする。見つからなければ null */
+        private String typeOf(NameExpr n) {
+            String name = n.getNameAsString();
+            CallableDeclaration<?> in = n.findAncestor(CallableDeclaration.class).orElse(null);
+            VariableDeclarator local = in == null ? null : Declarations.visibleLocal(in, n, name).orElse(null);
+            if (local != null) {
+                return !local.getType().isVarType() ? local.getTypeAsString()
+                        : local.getInitializer().filter(e -> !e.equals(n) && wrapperLike(e)).isPresent() ? "Wrapper" : "var";
+            }
+            if (in != null) {
+                for (Parameter p : in.getParameters()) {
+                    if (p.getNameAsString().equals(name)) {
+                        return p.getTypeAsString();
+                    }
+                }
+            }
+            return fieldType(n, name);
+        }
+
+        private String fieldType(Node at, String name) {
+            return at.findAncestor(TypeDeclaration.class).flatMap(t -> ((TypeDeclaration<?>) t).getFieldByName(name))
+                    .flatMap(f -> f.getVariables().stream().filter(v -> v.getNameAsString().equals(name)).findFirst())
+                    .map(VariableDeclarator::getTypeAsString).orElse(null);
+        }
+
+        /** 変数ではなくクラスの名前（Wrappers、QueryBuilder）か */
+        private boolean typeName(Expression e) {
+            String s = e.toString();
+            String last = s.substring(s.lastIndexOf('.') + 1);
+            return (e instanceof NameExpr || e instanceof FieldAccessExpr) && !last.isEmpty()
+                    && Character.isUpperCase(last.charAt(0)) && !(e instanceof NameExpr n && typeOf(n) != null);
+        }
+    }
+
+    private static List<MethodCallExpr> chainCalls(MethodCallExpr m) {
+        List<MethodCallExpr> out = new ArrayList<>();
+        for (Expression x = m; x instanceof MethodCallExpr c; x = c.getScope().map(WrapperColumns::strip).orElse(null)) {
+            out.add(c);
+        }
+        return out;
+    }
+
+    /** つないだ式のつなぎ始めの変数の名前。変数でなければ null */
+    private static String rootName(Expression e) {
+        Expression x = strip(e);
+        while (x instanceof MethodCallExpr c && c.getScope().isPresent()) {
+            x = strip(c.getScope().get());
+        }
+        return x instanceof NameExpr n ? n.getNameAsString() : null;
+    }
+
+    private static Expression strip(Expression e) {
+        while (e instanceof EnclosedExpr || e instanceof CastExpr) {
+            e = e instanceof EnclosedExpr en ? en.getInner() : ((CastExpr) e).getExpression();
+        }
+        return e;
+    }
+}

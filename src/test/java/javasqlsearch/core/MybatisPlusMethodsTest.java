@@ -253,8 +253,8 @@ class MybatisPlusMethodsTest {
                 .map(c -> c.method()).toList().toString());
         assertEquals("[PurchaseService.show]", statement("m.PurchaseMapper.selectById").callers().stream()
                 .map(c -> c.method()).toList().toString());
-        assertTrue(statement("m.ItemMapper.selectCount").notes()
-                .contains("Wrapper で組み立てる条件（eq や like など）の列は入っていません。"));
+        // Wrapper を渡していないと分かる呼び出しだけなら、Wrapper の条件の注意を出さない
+        assertTrue(statement("m.ItemMapper.selectCount").notes().stream().noneMatch(n -> n.contains("Wrapper")));
     }
 
     @Test

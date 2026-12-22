@@ -1233,3 +1233,21 @@
     - `IdType.AUTO` の主キーを INSERT の列に入れること。値を渡せば列に入るので、入れたままにする
     - Wrapper に書いた条件の列。前から注意に出している
     - `insertOrUpdate` は、この比較では行のある場合の SELECT しか実行されず、INSERT と UPDATE を確かめていない
+
+## 2026-12-22 MyBatis-Plus の Wrapper の列と、残りの比較（6a1a0b9 のあと）
+
+- 観点: 前の節で残した、Wrapper の条件の列、`insertOrUpdate`、Spring Data R2DBC
+- 範囲: 画面と、mybatis-plus-join の `selectJoinList` などの文は対象外
+  - `WrapperColumns`: Wrapper の書き方 27 とおりを MyBatis-Plus 3.5.12 で実行し、SQL の列と比べた。芋道と RuoYi-Vue-Plus で、読み切れない呼び出しを調べた
+  - `insertOrUpdate` を、行の無い場合とある場合で実行した。Spring Data R2DBC 3.4.1 のメソッド 17 とおりを比べた
+  - `SqlAnalyzer`: 列の名前になりうる語 約 230 を、SELECT、WHERE、UPDATE、INSERT に書いて解析した
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 見つけたもの 3 件。すべて直した
+  - Wrapper の条件、並べ替え、更新の列が、注意に出るだけで検索と表に入っていなかった。呼び出し元の Wrapper から読んで入れる（`WrapperColumns`、`MapperScanner`、`MybatisPlusWrapperTest`）。芋道では 2,023 の文に列が入り、読み切れない呼び出しは 58 か所だった。比べた 27 とおりで、注意なしに欠けた列は無かった
+  - `uuid` や `number` という名前の列を SELECT や WHERE に書いた文が構文解析に失敗し、列がすべて落ちていた。解析のライブラリが型の名前として読むため。XML の文も同じだった（`SqlAnalyzer`、`SqlAnalyzerTest`）
+  - 前の節で足した `@Version` の条件が、R2DBC の `delete` にも付いていた（`SpringDataMethods`）。`insertOrUpdate` と、R2DBC のほかのメソッドに漏れは無かった
+  - 芋道の読み込みの時間は 95 秒前後のままだった
+  - 直さないもの:
+    - 引数で受け取った Wrapper を、呼んだ側までたどること。場所を注意に出す
+    - `update(null, wrapper)` でも、エンティティのすべての列を更新する列の候補に残すこと。エンティティを渡す呼び出しと同じ文にまとめているため
+    - `select`、`check`、`foreign` のような SQL の予約語を、引用符なしで列の名前に書いた文

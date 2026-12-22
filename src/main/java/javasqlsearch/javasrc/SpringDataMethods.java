@@ -359,7 +359,7 @@ public final class SpringDataMethods {
             case "count", "exists" -> sqls.add("SELECT COUNT(*) FROM " + t + " x");
             case "deleteById", "delete", "deleteAllById", "deleteAll" -> {
                 sqls.addAll(aggregateDeletes(parts));
-                String version = method.equals("delete") ? version(e, t, entities) : "";
+                String version = aggregate && method.equals("delete") ? version(e, t, entities) : "";
                 sqls.add("DELETE FROM " + t + " WHERE " + byId + version);
                 if (!parts.isEmpty()) {
                     sqls.add("SELECT x." + ids.get(0) + " FROM " + t + " x WHERE " + byIdAliased + " FOR UPDATE");

@@ -37,6 +37,22 @@ class SqlAnalyzerTest {
         assertEquals(List.of(), analyze("SELECT seq.nextval FROM dual", "SELECT").routines());
     }
 
+    /** 構文解析のライブラリが型の名前や句の語として読む語を、列の名前に書いたもの */
+    @Test
+    void columnsNamedLikeTypes() {
+        SqlAnalysis a = analyze("SELECT id, uuid, u.number AS uuid, CAST(price AS DECIMAL(10, 2)) FROM users u"
+                + " WHERE uuid = #{uuid} AND number > 1 AND memo = 'uuid' ORDER BY uuid", "SELECT");
+        assertTrue(a.parsed(), a.error());
+        assertEquals("", a.error());
+        assertEquals(EnumSet.of(Clause.SELECT, Clause.WHERE, Clause.ORDER), a.columns().get("users.uuid"));
+        assertEquals(EnumSet.of(Clause.SELECT, Clause.WHERE), a.columns().get("users.number"));
+        assertTrue(a.columns().containsKey("users.price"), a.columnsLabel());
+        SqlAnalysis window = analyze("SELECT uuid, SUM(a) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"
+                + " FROM ${table}", "SELECT");
+        assertTrue(window.parsed(), window.error());
+        assertTrue(window.columns().containsKey("${table}.uuid"), window.columnsLabel());
+    }
+
     @Test
     void joinsAndSubqueriesAreRead() {
         SqlAnalysis a = analyze("SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id "

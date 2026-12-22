@@ -186,7 +186,48 @@ public final class SqlAnalyzer {
     private static final Pattern JDBC_CALL = Pattern.compile(
             "(?is)\\s*\\{\\s*(?:\\?\\s*=\\s*)?call\\s+(.*?)\\s*}\\s*;?\\s*");
 
+    /**
+     * 構文解析が型の名前や句の語として読み、列の名前に書くと失敗する語（SELECT id, uuid FROM t）。文字列、引用符で囲んだ名前、
+     * コメントの中と、:: と . と #{ のあと、( の前のものは除く
+     */
+    private static final Pattern NAMES_READ_AS_KEYWORDS = Pattern.compile(
+            "'(?:[^']|'')*'|\"[^\"]*\"|`[^`]*`|--[^\\n]*|/\\*.*?\\*/|[#$]\\{[^}]*}"
+                    + "|(\\bAS\\s+)?(?<![\\w.$:@])(uuid|number|current|prior|import|pivot|unpivot|nocycle|window|tablesample"
+                    + "|double|precision|real|decimal|integer)(?![\\w$])(?!\\s*\\()(?!\\s+ROW\\b)",
+            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
     private static Parsed parse(String sql) throws Exception {
+        try {
+            return parseAsWritten(sql);
+        } catch (Exception e) {
+            // 失敗したときだけ、これらの語を仮の名前にして読み直す。CAST(x AS DECIMAL) の型は変えずに試し、
+            // だめなら SELECT x AS uuid の別名も変える
+            for (boolean aliases : new boolean[] {false, true}) {
+                Map<String, String> names = new HashMap<>();
+                String renamed = NAMES_READ_AS_KEYWORDS.matcher(sql).replaceAll(m -> {
+                    if (m.group(2) == null || m.group(1) != null && !aliases) {
+                        return Matcher.quoteReplacement(m.group());
+                    }
+                    // ${...} の仮の名前と重ならないように、大きい番号にする
+                    String name = "__MBV" + (900_000 + names.size()) + "__";
+                    names.put(name, m.group(2));
+                    return (m.group(1) == null ? "" : m.group(1)) + name;
+                });
+                if (!names.isEmpty()) {
+                    try {
+                        Parsed p = parseAsWritten(renamed);
+                        names.putAll(p.placeholders());
+                        return new Parsed(p.statements(), names);
+                    } catch (Exception ignored) {
+                        // もとの SQL のエラーを出す
+                    }
+                }
+            }
+            throw e;
+        }
+    }
+
+    private static Parsed parseAsWritten(String sql) throws Exception {
         // <select>${sql}</select> のように、SQL の全体を ${...} で受け取る文
         if (DOLLAR_PARAM.matcher(sql).replaceAll("").isBlank()) {
             throw new IllegalArgumentException("SQL の全体が値の分からない ${...} なので、構文解析できません");

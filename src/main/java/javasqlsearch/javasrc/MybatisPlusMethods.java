@@ -104,7 +104,8 @@ public final class MybatisPlusMethods {
      */
     public static final String CHAIN_WRAPPER_SUFFIX = "ChainWrapper";
 
-    private static final String WRAPPER_NOTE = "Wrapper で組み立てる条件（eq や like など）の列は入っていません。";
+    /** 呼び出し元の Wrapper を読めたときは、{@link WrapperColumns} で読んだ列の注意に置き換える */
+    public static final String WRAPPER_NOTE = "Wrapper で組み立てる条件（eq や like など）と set の列は入っていません。";
     private static final String MAP_NOTE = "Map のキーで決める条件の列は入っていません。";
 
     private MybatisPlusMethods() {
@@ -180,8 +181,7 @@ public final class MybatisPlusMethods {
     static Query query(String method, MybatisPlusTables.Entity e) {
         String t = e.table();
         String id = e.idColumn();
-        String logic = e.logicColumn() == null ? null : e.logicColumn()
-                + (e.logicNotDelete().equalsIgnoreCase("null") ? " IS NULL" : " = " + e.logicNotDelete());
+        String logic = e.logicColumn() == null ? null : logicCondition(e);
         List<String> notes = new ArrayList<>();
         if (e.logicColumn() != null && (method.startsWith("delete") || method.startsWith("select")
                 || method.startsWith("update") || method.equals("exists"))) {
@@ -231,8 +231,8 @@ public final class MybatisPlusMethods {
                 if (sets(e).isEmpty()) {
                     return null;
                 }
-                notes.add("値が null のフィールドの列は、MyBatis-Plus が SQL から外します。"
-                        + "UpdateWrapper の set で足す列と、" + WRAPPER_NOTE);
+                notes.add("値が null のフィールドの列は、MyBatis-Plus が SQL から外します。");
+                notes.add(WRAPPER_NOTE);
                 if (e.versionColumn() != null) {
                     notes.add("楽観ロック（" + e.versionColumn() + "）の条件を足しています。エンティティを渡さないときと、"
                             + "OptimisticLockerInnerInterceptor を設定していないときは、この条件は付きません。");
@@ -264,6 +264,43 @@ public final class MybatisPlusMethods {
                 return new Query(List.of(select(e, where(cond, logic) + order)), notes);
             }
         }
+    }
+
+    /** 呼び出し元の Wrapper から読んだ条件を付けて、MyBatis-Plus が実行する SQL。読んだものが無ければ空 */
+    static List<String> wrapperSqls(String method, MybatisPlusTables.Entity e, WrapperColumns.Parts p) {
+        if (p.isEmpty()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        if (!(p.select().isEmpty() && p.sets().isEmpty() && p.where().isEmpty() && p.group().isEmpty()
+                && p.order().isEmpty())) {
+            out.add(wrapperSql(method, e, p.select(), p.sets(), p.where(), p.group(), p.order()));
+        }
+        // SQL の断片は構文解析できないことがあるので、1 つずつ別の SQL にする
+        p.rawWhere().forEach(raw -> out.add(wrapperSql(method, e, Set.of(), Set.of(), Set.of(raw), Set.of(), Set.of())));
+        p.rawSets().forEach(raw -> out.add(wrapperSql(method, e, Set.of(), Set.of(raw), Set.of(), Set.of(), Set.of())));
+        return out;
+    }
+
+    private static String wrapperSql(String method, MybatisPlusTables.Entity e, Set<String> select, Set<String> sets,
+                                     Set<String> where, Set<String> group, Set<String> order) {
+        String logic = e.logicColumn() == null ? null : logicCondition(e);
+        String tail = where(where.isEmpty() ? null : (logic == null ? "" : logic + " AND ") + String.join(" AND ", where),
+                where.isEmpty() ? logic : null)
+                + (group.isEmpty() ? "" : " GROUP BY " + String.join(", ", group))
+                + (order.isEmpty() ? "" : " ORDER BY " + String.join(", ", order));
+        return switch (method) {
+            case "delete" -> e.logicColumn() == null ? "DELETE FROM " + e.table() + tail
+                    : "UPDATE " + e.table() + " SET " + e.logicColumn() + " = " + e.logicDelete() + tail;
+            case "update" -> "UPDATE " + e.table() + " SET " + (sets.isEmpty() ? sets(e) : String.join(", ", sets)) + tail;
+            case "selectCount", "exists" -> "SELECT COUNT(*) FROM " + e.table() + tail;
+            default -> select.isEmpty() ? select(e, tail)
+                    : "SELECT " + String.join(", ", select) + " FROM " + e.table() + tail;
+        };
+    }
+
+    private static String logicCondition(MybatisPlusTables.Entity e) {
+        return e.logicColumn() + (e.logicNotDelete().equalsIgnoreCase("null") ? " IS NULL" : " = " + e.logicNotDelete());
     }
 
     /** 主キーで探すメソッドの条件。主キーで探さないメソッドは null、主キーの無いエンティティでも null */
