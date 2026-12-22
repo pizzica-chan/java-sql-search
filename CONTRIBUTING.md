@@ -20,6 +20,7 @@
 | ほかのファイルに書いた型の、メソッドの戻り値、フィールド、レコードの成分の型（型引数を含む） | `javasrc.MemberTypes`。`Declarations` が使う。構文木を残さずに型の名前だけを覚えるので、多くのファイルから引いてよい |
 | 引数の数の同じオーバーロードを、渡した値の型で絞る | `javasrc.Overloads`。`Declarations` と `MemberTypes` の両方から使う |
 | フィールドに入れて、あとで呼ぶ関数（ラムダ、メソッド参照、無名クラス）が、どのフィールドかどのメソッドの引数に入るか | `javasrc.Callbacks`。引数からフィールドへのつながりは `CallGraph.resolveFunctions` がたどる |
+| 数と文字のリテラルを文字列につないだときの形（`10L` は `10`、`1e3` は `1000.0`） | `javasrc.Numbers`。`${...}` の値と、アノテーションと Provider の SQL の両方から使う |
 | enum の定数のフィールドに入る値を書いた式（`Sort.NAME.column`、`Sort.NAME.getColumn()`） | `javasrc.EnumFields`。`${...}` の値と Provider の SQL の両方から使う |
 | 継承するだけで文を作るライブラリ（MyBatis-Plus など） | `javasrc.Library`。ライブラリを足すときは 1 行足す |
 | MyBatis-Plus がエンティティから作るテーブル名と列の名前（`@TableId`、`@TableField`、`@TableLogic`、`@Version`） | 規則は `javasrc.MybatisPlusTables`、設定ファイルの読み取りは `core.MybatisPlusConfig` |

@@ -217,8 +217,12 @@ final class ExprEvaluator {
         if (e instanceof CharLiteralExpr c) {
             return String.valueOf(c.asChar());
         }
+        if (e instanceof com.github.javaparser.ast.expr.UnaryExpr && Numbers.text(e) != null) {
+            return Numbers.text(e);
+        }
         if (e instanceof LiteralStringValueExpr l) {
-            return l.getValue();
+            String number = Numbers.text(e);
+            return number != null ? number : l.getValue();
         }
         if (e instanceof BooleanLiteralExpr b) {
             return String.valueOf(b.getValue());
@@ -230,9 +234,13 @@ final class ExprEvaluator {
             return eval(en.getInner(), ctx);
         }
         if (e instanceof CastExpr c) {
-            return eval(c.getExpression(), ctx);
+            return Numbers.changes(c) ? unknown(e) : eval(c.getExpression(), ctx);
         }
         if (e instanceof BinaryExpr b && b.getOperator() == BinaryExpr.Operator.PLUS) {
+            Long sum = Numbers.sum(b);
+            if (sum != null) {
+                return String.valueOf(sum);
+            }
             return eval(b.getLeft(), ctx) + eval(b.getRight(), ctx);
         }
         if (e instanceof ConditionalExpr c) {

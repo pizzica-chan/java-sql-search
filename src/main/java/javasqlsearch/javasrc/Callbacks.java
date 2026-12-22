@@ -299,7 +299,15 @@ final class Callbacks {
         return false;
     }
 
-    /** 値を使わない式か。文だけの式と、どこからも使わないローカル変数の初期値 */
+    /** 中身を動かさないメソッド（cmp.toString()）を呼ぶだけの所か、null と比べる所か */
+    private static boolean onlyTouched(Expression ref) {
+        Node parent = ref.getParentNode().orElse(null);
+        return parent instanceof MethodCallExpr call && call.getScope().orElse(null) == ref
+                && NO_RUN.matcher(call.getNameAsString()).matches()
+                || parent instanceof BinaryExpr b && (b.getLeft().isNullLiteralExpr() || b.getRight().isNullLiteralExpr());
+    }
+
+    /** 値を使わない式か。文だけの式と、どこにも渡さず、中身を動かすメソッドも呼ばないローカル変数の初期値 */
     static boolean unused(Node e) {
         Node parent = e.getParentNode().orElse(null);
         if (parent instanceof ExpressionStmt) {
@@ -310,6 +318,6 @@ final class Callbacks {
         return body != null && parent.getParentNode().orElse(null) instanceof VariableDeclarationExpr d
                 && !(d.getParentNode().orElse(null) instanceof TryStmt)
                 && body.findFirst(NameExpr.class, n -> n.getNameAsString()
-                        .equals(((VariableDeclarator) parent).getNameAsString())).isEmpty();
+                        .equals(((VariableDeclarator) parent).getNameAsString()) && !onlyTouched(n)).isEmpty();
     }
 }

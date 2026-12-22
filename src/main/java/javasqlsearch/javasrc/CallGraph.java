@@ -182,6 +182,10 @@ public final class CallGraph {
                             List<Integer> through) {
     }
 
+    /** 呼んだものとしない条件。receiver の型（と、フォルダの中の親の型）が method を宣言しているとき */
+    private record Unless(Recv receiver, String method) {
+    }
+
     /** 呼び出しの値の使い方。UNUSED は使わない、RETURNED はメソッドの戻り値としてそのまま返す */
     private enum Use { USED, UNUSED, RETURNED }
 
@@ -298,7 +302,7 @@ public final class CallGraph {
 
     private record RawCall(int from, int line, Receiver kind, String name, FileContext ctx, String owner,
                            String method, int args, boolean exact, String field, Recv receiver,
-                           List<Integer> functions, Use use, String unless) {
+                           List<Integer> functions, Use use, Unless unless) {
     }
 
     private static final Pattern TYPE_DECL = Pattern.compile("\\b(?:class|interface|enum|record)\\s+([A-Za-z_$][\\w$]*)");
@@ -987,9 +991,9 @@ public final class CallGraph {
         addCall(raw, ids, ctx, projectNames, call, receiver, name, args, null);
     }
 
-    /** @param unless 呼び出し先の型がこの名前のメソッドを宣言していれば、呼ばないものとする。無ければ null */
+    /** @param unless 呼んだものとしない条件。無ければ null */
     private void addCall(List<RawCall> raw, Map<Node, Integer> ids, FileContext ctx, Set<String> projectNames,
-                         Node call, Recv receiver, String name, int args, String unless) {
+                         Node call, Recv receiver, String name, int args, Unless unless) {
         Integer from = owner(call, ids);
         if (from == null || receiver == null) {
             return;
@@ -1176,37 +1180,32 @@ public final class CallGraph {
             addCall(raw, ids, ctx, projectNames, f.getIterable(),
                     receiverOrNull(f.getIterable(), f.getIterable(), declarations), "iterator", 0);
         }
-        List<Expression> texts = new ArrayList<>();
+        Map<Expression, Unless> texts = new IdentityHashMap<>();
         for (BinaryExpr b : unit.findAll(BinaryExpr.class)) {
             if (b.getOperator() == BinaryExpr.Operator.PLUS) {
-                texts.add(b.getLeft());
-                texts.add(b.getRight());
+                texts.put(b.getLeft(), null);
+                texts.put(b.getRight(), null);
             }
         }
         for (MethodCallExpr m : unit.findAll(MethodCallExpr.class)) {
             if (TEXT_METHODS.contains(m.getNameAsString())) {
-                // フォルダの中のクラスの同じ名前のメソッド（result.error(data)）は、文字列にするとは限らない
-                if (m.getScope().isPresent() && !projectReceiver(m, projectNames, declarations)) {
-                    texts.addAll(m.getArguments());
-                }
+                // フォルダの中で宣言した同じ名前のメソッド（result.error(data)）は、文字列にするとは限らない。ライブラリの
+                // クラスを継承したクラスでは、受け継いだメソッドのこともあるので、宣言があるかはあとで調べる
+                Recv receiver = receiverOrNull(m.getScope().orElse(null), m, declarations);
+                Unless unless = receiver == null ? null : new Unless(receiver, m.getNameAsString());
+                m.getArguments().forEach(a -> texts.put(a, unless));
             } else if (m.getNameAsString().equals("forEach") && m.getScope().isPresent()) {
-                addCall(raw, ids, ctx, projectNames, m, receiverOrNull(m.getScope().get(), m, declarations), "iterator", 0,
-                        "forEach");
+                Recv receiver = receiverOrNull(m.getScope().get(), m, declarations);
+                addCall(raw, ids, ctx, projectNames, m, receiver, "iterator", 0,
+                        receiver == null ? null : new Unless(receiver, "forEach"));
             }
         }
-        for (Expression e : texts) {
+        texts.forEach((e, unless) -> {
             if (e instanceof NameExpr || e instanceof ThisExpr || e instanceof FieldAccessExpr
                     || e instanceof ObjectCreationExpr || e instanceof MethodCallExpr) {
-                addCall(raw, ids, ctx, projectNames, e, receiverOrNull(e, e, declarations), "toString", 0);
+                addCall(raw, ids, ctx, projectNames, e, receiverOrNull(e, e, declarations), "toString", 0, unless);
             }
-        }
-    }
-
-    /** 呼び出しの左側の型が、フォルダの中の型か */
-    private static boolean projectReceiver(MethodCallExpr m, Set<String> projectNames, Declarations declarations) {
-        Recv receiver = receiverOrNull(m.getScope().orElse(null), m, declarations);
-        return receiver != null && (receiver.kind() == Receiver.SELF || receiver.kind() == Receiver.SUPER
-                || receiver.kind() == Receiver.TYPE && mentionsProjectType(receiver.name(), projectNames));
+        });
     }
 
     /** 渡した値の toString() を呼ぶメソッド（String.valueOf、StringBuilder の append、ログの出力など） */
@@ -1802,6 +1801,9 @@ public final class CallGraph {
         }
         resolveFunctions(raw);
         for (RawCall r : raw) {
+            if (r.unless() != null && declares(r.unless(), r)) {
+                continue;
+            }
             List<String> targets = targetsOf(r.receiver(), r.owner(), r.ctx(), 0);
             if (r.receiver().kind() == Receiver.SELF && targets.stream().noneMatch(t -> declaresMethod(t, r.method()))) {
                 // import static したメソッド（util(core)）。Java と同じく、自分と外側のクラスに同じ名前のメソッドが無いときだけ
@@ -1817,9 +1819,6 @@ public final class CallGraph {
                 addLibraryBeans(r, qualifier);
             }
             for (String t : targets) {
-                if (r.unless() != null && declaresMethod(t, r.unless())) {
-                    continue;
-                }
                 addCall(r, new Call(r.from(), r.line(), t, r.method(), r.args(), r.exact(), injectedName, qualifier, -1));
                 // new Task() で作った Runnable や Callable は、別のスレッドなどで run() や call() が動く。
                 // 作った場所から run() や call() を呼ぶものとする
@@ -2226,6 +2225,12 @@ public final class CallGraph {
                 }
             }
         }
+    }
+
+    /** 呼び出しの左側の型か、import static したクラスが、フォルダの中でその名前のメソッドを宣言しているか */
+    private boolean declares(Unless u, RawCall r) {
+        return targetsOf(u.receiver(), r.owner(), r.ctx(), 0).stream().anyMatch(t -> declaresMethod(t, u.method()))
+                || u.receiver().kind() == Receiver.SELF && !staticImportTypes(r.ctx(), u.method()).isEmpty();
     }
 
     /** 型か親の型に、その名前のメソッドがあれば true */

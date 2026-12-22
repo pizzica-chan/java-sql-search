@@ -66,4 +66,36 @@ class CliTest {
         assertEquals("col@where,order:\"a b\"", Cli.quoteIfSpaced("col@where,order:a b", SearchQuery.Mode.ALL));
         assertEquals("\"foo:a b\"", Cli.quoteIfSpaced("foo:a b", SearchQuery.Mode.ALL));
     }
+
+    /** 読み切れない文の知らせ。条件に一致しなかったかもしれない文と、除く条件に当てはまるのに残っているかもしれない文 */
+    @Test
+    void unreadNotices() throws Exception {
+        Files.writeString(dir.resolve("UserMapper.xml"), """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <mapper namespace="m.UserMapper">
+                  <select id="open">SELECT id FROM users WHERE ${cond}</select>
+                  <select id="plain">SELECT id FROM users WHERE name = 1</select>
+                </mapper>
+                """, StandardCharsets.UTF_8);
+        String missed = "条件に一致しなかったのかもしれない文が 1 件あります: m.UserMapper.open";
+        String left = "一致した文のうち 1 件は、テーブルか列を読み切れないので、除く条件（-）に当てはまるのに残っているかもしれません";
+        String include = errors(dir.toString(), "where:users.mail", "--list");
+        assertTrue(include.contains(missed) && !include.contains("除く条件"), include);
+        String exclude = errors(dir.toString(), "-where:users.mail", "--list");
+        assertTrue(exclude.contains(left) && !exclude.contains("一致しなかったのかも"), exclude);
+        String table = errors(dir.toString(), "table:users", "--list");
+        assertTrue(!table.contains("かもしれ"), table);
+    }
+
+    private String errors(String... args) throws Exception {
+        PrintStream before = System.err;
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
+        try {
+            run(args);
+        } finally {
+            System.setErr(before);
+        }
+        return err.toString(StandardCharsets.UTF_8);
+    }
 }

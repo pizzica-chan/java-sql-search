@@ -386,7 +386,7 @@ SQL に `${...}` が残った文では、mapper のメソッドの呼び出し�
 
 値として読むのは、次の式です。推測はしないので、ここに無い式は「値が決まらない」と表示します。
 
-- 文字列、数、真偽値のリテラル。`null` は、MyBatis と同じく空の文字列になる
+- 文字列、数、真偽値のリテラル。`null` は、MyBatis と同じく空の文字列になる（`"a" + null` のように文字列につなぐと `null` の文字になる）。`(char) 98` や `double` の変数に入れた `3` のように、数や文字の型が変わるものは値が決まらないとする
 - `final` のフィールドの定数（同じクラス、ほかのクラス、static import、インターフェースの定数）と、enum の定数。初期値を書かない `final` のフィールドは、コンストラクターで代入した値を使う（`this.column = byAge ? "age" : "name";`）。引数を代入したもの（`this.column = column;`）は値が決まらないとする
 - それらを `+` でつないだ式、`toUpperCase()` などの文字列のメソッド、`String.format`（書式の `%s` と `%d`）、enum の `name()`。enum の型の変数の `kind.name()` はその enum のすべての定数を値の候補にする
 - enum の定数の `final` のフィールド（`Sort.NAME.column`）と、フィールドを返すだけのメソッド（`Sort.NAME.getColumn()`。Lombok の `@Getter` が作るものを含む）。値はフィールドの初期値か、コンストラクターでフィールドに入れる引数に定数が渡す値（`NAME("name")` の `"name"`）を使う。enum の型の変数（`sort.getColumn()`）は、すべての定数の値を候補にする。`var sort = Sort.NAME;` のように型を書かない変数も初期値の enum の型の変数として読む。定数ごとにメソッドを上書きしているものは、値が決まらないとする
@@ -398,13 +398,15 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 
 - `Map.of("orderBy", "name")`、`Map.ofEntries(...)`、`Collections.singletonMap(...)` で作った Map
 - builder で作った Entity（`Cond.builder().sortColumn("name").build()`）
-- ローカル変数か引数の Map や Entity に、mapper を呼ぶ前に `put` や setter（`setSortColumn("name")`）で入れた値。mapper の呼び出しを囲むブロックの中で入れた値は、最後に入れたものを使い、そのあとに `if` やループの中で入れた値も候補にする。ループの中で mapper を呼ぶときは、呼び出しのあとで同じループの中で入れた値も候補にする
+- ローカル変数か引数の Map や Entity に、mapper を呼ぶ前に `put` や setter（`setSortColumn("name")`）で入れた値。mapper の呼び出しを囲むブロックの中で入れた値は、最後に入れたものを使い、そのあとに `if` やループの中で入れた値も候補にする。ループの中で mapper を呼ぶときは、呼び出しのあとで同じループの中で入れた値も候補にする。ラムダ式の中で入れた値は、いつ動くか分からないので、いつも候補に含める
 - 囲むブロックの中で 1 度も入れていなければ、入れなかったときの値も候補にする。入れなかったときの値は、`new HashMap<>()` なら空の文字列、`new Cond()` ならそのクラスのフィールドの初期値（初期値を書いていなければ空の文字列）
 
 次のときは、値が決まらないとします。
 
 - その変数をほかのメソッドやコンストラクターに渡している。変数に値を入れ直している
-- `putAll` や `remove` で Map を変えている。キーが変数の `put` を使っている
+- その変数の値をほかの変数、フィールド、配列にも入れている（`Map<String, Object> other = params;`）。そこから値を変えられるため
+- Entity の、setter でないメソッド（`cond.reset()` など）がそのプロパティの値を変えるかもしれない
+- `putAll` や `remove`、`keySet().removeIf(...)` などで Map を変えている。キーが変数の `put` を使っている
 - Entity の getter がフィールドの値をそのまま返さない。setter が引数をそのままフィールドに入れない（MyBatis は値を getter で読むので、getter で値を変えると SQL に入る値も変わる）
 - 入れなかったときの値を使うのに、そのクラスか親のクラスに、中身のある引数の無いコンストラクターか、初期化ブロックがある
 
@@ -443,7 +445,7 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
   - `@Bean` のメソッドが返すクラス（戻り値の型と、`return` で返す `new` のクラス）。`@Bean` のメソッドに付けた `@Primary` と `@Qualifier` も読む
   - Spring の XML の設定ファイル（ルート要素が `<beans>` のファイル）の `<bean class="...">` で登録したクラス。`<property name="printer" ref="inkPrinter"/>` で入れる Bean は、そのプロパティの setter が値を入れるフィールドの `@Qualifier` と同じに扱う
 - `NotifyService s = new SmsNotifyService()` のように、`new` で作ったクラスが分かる変数からの呼び出しは、宣言の型ではなくそのクラスのメソッドの呼び出しにする。ただし、あとで別のものを代入する変数は宣言の型にする。フィールドで `new` のクラスを使うのは、final か、private でクラスの中で代入しないフィールドだけ。`holder.new Inner()` のように外側のオブジェクトから作る内部クラスは、外側の変数の型の中のクラス（`Holder.Inner`）にする
-- `new` で作った Runnable、Callable、Thread、TimerTask のクラスは、作った場所から `run()` や `call()` を呼ぶものとする（`executor.execute(new ExportTask())` など）。フォルダの外の型（`Comparator`、`Function`、`Iterator` など）のメソッドを `@Override` で上書きしたクラスも、`new` で作った場所からそのメソッドを呼ぶものとする。渡した先で実際に呼ばれるかは調べない。作っただけで使わないものは除く。Spring の `TransactionCallback` と `TransactionCallbackWithoutResult` のクラスも、作った場所から `doInTransaction(...)` や `doInTransactionWithoutResult(...)` を呼ぶものとする
+- `new` で作った Runnable、Callable、Thread、TimerTask のクラスは、作った場所から `run()` や `call()` を呼ぶものとする（`executor.execute(new ExportTask())` など）。フォルダの外の型（`Comparator`、`Function`、`Iterator` など）のメソッドを `@Override` で上書きしたクラスも、`new` で作った場所からそのメソッドを呼ぶものとする。渡した先で実際に呼ばれるかは調べない。作っただけで、どこにも渡さないものは除く。Spring の `TransactionCallback` と `TransactionCallbackWithoutResult` のクラスも、作った場所から `doInTransaction(...)` や `doInTransactionWithoutResult(...)` を呼ぶものとする
 - メソッドの戻り値からの呼び出し（`getService().find()`、`UserDao.getInstance().find()`、`dao().repo().load()`）は、呼んだメソッドを宣言した戻り値の型で呼び出し先を決める。戻り値の型がフォルダの外の型や型引数（`T`）のときはたどらない。ただし、引数に渡したクラスの型を返すメソッド（`getMapper`、Spring の `getBean`、フォルダの中で `<T> T bean(Class<T> type)` のように書いたメソッド）は、戻り値の型を引数のクラスにする（`Beans.get(UserService.class).find()` なら `UserService` の `find` を呼ぶものとする）。フォルダの中で `<T> T getAopProxy(T invoker)` のように書いた、渡した値と同じ型を返すメソッドは、戻り値の型を渡した値の型にする（`SpringUtils.getAopProxy(this).find()` なら、書いたクラスの `find` を呼ぶものとする）
 - resultMap のネストした select で実行する文は、その resultMap を使う文と同じ経路でたどり、経路に「UserMapper.findUserWithRoles（resultMap）」のような印を付ける。Markdown と CSV の経路では文の手前に「→ コードが呼ぶ文の id（resultMap）」を書く
 - `publishEvent(new OrderCreated())` のように発行したイベントは、そのクラスか親クラスを受け取るメソッド（`@EventListener`、`@TransactionalEventListener`、`ApplicationListener` の `onApplicationEvent`）を、発行した場所から呼ぶものとする。イベントを受け取るメソッドは入口としても表示する。イベントのクラスがフォルダの中に無いときと、変数の型からイベントのクラスが分からないときは、受け取るメソッドを呼ぶものとはしない
@@ -452,7 +454,7 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 - ラムダや無名クラスの中の呼び出しは、それを書いたメソッドからの呼び出しにする。型を書かないラムダの引数は、`notifiers.forEach(n -> n.send())` の `List<NotifyService> notifiers` のように、変数の型引数から型を決める（`stream()` や `filter(...)` をつないだ式と、Map の `forEach((k, v) -> ...)`、`values()`、`keySet()` を含む）。型が分からない引数からの呼び出しはたどらない
 - フィールドに入れたラムダ、メソッド参照、無名クラスの中の呼び出しは、それを書いた場所のほかに、そのフィールドを使う場所からも呼ぶものとする。`actions.put("save", this::save)` のように Map や List に入れたもの、`registry.register("save", this::save)` や `new Button(this::click)` のように渡した先のクラスがフィールドに入れるもの、enum の定数の引数（`SAVE(() -> ...)`）、レコードの成分を読む。どの関数を呼ぶかはキーなどで決まるので、同じフィールドに入れた関数をすべて呼ぶものとし、2 個以上あれば「実装 2 個」のような印を付ける。`return actions;` のようにフィールドを返すだけのメソッドは、それを呼んで値を使う場所から呼ぶものとする
 - 関数型（`Function`、`Supplier` など）の Bean を入れるフィールドからの呼び出しは、その型を実装した Bean のクラスと、ラムダなどを返す `@Bean` のメソッドを呼ぶものとする
-- コードに書いていないが Java が呼ぶメソッドのうち、try-with-resources の `close()`、拡張 for 文と `forEach` の `iterator()`、文字列につないだ値と、`String.valueOf`、`append`、ログの出力などに渡した値の `toString()` を読む（`result.error(data)` のような、フォルダの中のクラスのメソッドに渡した値は除く）
+- コードに書いていないが Java が呼ぶメソッドのうち、try-with-resources の `close()`、拡張 for 文と `forEach` の `iterator()`、文字列につないだ値と、`String.valueOf`、`append`、ログの出力などに渡した値の `toString()` を読む（`result.error(data)` のような、フォルダの中のクラスが自分で宣言したメソッドに渡した値は除く。ライブラリのクラスから受け継いだ `error(...)` は読む）
 - `new` で書いたコンストラクターの呼び出しと、`this(...)`、`super(...)` もたどる。`super.find()` は親クラスのメソッドだけを呼ぶものとして数える
 - インターフェースのメソッドに付けたマッピング（OpenAPI Generator で作るインターフェースなど）は、実装したメソッドの入口にする。`@FeignClient` を付けたインターフェースのマッピングは入口にしない。Retrofit の `@GET("users")` のように値を書いた `@GET` も、API を呼ぶ側のものなので入口にしない
 - API のパスの先頭にはメソッドを動かすコントローラーの `@RequestMapping`（JAX-RS では `@Path`）のパスを付ける。共通のコントローラーの抽象クラスに書いたマッピングは、それを継承したコントローラーごとのパスを並べる（`GET /items/{id}, /orders/{id}`）

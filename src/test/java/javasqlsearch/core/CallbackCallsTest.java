@@ -193,6 +193,23 @@ class CallbackCallsTest {
                 "class S { Rows rows; Own own; void fire() { rows.forEach(x -> { }); } void idle() { own.forEach(x -> { }); } }"));
     }
 
+    /** ライブラリのログのメソッドを受け継いで呼ぶと、渡した値を文字列にする。フォルダの中で宣言していれば、そうとは限らない */
+    @Test
+    void inheritedTextMethods() throws Exception {
+        String price = "class Price { M m; public String toString() { return \"\" + m.q(); } }";
+        assertEquals("C.api", entries(API, price, "class S extends Logger { Price p; void fire() { error(\"{}\", p); } void idle() { } }"));
+        assertEquals("C.api", entries(API, price, "class Log extends Logger { }",
+                "class S { Log log; Price p; void fire() { log.error(\"{}\", p); } void idle() { } }"));
+        assertEquals("", entries(API, price, "class Base { void error(String a, Object b) { } }",
+                "class S extends Base { Price p; void fire() { error(\"{}\", p); this.error(\"{}\", p); } void idle() { } }"));
+        assertEquals("", entries(API, price + " class Util { static void error(Object o) { } }",
+                "class S { Price p; void fire() { Util.error(p); } void idle() { } }"));
+        // 作ったクラスの toString() などを呼ぶだけでは、ライブラリに渡していない
+        assertEquals("C.api", entries(API, "class Cmp implements Comparator<String> { M m; @Override public int compare(String a, String b) { return m.q(); } }",
+                "class S { void fire() { Cmp c = new Cmp(); if (c != null) { new TreeSet<String>(c); } }"
+                        + " void idle() { Cmp c = new Cmp(); c.toString(); if (c == null) { } } }"));
+    }
+
     /** 関数を包んで返すメソッドを通してフィールドに入れた関数 */
     @Test
     void wrappedFunctions() throws Exception {
