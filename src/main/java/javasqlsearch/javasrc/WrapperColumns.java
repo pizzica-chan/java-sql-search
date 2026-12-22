@@ -34,6 +34,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import javasqlsearch.model.Caller;
+import javasqlsearch.model.WrapperUse;
 
 /**
  * MyBatis-Plus の文の呼び出し元で組み立てている Wrapper（eq(User::getName, name)、orderByAsc("id") など）から、
@@ -45,10 +46,10 @@ import javasqlsearch.model.Caller;
 public final class WrapperColumns {
 
     /**
-     * @param sqls   Wrapper の条件を付けた SQL（同じものは 1 つにする）
-     * @param unread Wrapper を読み切れなかった呼び出し元
+     * @param sqls Wrapper の条件を付けた SQL（同じものは 1 つにする）
+     * @param uses 呼び出し元ごとの、読んだ SQL と、読み切れたか。Wrapper を渡していない呼び出し元は入れない
      */
-    public record Result(List<String> sqls, List<Caller> unread) {
+    public record Result(List<String> sqls, List<WrapperUse> uses) {
     }
 
     /** Wrapper から読んだもの。raw の SQL は構文解析できないことがあるので、ほかと分けて SQL にする */
@@ -146,7 +147,7 @@ public final class WrapperColumns {
         byFile.values().forEach(list -> list.forEach(e -> mappersAt.computeIfAbsent(place(e.getValue()), k -> new HashSet<>())
                 .add(e.getKey().substring(0, e.getKey().lastIndexOf('.')))));
         Map<String, Set<String>> sqls = new LinkedHashMap<>();
-        Map<String, List<Caller>> unread = new LinkedHashMap<>();
+        Map<String, List<WrapperUse>> uses = new LinkedHashMap<>();
         byFile.forEach((file, list) -> {
             Map<Integer, List<MethodCallExpr>> calls = new LinkedHashMap<>();
             CompilationUnit unit;
@@ -170,15 +171,17 @@ public final class WrapperColumns {
                 } catch (RuntimeException | StackOverflowError x) {
                     reader.incomplete = true;
                 }
-                sqls.computeIfAbsent(id, k -> new LinkedHashSet<>())
-                        .addAll(MybatisPlusMethods.wrapperSqls(method, entity, reader.parts));
-                if (unit == null || reader.incomplete) {
-                    unread.computeIfAbsent(id, k -> new ArrayList<>()).add(e.getValue());
+                List<String> made = MybatisPlusMethods.wrapperSqls(method, entity, reader.parts);
+                sqls.computeIfAbsent(id, k -> new LinkedHashSet<>()).addAll(made);
+                boolean unread = unit == null || reader.incomplete || !reader.understood;
+                if (unread || !made.isEmpty()) {
+                    uses.computeIfAbsent(id, k -> new ArrayList<>()).add(new WrapperUse(e.getValue(), made.stream()
+                            .map(sql -> MybatisPlusMethods.shorten(sql, entity)).toList(), unread));
                 }
             }
         });
         Map<String, Result> out = new LinkedHashMap<>();
-        sqls.forEach((id, set) -> out.put(id, new Result(List.copyOf(set), unread.getOrDefault(id, List.of()))));
+        sqls.forEach((id, set) -> out.put(id, new Result(List.copyOf(set), uses.getOrDefault(id, List.of()))));
         return out;
     }
 
@@ -192,6 +195,8 @@ public final class WrapperColumns {
         private final MybatisPlusTables.Entity entity;
         private final Parts parts = new Parts();
         private boolean incomplete;
+        /** 呼び出し元の行に、Wrapper を渡しているかどうかの分かる呼び出しがあったか */
+        private boolean understood;
         /** 引数で受け取る Wrapper を、呼んだ側でもう読んだメソッド */
         private final Set<Node> givenTo = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         /** いくつもの mapper の文を呼ぶ共通の処理か。文字列の列は、エンティティにある列だけを読む */
@@ -207,19 +212,40 @@ public final class WrapperColumns {
 
         /** 呼び出し元の行にある呼び出し。文を実行する呼び出しの引数か、つないだ式の Wrapper を読む */
         void call(MethodCallExpr call, String method) {
-            String name = call.getNameAsString();
-            if (conditionName(name) && !(MybatisPlusMethods.CHAIN_ENDS.containsKey(name) && call.getScope().isPresent())) {
+            if (call.findAncestor(TypeDeclaration.class).filter(t -> WRAPPER_TYPE.matcher(t.getNameAsString()).matches())
+                    .isPresent()) {
+                // 自前の LambdaCrudChainWrapper の list() の中など。条件は、その list() を呼ぶ所（それも呼び出し元になる）で読む
+                understood = true;
                 return;
             }
-            if (MybatisPlusMethods.CHAIN_ENDS.getOrDefault(name, List.of()).contains(method)
-                    && call.getScope().map(this::wrapperLike).orElse(false)) {
-                // userService.lambdaQuery().eq(...).list()
-                wrapper(call.getScope().get(), 0);
+            String name = call.getNameAsString();
+            Expression scope = call.getScope().map(WrapperColumns::strip).orElse(null);
+            if (scope instanceof MethodCallExpr && !conditionName(name) && !NEUTRAL.contains(name)
+                    || scope instanceof MethodCallExpr && MybatisPlusMethods.CHAIN_ENDS.containsKey(name)) {
+                // userService.lambdaQuery().eq(...).list() と、userMapper.lambda().eq(...).voList() のような自前のメソッド
+                if (building(scope) && wrapperLike(scope)) {
+                    wrapper(scope, 0);
+                    understood = true;
+                    return;
+                }
+            }
+            // exists は、mapper のメソッドと、Wrapper に SQL を足すメソッドの両方にある
+            if (conditionName(name) && !(name.equals(method) && call.getArguments().stream().anyMatch(this::wrapperLike))) {
                 return;
             }
             if (!name.equals(method) && !RUNS.matcher(name).matches()) {
                 return;
             }
+            if (name.equals(method) && !call.getArguments().isEmpty()) {
+                // BaseMapper のメソッドは、最後の引数が Wrapper。何を渡しているか分からなければ、読めないものとする
+                Expression last = strip(call.getArgument(call.getArguments().size() - 1));
+                boolean columns = call.getArgument(0) instanceof MethodReferenceExpr ref && entityReference(ref)
+                        || call.getArguments().size() > 1 && knownColumn(call.getArgument(0));
+                if (!last.isNullLiteralExpr() && !wrapperLike(last) && !columns && !knownOther(last)) {
+                    incomplete = true;
+                }
+            }
+            understood = true;
             for (int i = 0; i < call.getArguments().size(); i++) {
                 Expression arg = call.getArgument(i);
                 if (wrapperLike(arg)) {
@@ -228,12 +254,69 @@ public final class WrapperColumns {
                     // 共通の mapper の selectOne(User::getName, name)。値と列を交互に渡すものもある
                     call.getArguments().stream().filter(a -> a instanceof MethodReferenceExpr r && entityReference(r))
                             .forEach(a -> column(a, parts.where, "%s = ?"));
-                } else if (i == 0 && call.getArguments().size() > 1 && string(arg) != null
-                        && entity.properties().containsValue(string(arg).toLowerCase(Locale.ROOT))) {
+                } else if (i == 0 && call.getArguments().size() > 1 && knownColumn(arg)) {
                     // 共通の mapper の selectOne("name", name)
                     parts.where.add(string(arg) + " = ?");
                 }
             }
+        }
+
+        private boolean knownColumn(Expression e) {
+            String column = string(e);
+            return column != null && entity.properties().containsValue(column.toLowerCase(Locale.ROOT));
+        }
+
+        /** Wrapper ではないと分かる型の変数か（selectPage(pageReqVO) のような、共通の mapper の同じ名前のメソッドに渡すもの） */
+        private boolean knownOther(Expression e) {
+            if (e.isLiteralExpr()) {
+                return true;
+            }
+            String type = e instanceof NameExpr n ? typeOf(n) : null;
+            // T や Children のような型変数と var は、Wrapper かもしれない
+            return type != null && !type.equals("var") && !WRAPPER_TYPE.matcher(type).matches() && !typeVariable(e, type);
+        }
+
+        private boolean typeVariable(Node at, String type) {
+            for (Node n = at; n != null; n = n.getParentNode().orElse(null)) {
+                if (n instanceof com.github.javaparser.ast.nodeTypes.NodeWithTypeParameters<?> t
+                        && t.getTypeParameters().stream().anyMatch(p -> p.getNameAsString().equals(type))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** つないだ式 e が、Wrapper を作るメソッドと条件を足すメソッドだけか（実行したあとの list().stream() ではない） */
+        private boolean building(Expression e) {
+            for (Expression x = e; x instanceof MethodCallExpr c; x = c.getScope().map(WrapperColumns::strip).orElse(null)) {
+                String name = c.getNameAsString();
+                if (creator(c) || c.getScope().map(this::typeName).orElse(true)) {
+                    return true;
+                }
+                if (!conditionName(name) && !NEUTRAL.contains(name) && c.getArguments().stream()
+                        .noneMatch(a -> a instanceof MethodReferenceExpr r && entityReference(r))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /** サービスか mapper から Wrapper を作る呼び出しか。lambda() は、Wrapper の変数から呼ぶと、同じ Wrapper を返す */
+        private boolean creator(MethodCallExpr c) {
+            if (c.getArguments().stream().anyMatch(a -> !(a instanceof ClassExpr))) {
+                return false;
+            }
+            if (CREATORS.contains(c.getNameAsString())) {
+                return true;
+            }
+            Expression scope = c.getScope().map(WrapperColumns::strip).orElse(null);
+            String type = scope instanceof NameExpr n ? typeOf(n)
+                    : scope instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr ? fieldType(f, f.getNameAsString())
+                    : null;
+            // mapper の default メソッドの中の lambda() と this.lambda()
+            boolean own = (scope == null || scope instanceof ThisExpr) && ownMethod(c) == null;
+            return c.getNameAsString().equals("lambda")
+                    && (own || type != null && !WRAPPER_TYPE.matcher(type).matches());
         }
 
         private boolean conditionName(String name) {
@@ -265,8 +348,7 @@ public final class WrapperColumns {
             }
             for (Expression x = m; x instanceof MethodCallExpr c; x = c.getScope().map(WrapperColumns::strip).orElse(null)) {
                 Expression scope = c.getScope().map(WrapperColumns::strip).orElse(null);
-                if (CREATORS.contains(c.getNameAsString()) && c.getArguments().stream().allMatch(a -> a instanceof ClassExpr)
-                        || scope instanceof NameExpr n && n.getNameAsString().endsWith("Wrappers")) {
+                if (creator(c) || scope instanceof NameExpr n && n.getNameAsString().endsWith("Wrappers")) {
                     return true;
                 }
                 if (scope == null || scope instanceof ThisExpr || scope instanceof SuperExpr) {
@@ -309,10 +391,18 @@ public final class WrapperColumns {
         }
 
         private void chain(MethodCallExpr m, int depth) {
+            // つなぎ始めの Wrapper を先に読み、条件は書いた順に読む
+            List<MethodCallExpr> added = new ArrayList<>();
+            chainStart(m, depth, added);
+            java.util.Collections.reverse(added);
+            added.forEach(this::condition);
+        }
+
+        /** つないだ式のつなぎ始めの Wrapper を読み、そのあとにつないだ呼び出しを added に後ろから入れる */
+        private void chainStart(MethodCallExpr m, int depth, List<MethodCallExpr> added) {
             for (Expression x = m; x instanceof MethodCallExpr c; x = c.getScope().map(WrapperColumns::strip).orElse(null)) {
                 Expression scope = c.getScope().map(WrapperColumns::strip).orElse(null);
-                if (CREATORS.contains(c.getNameAsString())
-                        && c.getArguments().stream().allMatch(a -> a instanceof ClassExpr)) {
+                if (creator(c)) {
                     return;
                 }
                 if (scope == null || scope instanceof ThisExpr || scope instanceof SuperExpr) {
@@ -326,7 +416,7 @@ public final class WrapperColumns {
                     }
                     return;
                 }
-                condition(c);
+                added.add(c);
                 if (scope instanceof ObjectCreationExpr o) {
                     if (!o.getTypeAsString().contains("ChainWrapper")) {
                         created(o.getArguments());
@@ -335,8 +425,7 @@ public final class WrapperColumns {
                     String type = typeOf(n);
                     if (type != null && WRAPPER_TYPE.matcher(type).matches()) {
                         variable(n, depth);
-                    } else if (!c.getNameAsString().equals("lambda")) {
-                        // userMapper.lambda() のように mapper から作る Wrapper のほかは、分からない
+                    } else {
                         incomplete = true;
                     }
                 } else if (!(scope instanceof MethodCallExpr)) {
@@ -372,7 +461,7 @@ public final class WrapperColumns {
                     wrapper(a.getValue(), depth + 1);
                 }
             }
-            for (MethodCallExpr c : in.findAll(MethodCallExpr.class)) {
+            for (MethodCallExpr c : inWrittenOrder(in)) {
                 if (name.equals(rootName(c))) {
                     condition(c);
                     continue;
@@ -582,7 +671,7 @@ public final class WrapperColumns {
                     for (Parameter p : l.getParameters()) {
                         names.add(p.getNameAsString());
                     }
-                    for (MethodCallExpr c : l.findAll(MethodCallExpr.class)) {
+                    for (MethodCallExpr c : inWrittenOrder(l)) {
                         if (names.contains(rootName(c))) {
                             condition(c);
                         } else if (c.getArguments().stream().anyMatch(x -> x instanceof NameExpr n
@@ -645,6 +734,14 @@ public final class WrapperColumns {
             return (e instanceof NameExpr || e instanceof FieldAccessExpr) && !last.isEmpty()
                     && Character.isUpperCase(last.charAt(0)) && !(e instanceof NameExpr n && typeOf(n) != null);
         }
+    }
+
+    /** node の中の呼び出しを、書いた順（つないだ式では、つなぎ始めから順）に並べる */
+    private static List<MethodCallExpr> inWrittenOrder(Node node) {
+        List<MethodCallExpr> out = new ArrayList<>(node.findAll(MethodCallExpr.class));
+        out.sort(java.util.Comparator.comparing(c -> c.getName().getBegin()
+                .orElse(com.github.javaparser.Position.HOME)));
+        return out;
     }
 
     private static List<MethodCallExpr> chainCalls(MethodCallExpr m) {

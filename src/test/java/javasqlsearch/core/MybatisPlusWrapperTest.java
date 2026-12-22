@@ -34,7 +34,9 @@ class MybatisPlusWrapperTest {
         write("Usr", "public class Usr extends Base { @TableField(\"usr_name\") String name; Integer age; String mail;"
                 + " Boolean isVip; Integer cnt; @TableLogic Integer del; }");
         write("Ord", "public class Ord { Long id; Long uid; }");
-        write("Common", "public interface Common<T> extends BaseMapper<T> { }");
+        write("Common", "public interface Common<T> extends BaseMapper<T> {\n"
+                + "  default OwnChainWrapper<T> lambda() { return new OwnChainWrapper<>(this); }\n"
+                + "  default <W> List<T> run(W anything) { return selectList(anything); }\n}");
         write("UsrMapper", "public interface UsrMapper extends Common<Usr> { }");
         write("UsrService", "public class UsrService extends ServiceImpl<UsrMapper, Usr> { }");
         write("S", "class S { UsrMapper m; UsrService s;\n  void f(int n, LambdaQueryWrapper<Usr> given) {\n    " + body
@@ -66,7 +68,9 @@ class MybatisPlusWrapperTest {
                         .orderByDesc(Usr::getAge));""");
         has(s, "usr_name(WHERE)", "is_vip(WHERE)", "mail(WHERE)", "cnt(WHERE)", "mk_by(WHERE)", "age(ORDER)", "del(WHERE)");
         assertTrue(!unread(s), s.notes()::toString);
-        assertTrue(s.notes().stream().anyMatch(n -> n.contains("usr_name = ?")), s.notes()::toString);
+        assertEquals("[SELECT … FROM usr WHERE del = 0 AND usr_name = ? AND is_vip = ? AND mail LIKE ? AND cnt > ? AND mk_by = ?"
+                + " ORDER BY age DESC]", s.wrappers().get(0).sqls().toString());
+        assertEquals("S.f", s.wrappers().get(0).caller().method());
         assertTrue(SearchQuery.compile("where:usr.mail",
                 new SearchQuery.Options(SearchQuery.Mode.ALL, false, false, false, java.util.Set.of("SELECT", "INSERT", "UPDATE", "DELETE"))).matches(s));
     }
@@ -101,10 +105,26 @@ class MybatisPlusWrapperTest {
         s = load("delete", "s.remove(new QueryWrapper<Usr>().lt(\"age\", 1));");
         has(s, "age(WHERE)");
         assertEquals("usr(U)", s.tables());
+        s = load("exists", "m.exists(new QueryWrapper<Usr>().exists(\"select 1 from ord\").eq(\"mail\", 1));");
+        has(s, "mail(WHERE)");
+        assertTrue(!unread(s) && s.analysis().tables().containsKey("ord"), s.tables());
         s = load("selectCount", "s.lambdaQuery().eq(Usr::getName, 1).count();");
         has(s, "usr_name(WHERE)");
         s = load("update", "s.lambdaUpdate().set(Usr::getMail, 1).eq(Usr::getCnt, 1).update();");
         has(s, "mail(SET)", "cnt(WHERE)");
+    }
+
+    /** 共通の mapper の lambda() が返す自前の Wrapper と、そこに書いた実行のメソッド */
+    @Test
+    void ownChainWrapper() throws Exception {
+        write("OwnChainWrapper", "import com.baomidou.mybatisplus.core.conditions.*;\npublic class OwnChainWrapper<T>"
+                + " extends AbstractLambdaWrapper<T, OwnChainWrapper<T>> {\n  private final Common<T> crud;\n"
+                + "  public OwnChainWrapper(Common<T> crud) { this.crud = crud; }\n"
+                + "  public List<T> rows() { return crud.selectList(typedThis); }\n}");
+        SqlStatement s = load("selectList", "m.lambda().eq(Usr::getName, 1).orderByAsc(Usr::getAge).rows().stream();");
+        assertTrue(!unread(s) || s.wrappers().stream().noneMatch(w -> w.caller().method().equals("S.f") && w.unread()),
+                s.notes()::toString);
+        has(s, "usr_name(WHERE)", "age(ORDER)");
     }
 
     /** 読めない Wrapper は、呼び出しの場所を注意に出す */
@@ -118,5 +138,7 @@ class MybatisPlusWrapperTest {
                     body + s.notes());
         }
         assertTrue(!unread(load("selectList", "m.selectList(null);")));
+        // 何を渡しているか分からない呼び出しも、読めないものとする
+        assertTrue(unread(load("selectList", "Object o = given; m.selectList((LambdaQueryWrapper<Usr>) pick(o));")));
     }
 }

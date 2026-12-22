@@ -32,10 +32,12 @@ import java.util.regex.PatternSyntaxException;
 import javasqlsearch.core.Impact;
 import javasqlsearch.javasrc.CallGraph;
 import javasqlsearch.javasrc.JavaSources;
+import javasqlsearch.javasrc.MybatisPlusMethods;
 import javasqlsearch.model.Caller;
 import javasqlsearch.model.LoadResult;
 import javasqlsearch.model.SqlAnalysis;
 import javasqlsearch.model.SqlStatement;
+import javasqlsearch.model.WrapperUse;
 import javasqlsearch.search.Gaps;
 import javasqlsearch.search.SearchQuery;
 
@@ -504,6 +506,19 @@ final class WebServer {
         }
         m.put("callers", callers);
         m.put("variables", s.variables().stream().map(GraphJson::variableJson).toList());
+        List<Map<String, Object>> wrappers = new ArrayList<>();
+        for (WrapperUse w : s.wrappers()) {
+            Map<String, Object> wm = new LinkedHashMap<>();
+            wm.put("path", w.caller().relativePath().replace('\\', '/'));
+            wm.put("line", w.caller().line());
+            wm.put("method", w.caller().method());
+            wm.put("sqls", w.sqls());
+            wm.put("unread", w.unread());
+            wrappers.add(wm);
+        }
+        m.put("wrappers", wrappers);
+        m.put("takesWrapper", s.source() == SqlStatement.Source.MYBATIS_PLUS
+                && MybatisPlusMethods.WRAPPER_METHODS.contains(s.id()));
         SqlAnalysis a = s.analysis();
         Map<String, Object> analysis = new LinkedHashMap<>();
         analysis.put("parsed", a.parsed());

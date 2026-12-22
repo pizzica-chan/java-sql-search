@@ -13,6 +13,7 @@ import javasqlsearch.core.MapperScanner;
 import javasqlsearch.model.Caller;
 import javasqlsearch.model.LoadResult;
 import javasqlsearch.model.SqlStatement;
+import javasqlsearch.model.WrapperUse;
 import javasqlsearch.search.SearchQuery;
 
 /** コマンドラインで検索し、一致した文と展開した SQL を表示する。 */
@@ -176,6 +177,12 @@ final class Cli {
                     System.out.println("   呼び出し元: " + c.relativePath() + ":" + c.line() + "  " + c.method()
                             + (c.via().isEmpty() ? "" : "  → " + c.via() + "（resultMap）")
                             + (c.note().isEmpty() ? "" : "  ※" + c.note() + "（同じ id の文をすべて候補にした）"));
+                }
+                for (WrapperUse w : s.wrappers()) {
+                    for (String sql : w.sqls()) {
+                        System.out.println("   Wrapper の条件: " + w.caller().relativePath() + ":" + w.caller().line() + "  "
+                                + sql);
+                    }
                 }
                 for (String note : s.notes()) {
                     System.out.println("   注意: " + note);

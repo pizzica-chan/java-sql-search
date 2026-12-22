@@ -282,6 +282,12 @@ public final class MybatisPlusMethods {
         return out;
     }
 
+    /** 画面に出すために、エンティティのすべての列を並べた SELECT の列を「…」に縮める */
+    static String shorten(String sql, MybatisPlusTables.Entity e) {
+        String all = select(e, "");
+        return sql.startsWith(all) ? "SELECT … FROM " + e.table() + sql.substring(all.length()) : sql;
+    }
+
     private static String wrapperSql(String method, MybatisPlusTables.Entity e, Set<String> select, Set<String> sets,
                                      Set<String> where, Set<String> group, Set<String> order) {
         String logic = e.logicColumn() == null ? null : logicCondition(e);

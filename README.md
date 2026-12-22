@@ -94,14 +94,15 @@ MyBatis-Plus の `BaseMapper` を継承した mapper の `selectById`、`insert`
 | 自前の共通の mapper | `interface BaseMapperPlus<T, V> extends BaseMapper<T>` のように、型引数を持つ共通の mapper を間に挟んだ `interface UserMapper extends BaseMapperPlus<User, UserVo>` も、型引数からエンティティを決めて推定する。mybatis-plus-join の `MPJBaseMapper` を継承した mapper と、`interface BaseMapperX<T> extends MPJBaseMapper<T>` のような共通の mapper を挟んだ mapper も、`BaseMapper` を継承するので同じに推定する。共通の mapper に `selectList()` のような同じ名前の default メソッドを書いても、MyBatis-Plus が作る文はそのまま推定する |
 | 共通の mapper の default メソッド | `selectVoById(id)` のように、共通の mapper の default メソッドの中から `selectById` などを呼ぶとき、default メソッドを呼んだ所を、それを呼んだ mapper の文の呼び出し元にする。default メソッドの中で `Db.saveBatch(list)` のように MyBatis-Plus の `Db` を呼ぶときは、`Db` のメソッドが使う mapper のメソッド（`saveBatch` なら `insert`）の呼び出し元にする |
 
-Wrapper を受け取るメソッド（`selectList`、`update` など）では、呼び出し元で組み立てている Wrapper から、条件（`eq`、`like`、`and(w -> ...)` など）、並べ替え、`groupBy`、`select`、`set` の列を読み、その列を付けた SQL も検索、CRUD 表、列の使われ方の表の対象にします。読んだ SQL は文の「注意」に表示します。`if` や真偽値の引数（`eq(name != null, User::getName, name)`）で付いたり付かなかったりする条件は、すべて付くものとします。次の書き方を読みます。
+Wrapper を受け取るメソッド（`selectList`、`update` など）では、呼び出し元で組み立てている Wrapper から、条件（`eq`、`like`、`and(w -> ...)` など）、並べ替え、`groupBy`、`select`、`set` の列を読み、その列を付けた SQL も検索、CRUD 表、列の使われ方の表の対象にします。読んだ SQL は、詳細の「Wrapper の条件」に呼び出し元ごとに表示します。行を押すと、「ソース」のタブでその呼び出しを表示します。`if` や真偽値の引数（`eq(name != null, User::getName, name)`）で付いたり付かなかったりする条件は、すべて付くものとします。次の書き方を読みます。
 
 - 引数に書いた式（`new LambdaQueryWrapper<User>().eq(User::getName, name)`、`Wrappers.lambdaQuery()`、`userService.lambdaQuery().eq(...).list()`）と、自前の Wrapper の `eqIfPresent` のようなメソッド
 - 同じメソッドのローカル変数に入れて条件を足した Wrapper と、`buildQueryWrapper(bo)` のような同じクラスのメソッドが返す Wrapper
+- `userMapper.lambda().eq(...).voList()` のように、mapper から作る自前の Wrapper と、そこに書いた実行のメソッド
 - 共通の mapper の `selectOne(User::getName, name)` のように、列を直接渡すメソッド
 - `apply`、`inSql`、`having`、`setSql` などに書いた SQL（文字列と定数で決まるもの）
 
-引数で受け取った Wrapper、`allEq(map)`、エンティティを渡した `new QueryWrapper<>(user)`、値の決まらない列の名前は読めません。読み切れない呼び出しがあれば、その場所を文の「注意」に表示します。Map で渡す条件の列（`selectByMap` など）も文に入りません。値が null のフィールドの列を SQL から外すことも、文の「注意」に書きます。サービスから直接呼んだ `Db` のメソッド、`userMapper.lambda().eq(...).exists()` のように mapper から作る Wrapper のメソッドの呼び出し、`SqlInjector` で足したメソッド、MyBatis-Plus 以外のライブラリ（mybatis-plus-join など）が作る文は、まだ文にしません。これらは警告に出します。
+引数で受け取った Wrapper、`allEq(map)`、エンティティを渡した `new QueryWrapper<>(user)`、値の決まらない列の名前は読めません。読み切れない呼び出しがあれば、その場所を文の「注意」に表示し、「Wrapper の条件」の行に「読み切れない条件あり」と付けます。呼び出しの木で見つけた呼び出し元（影響範囲と同じ木から、読み込みのあとに足すもの）の Wrapper は読まないので、その数を「Wrapper の条件」に表示します。Map で渡す条件の列（`selectByMap` など）も文に入りません。値が null のフィールドの列を SQL から外すことも、文の「注意」に書きます。サービスから直接呼んだ `Db` のメソッド、`userMapper.lambda().eq(...).exists()` のように mapper から作る Wrapper のメソッドの呼び出し、`SqlInjector` で足したメソッド、MyBatis-Plus 以外のライブラリ（mybatis-plus-join など）が作る文は、まだ文にしません。これらは警告に出します。
 
 ## 対応する JPA の書き方
 

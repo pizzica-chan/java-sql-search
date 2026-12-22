@@ -2300,7 +2300,21 @@ async function loadGraphCallers(idx, seq) {
     ui.detail.callers = [...ui.detail.callers, ...r.callers];
     ui.detail.callersPending = false;
     const old = $('detail-body').querySelector('.callers, .callers-none');
-    if (old) old.replaceWith(renderCallers(ui.detail));
+    if (old) {
+      const callers = renderCallers(ui.detail);
+      old.replaceWith(callers);
+      // Wrapper の条件の欄の「読んでいない呼び出し元」の数も書き直す。欄を閉じていれば、閉じたままにする
+      const before = $('d-wrappers');
+      const wrappers = renderWrappers(ui.detail);
+      if (wrappers) {
+        if (before) {
+          wrappers.open = before.open;
+          before.replaceWith(wrappers);
+        } else {
+          callers.before(wrappers);
+        }
+      }
+    }
     return;
   }
 }
@@ -2376,6 +2390,8 @@ function renderAnalysis(d) {
   }
   const vars = renderVariables(d);
   if (vars) parts.push(vars);
+  const wrappers = renderWrappers(d);
+  if (wrappers) parts.push(wrappers);
   parts.push(renderCallers(d));
   if (d.notes.length) {
     parts.push(el('ul', { class: 'notes' }, ...d.notes.map((n) => el('li', { text: n }))));
@@ -4962,6 +4978,41 @@ function renderCallers(d) {
       text: '「呼び出しの流れ」のタブで、呼び出し元のコードをさかのぼって読む',
       onclick: () => switchPane('flow'),
     }));
+}
+
+/** MyBatis-Plus の文の呼び出し元ごとに、Wrapper の条件を付けた SQL を並べる。行を押すとソースのタブでその行を表示する */
+function renderWrappers(d) {
+  const wrappers = d.wrappers || [];
+  // 呼び出しの木で見つけた呼び出し元（methodId のあるもの）は、読み込みのあとで見つけるので、Wrapper を読んでいない
+  const unread = d.takesWrapper ? d.callers.filter((c) => c.methodId !== undefined).length : 0;
+  if (!wrappers.length && !unread) return null;
+  return el('details', { class: 'cols vars', id: 'd-wrappers', open: '' },
+    el('summary', {
+      text: `Wrapper の条件（${wrappers.length}）`,
+      'data-tip': '呼び出し元で組み立てている Wrapper の条件、並べ替え、更新の列を付けた SQL です。'
+        + 'if や真偽値の引数で付いたり付かなかったりする条件は、すべて付けています。'
+        + '「…」は、エンティティのすべての列です。',
+    }),
+    el('div', { class: 'var-list' }, el('ul', { class: 'var-sites' }, ...wrappers.map((w) => {
+      const go = () => showSource({ path: w.path, line: w.line });
+      return el('li', {
+        class: 'var-site', role: 'button', tabindex: '0',
+        title: `${w.path}:${w.line}\nクリックすると、このファイルのこの行を表示します`,
+        act: { kind: 'caller', target: { path: w.path, line: w.line }, path: w.path, line: w.line, method: w.method, click: 'show' },
+        onclick: go,
+        onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } },
+      }, el('div', { class: 'var-r1' },
+        el('span', { class: 'where mono', text: `${w.path.split('/').pop()}:${w.line}` }),
+        el('span', { class: 'method', text: w.method }),
+        w.unread ? el('span', {
+          class: 'var-kind', text: '読み切れない条件あり',
+          'data-tip': 'ほかのメソッドから受け取った Wrapper や、値の決まらない列の名前など、読めない条件があります。その列は入っていません。',
+        }) : null),
+      ...w.sqls.map((sql) => el('code', { class: 'wrapper-sql', text: sql })));
+    })), unread ? el('div', {
+      class: 'var-note',
+      text: `呼び出しの木で見つけた呼び出し元 ${unread} か所の Wrapper は読んでいません。その条件の列は、ここと検索と表に入っていません。`,
+    }) : null));
 }
 
 async function openFile() {

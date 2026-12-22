@@ -24,6 +24,7 @@ import java.util.List;
  * @param callers      文を呼び出している Java のコード（型の名前から推定したもの）
  * @param runBy        resultMap のネストした select でこの文を実行する文の完全な id（それを実行する文も含む）
  * @param variables    SQL に残った ${...} と、呼び出し元が渡している値
+ * @param wrappers      MyBatis-Plus の文の呼び出し元で組み立てている Wrapper。ほかの文では空
  */
 public record SqlStatement(
         Path file,
@@ -43,7 +44,7 @@ public record SqlStatement(
         SqlAnalysis analysis,
         List<Caller> callers,
         List<String> runBy,
-        List<SqlVariable> variables) {
+        List<SqlVariable> variables, List<WrapperUse> wrappers) {
 
     /** 文の書き方（MyBatis の mapper XML、JPA など）。 */
     public enum Source {

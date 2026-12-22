@@ -41,6 +41,7 @@ import javasqlsearch.model.SqlAnalysis;
 import javasqlsearch.model.SqlStatement;
 import javasqlsearch.model.SqlVariable;
 import javasqlsearch.model.UnresolvedCall;
+import javasqlsearch.model.WrapperUse;
 import javasqlsearch.model.XmlBean;
 import javasqlsearch.sql.SqlAnalyzer;
 import javasqlsearch.xml.XNode;
@@ -377,7 +378,7 @@ public final class MapperScanner {
         return new SqlStatement(r.file(), r.relativePath(), r.namespace(), r.id(), r.type(), r.databaseId(),
                 r.source(), r.startLine(), r.endLine(), sql.annotated(), sql.plain(),
                 searchText, r.raw(), List.copyOf(notes), analysis, List.copyOf(callers),
-                List.copyOf(runBy), List.copyOf(variables));
+                List.copyOf(runBy), List.copyOf(variables), wrapper == null ? List.of() : wrapper.uses());
     }
 
     /** 1 つの文で ${...} に呼び出し元が渡す値を入れて構文解析する SQL の数の上限 */
@@ -527,16 +528,16 @@ public final class MapperScanner {
                 failed++;
             }
         }
-        if (!wrapper.sqls().isEmpty()) {
-            notes.add("呼び出し元の Wrapper から読んだ条件の列を、検索、CRUD 表、列の使われ方の表に入れました（"
-                    + wrapper.sqls().size() + " 通り）: " + String.join("; ", wrapper.sqls().stream().limit(MAX_WRAPPER_NOTES)
-                            .toList()) + (wrapper.sqls().size() > MAX_WRAPPER_NOTES ? " など" : ""));
+        long read = wrapper.uses().stream().filter(u -> !u.sqls().isEmpty()).count();
+        if (read > 0) {
+            notes.add("呼び出し元の Wrapper から読んだ条件の列を、検索、CRUD 表、列の使われ方の表に入れました（呼び出し " + read
+                    + " か所）。");
         }
         if (failed > 0) {
             notes.add("呼び出し元の Wrapper の条件を付けた SQL のうち " + failed + " 通りは構文解析できませんでした。"
                     + "そのテーブルと列は入っていないことがあります。");
         }
-        List<Caller> unread = wrapper.unread();
+        List<Caller> unread = wrapper.uses().stream().filter(WrapperUse::unread).map(WrapperUse::caller).toList();
         int at = notes.indexOf(MybatisPlusMethods.WRAPPER_NOTE);
         if (at >= 0) {
             notes.remove(at);
@@ -549,7 +550,7 @@ public final class MapperScanner {
         return out;
     }
 
-    /** 注意に書く、Wrapper の SQL と呼び出し元の数 */
+    /** 注意に書く、Wrapper を読み切れない呼び出し元の数 */
     private static final int MAX_WRAPPER_NOTES = 5;
 
     /** selectKey の SQL が読むテーブルと列を、文の解析の結果に足す */
