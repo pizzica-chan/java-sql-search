@@ -1532,26 +1532,20 @@ final class ExprEvaluator {
         return Optional.of(out);
     }
 
-    /** final のフィールドに、宣言で入れたリストか配列の要素。あとから要素を変えるかもしれないリストは読まない */
+    /** final のフィールドに、宣言で入れたリストか配列の要素。あとから要素を変えるかもしれないものは読まない */
     private Optional<List<String>> fieldList(String name, TypeDeclaration<?> type, CompilationUnit unit) {
-        for (TypeDeclaration<?> t = type; t != null;
-                t = t.getParentNode().filter(TypeDeclaration.class::isInstance).map(n -> (TypeDeclaration<?>) n).orElse(null)) {
-            for (FieldDeclaration fd : t.getFields()) {
-                for (VariableDeclarator v : fd.getVariables()) {
-                    if (!v.getNameAsString().equals(name)) {
-                        continue;
-                    }
-                    boolean fixed = fd.isFinal() || t instanceof ClassOrInterfaceDeclaration c && c.isInterface();
-                    Expression init = v.getInitializer().orElse(null);
-                    if (!fixed || init == null || init instanceof ObjectCreationExpr || !visiting.add(v)) {
-                        return Optional.empty();
-                    }
-                    try {
-                        return listValues(init, new Ctx(unit, t, null));
-                    } finally {
-                        visiting.remove(v);
-                    }
-                }
+        for (Node t = type; t != null; t = t.getParentNode().orElse(null)) {
+            if (!(t instanceof TypeDeclaration<?> owner) || owner.getFieldByName(name).isEmpty()) {
+                continue;
+            }
+            Expression init = Elements.fieldInitializer(owner, name);
+            if (init == null || !visiting.add(init)) {
+                return Optional.empty();
+            }
+            try {
+                return listValues(init, new Ctx(unit, owner, null));
+            } finally {
+                visiting.remove(init);
             }
         }
         return Optional.empty();
@@ -1661,27 +1655,9 @@ final class ExprEvaluator {
                 || typeOfName(e).equals("int");
     }
 
-    /**
-     * 要素を並べて書いたコレクションや配列の値。List.of("a", "b")、Arrays.asList(...)、Set.of(...)、
-     * {"a", "b"}、new String[] {...}、new ArrayList<>(List.of(...)) を読む。
-     */
+    /** 要素を並べて書いたリストや配列の値。書き方は {@link Elements#of} */
     private Optional<List<String>> literalList(Expression e, Ctx ctx) {
-        List<Expression> values = null;
-        if (e instanceof ArrayInitializerExpr a) {
-            values = a.getValues();
-        } else if (e instanceof ArrayCreationExpr ac && ac.getInitializer().isPresent()) {
-            values = ac.getInitializer().get().getValues();
-        } else if (e instanceof MethodCallExpr m && m.getScope().isPresent()) {
-            String scope = m.getScope().get().toString().replaceFirst("^java\\.util\\.", "");
-            boolean factory = (m.getNameAsString().equals("of") && Set.of("List", "Set", "Stream").contains(scope))
-                    || (m.getNameAsString().equals("asList") && scope.equals("Arrays"));
-            if (factory) {
-                values = m.getArguments();
-            }
-        } else if (e instanceof ObjectCreationExpr o && o.getArguments().size() == 1
-                && o.getAnonymousClassBody().isEmpty()) {
-            return literalList(o.getArguments().get(0), ctx);
-        }
+        List<Expression> values = Elements.of(e);
         if (values == null) {
             return Optional.empty();
         }

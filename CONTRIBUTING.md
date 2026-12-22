@@ -21,6 +21,7 @@
 | 引数の数の同じオーバーロードを、渡した値の型で絞る | `javasrc.Overloads`。`Declarations` と `MemberTypes` の両方から使う |
 | フィールドに入れて、あとで呼ぶ関数（ラムダ、メソッド参照、無名クラス）が、どのフィールドかどのメソッドの引数に入るか | `javasrc.Callbacks`。引数からフィールドへのつながりは `CallGraph.resolveFunctions` がたどる |
 | 数と文字のリテラルを文字列につないだときの形（`10L` は `10`、`1e3` は `1000.0`） | `javasrc.Numbers`。`${...}` の値と、アノテーションと Provider の SQL の両方から使う |
+| 要素を並べて書いたリストと配列（`List.of(...)`、`new String[] {...}`、フィールドに入れたもの）の要素と、あとから要素を変えるかの判定 | `javasrc.Elements`。`${...}` の値と Provider の SQL の両方から使う |
 | `String.format` と `formatted` の書式（`%1$s`、`%-5s`、はじめの引数の `Locale`） | `javasrc.Formats`。`${...}` の値、Provider の SQL、文の id のどれからも使う |
 | enum の定数のフィールドに入る値を書いた式（`Sort.NAME.column`、`Sort.NAME.getColumn()`） | `javasrc.EnumFields`。`${...}` の値と Provider の SQL の両方から使う |
 | 継承するだけで文を作るライブラリ（MyBatis-Plus など） | `javasrc.Library`。ライブラリを足すときは 1 行足す |

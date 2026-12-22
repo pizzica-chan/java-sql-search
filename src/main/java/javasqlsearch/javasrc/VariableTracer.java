@@ -1560,6 +1560,10 @@ public final class VariableTracer {
             if (assigns.isEmpty() && v.getInitializer().isPresent()) {
                 return guarded(n, () -> evalAs(v.getType(), v.getInitializer().get())).withOrigin(pathOf(v), lineOf(v));
             }
+            if (assigns.isEmpty() && v.getParentNode().flatMap(Node::getParentNode).orElse(null)
+                    instanceof com.github.javaparser.ast.stmt.ForEachStmt loop) {
+                return elementOf(loop.getIterable(), v.getType(), n);
+            }
             List<Expression> values = valuesBefore(v.getInitializer().orElse(null), position(v), scope, assigns, n);
             if (values.stream().anyMatch(x -> Numbers.converts(v.getType(), x))) {
                 return Val.unknown("ローカル変数 " + name + " に入れるときに数や文字の型が変わるので、値が決まりません。");
@@ -1570,6 +1574,10 @@ public final class VariableTracer {
         // 引数
         for (Node p = n.getParentNode().orElse(null); p != null; p = p.getParentNode().orElse(null)) {
             if (p instanceof LambdaExpr l && l.getParameters().stream().anyMatch(x -> x.getNameAsString().equals(name))) {
+                if (l.getParameters().size() == 1 && l.getParentNode().orElse(null) instanceof MethodCallExpr each
+                        && each.getNameAsString().equals("forEach") && each.getScope().isPresent()) {
+                    return elementOf(each.getScope().get(), null, n);
+                }
                 return Val.unknown("ラムダ式の引数 " + name + " の値はたどっていません。");
             }
             if (p instanceof CatchClause cc && cc.getParameter().getNameAsString().equals(name)) {
@@ -1594,6 +1602,59 @@ public final class VariableTracer {
         }
         Optional<Val> imported = staticImport(name, n);
         return imported.orElseGet(() -> Val.unknown("ソースから値が決まらない名前 " + name + " です。"));
+    }
+
+    /** 拡張 for 文か forEach で、list の要素を 1 つずつ入れる変数 n の値。type は変数の型（ラムダ式の引数なら null） */
+    private Val elementOf(Expression list, Type type, NameExpr n) {
+        List<Expression> elements = elements(list, 0);
+        if (elements == null || elements.isEmpty()) {
+            return Val.unknown("繰り返しの変数 " + n.getNameAsString() + " に入る要素が決まりません。");
+        }
+        if (type != null && elements.stream().anyMatch(x -> Numbers.converts(type, x))) {
+            return Val.unknown("変数に入れるときに数や文字の型が変わるので、値が決まりません。");
+        }
+        return guarded(n, () -> union(elements, "繰り返しの変数 " + n.getNameAsString() + " に入る要素"));
+    }
+
+    /** リストか配列の要素を書いた式。変数なら、宣言で入れたあとに要素を変えないものだけを読む。読めなければ null */
+    private List<Expression> elements(Expression list, int level) {
+        if (level > 4) {
+            return null;
+        }
+        if (list instanceof NameExpr n) {
+            Optional<VariableDeclarator> local = findLocal(n);
+            if (local.isPresent()) {
+                VariableDeclarator v = local.get();
+                return v.getInitializer().isEmpty() || Elements.changed(v, scopeOf(v)) || assigned(v) ? null
+                        : elements(v.getInitializer().get(), level + 1);
+            }
+            if (isParameter(n)) {
+                return null;
+            }
+            for (Node t = n; t != null; t = t.getParentNode().orElse(null)) {
+                if (t instanceof TypeDeclaration<?> type && type.getFieldByName(n.getNameAsString()).isPresent()) {
+                    Expression init = Elements.fieldInitializer(type, n.getNameAsString());
+                    return init == null ? null : elements(init, level + 1);
+                }
+            }
+            return null;
+        }
+        if (list instanceof FieldAccessExpr f) {
+            Optional<JavaSources.TypeLocation> type = typeOfScope(f.getScope());
+            Expression init = type.map(t -> Elements.fieldInitializer(t.type(), f.getNameAsString())).orElse(null);
+            return init == null ? null : elements(init, level + 1);
+        }
+        if (list instanceof MethodCallExpr m && m.getNameAsString().equals("stream") && m.getScope().isPresent()) {
+            return elements(m.getScope().get(), level + 1);
+        }
+        return Elements.of(list);
+    }
+
+    /** 宣言したあとに、変数へ別の値を入れ直しているか */
+    private static boolean assigned(VariableDeclarator v) {
+        String name = v.getNameAsString();
+        return scopeOf(v).findFirst(AssignExpr.class, a -> a.getTarget() instanceof NameExpr t
+                && t.getNameAsString().equals(name)).isPresent();
     }
 
     /** {@link #valuesBefore} で、入れ直す前の引数の値を表す印 */
