@@ -65,7 +65,7 @@ Provider のメソッドは実行しないで、ソースを読んで SQL を組
 
 - SQL ビルダー（`new SQL() {{ SELECT(...); FROM(...); }}` や `new SQL().SELECT(...).FROM(...)`）は、呼び出しを書いた順に集めて、MyBatis と同じ形の SQL にする
 - 副問い合わせを別の `new SQL()` で組み立てて引数に渡した SQL も、MyBatis と同じ形にする（変数に入れてから渡したものを含む）。SQL ビルダーを引数に渡すメソッド（`addConditions(sql, p)` のような、共通の条件を足すメソッド）の中の呼び出しも、呼んだ位置に入れる。SQL ビルダーを返すメソッド（`SqlParts.base("users").WHERE(...)` の `base`）の中の呼び出しも、同じように入れる
-- 文字列の組み立ては、`+` による連結、`+=`、`StringBuilder#append`、`StringJoiner#add`、`String.join`（`List.of` や `Arrays.asList` で並べた値を含む）、`list.stream().collect(Collectors.joining(...))`、`String.format`、メソッドの戻り値を追う。メソッドに渡した値（`build("users")` の `"users"`）は、そのメソッドの引数の値として使う
+- 文字列の組み立ては、`+` による連結、`+=`、`StringBuilder#append`、`StringJoiner#add`、`String.join`（`List.of` や `Arrays.asList` で並べた値を含む）、`list.stream().collect(Collectors.joining(...))`、`String.format` と `formatted`（書式の `%s` と `%d`。`%1$s` のような引数の番号と、幅の指定を含む）、メソッドの戻り値を追う。メソッドに渡した値（`build("users")` の `"users"`）は、そのメソッドの引数の値として使う
 - 追うメソッドは同じクラスと外側のクラス、親クラスのメソッド、static import したメソッド、`SqlUtils.where(...)` のように型の名前で呼ぶほかのクラスの static メソッド。変数に入れたオブジェクトのメソッド（`helper.where()`）は追わない。StringBuilder を渡したメソッド（`addConditions(sb)`）の中で足す文字列も、呼んだ位置に入れる。親クラスのメソッドの中で呼ぶ `table()` のようなメソッドは、Java と同じく、Provider に指定したクラスで上書きしたものを使う
 - `if` の中で足す句もすべて含める。`if` と `else`（`else if` を含む）で別の句を足すときは、すべてつなげると文にならないので、分かれ道の側ごとに SQL を作り、そのすべてのテーブルと列を解析に含める。条件演算子（`条件 ? a : b`）、switch、2 つ以上の `return`、`if` の中で変数に別の値を入れ直す書き方も、同じように側ごとに SQL を作る。どの側も 1 回は通るように作り、すべての組み合わせは作らない。表示するのは、それぞれの分かれ道の最初の側（`return` では最後の `return`、入れ直しでは最後に入れた値）の SQL。64 通りまで作り、通っていない側が残ったときは「注意」に表示する
 - `sb.setLength(0)` と `list.clear()` で空にしたものは、空にしたあとの文字列だけを使う。`sb.setLength(sb.length() - 2)` のように末尾を削る書き方も読む
@@ -399,7 +399,7 @@ SQL に `${...}` が残った文では、mapper のメソッドの呼び出し�
 
 - 文字列、数、真偽値のリテラル。`null` は、MyBatis と同じく空の文字列になる（`"a" + null` のように文字列につなぐと `null` の文字になる）。`(char) 98` や `double` の変数に入れた `3` のように、数や文字の型が変わるものは値が決まらないとする
 - `final` のフィールドの定数（同じクラス、ほかのクラス、static import、インターフェースの定数）と、enum の定数。初期値を書かない `final` のフィールドは、コンストラクターで代入した値を使う（`this.column = byAge ? "age" : "name";`）。引数を代入したもの（`this.column = column;`）は値が決まらないとする
-- それらを `+` でつないだ式、`toUpperCase()` などの文字列のメソッド、`String.format`（書式の `%s` と `%d`）、enum の `name()`。enum の型の変数の `kind.name()` はその enum のすべての定数を値の候補にする
+- それらを `+` でつないだ式、`toUpperCase()` などの文字列のメソッド、`String.format` と `formatted`（書式の `%s` と `%d`。`%1$s` のような引数の番号と、幅の指定を含む）、enum の `name()`。enum の型の変数の `kind.name()` はその enum のすべての定数を値の候補にする
 - enum の定数の `final` のフィールド（`Sort.NAME.column`）と、フィールドを返すだけのメソッド（`Sort.NAME.getColumn()`。Lombok の `@Getter` が作るものを含む）。値はフィールドの初期値か、コンストラクターでフィールドに入れる引数に定数が渡す値（`NAME("name")` の `"name"`）を使う。enum の型の変数（`sort.getColumn()`）は、すべての定数の値を候補にする。`var sort = Sort.NAME;` のように型を書かない変数も初期値の enum の型の変数として読む。定数ごとにメソッドを上書きしているものは、値が決まらないとする
 - 条件演算子（`条件 ? a : b`）と switch 式。すべての値が決まるときは、すべてを値の候補にする
 - ローカル変数。呼び出しの前に必ず通るところで最後に入れた値を使い、そのあとに `if` などの中で入れた値も候補にする（`if` と `else` で入れたなら両方）。`+=` などで値を足す変数は値が決まらないとする

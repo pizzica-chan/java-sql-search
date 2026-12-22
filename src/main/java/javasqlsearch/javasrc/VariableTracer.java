@@ -1777,10 +1777,9 @@ public final class VariableTracer {
         // 同じファイルの中の型（入れ子の型を含む）
         String last = text.substring(text.lastIndexOf('.') + 1);
         if (unit != null) {
-            for (TypeDeclaration<?> t : unit.findAll(TypeDeclaration.class)) {
-                if (t.getNameAsString().equals(last)) {
-                    return Optional.of(location(t));
-                }
+            TypeDeclaration<?> t = JavaSources.typeIn(unit, last);
+            if (t != null) {
+                return Optional.of(location(t));
             }
         }
         // 小文字で始まる名前は 1 つの名前（JeecgBoot の oConvertUtils）だけをクラスの名前として探す
@@ -1821,10 +1820,18 @@ public final class VariableTracer {
             }
         }
         String s = scope.toString();
-        if ((s.equals("String") || s.equals("java.lang.String")) && name.equals("format") && !m.getArguments().isEmpty()) {
-            return format(m);
-        }
         boolean stringType = s.equals("String") || s.equals("java.lang.String");
+        if (stringType && name.equals("format") && !m.getArguments().isEmpty()) {
+            List<Expression> args = Formats.arguments(m);
+            return format(args.get(0), args.subList(1, args.size()));
+        }
+        // 自前のクラスの formatted() は除く
+        if (name.equals("formatted")) {
+            Val pattern = eval(scope);
+            if (pattern.kind() == Kind.CONSTANT && pattern.text()) {
+                return format(scope, m.getArguments());
+            }
+        }
         if (stringType && name.equals("join") && m.getArguments().size() == 2 && singleString(m.getArgument(1))) {
             // String.join("_", "only_table") のように、可変長の引数が 1 つなら、その値のまま
             return eval(m.getArgument(1)).joined();
@@ -1945,42 +1952,39 @@ public final class VariableTracer {
         return all.withoutOrigin();
     }
 
-    /** String.format の値。書式の %s と %d と、%%、%n だけを読む */
-    private Val format(MethodCallExpr m) {
-        Val pattern = eval(m.getArgument(0));
+    /** String.format と formatted の値。書式の読み方は {@link Formats} */
+    private Val format(Expression format, List<Expression> args) {
+        Val pattern = eval(format);
         if (pattern.kind() != Kind.CONSTANT || pattern.values().size() != 1) {
             return Val.unknown("String.format の書式が決まりません。");
         }
-        String f = pattern.values().get(0);
-        List<Val> args = new ArrayList<>();
-        for (int i = 1; i < m.getArguments().size(); i++) {
-            Val v = eval(m.getArgument(i));
-            if (v.kind() != Kind.CONSTANT || v.values().size() != 1) {
-                return Val.unknown("String.format に渡す値が決まりません。");
-            }
-            args.add(v);
-        }
-        StringBuilder sb = new StringBuilder();
-        int next = 0;
-        for (int i = 0; i < f.length(); i++) {
-            char c = f.charAt(i);
-            if (c != '%') {
-                sb.append(c);
+        Val all = Val.of("", true);
+        for (Formats.Piece p : Formats.parse(pattern.values().get(0), System.lineSeparator())) {
+            if (p.isText()) {
+                all = concat(all, Val.of(p.text(), true));
                 continue;
             }
-            char k = i + 1 < f.length() ? f.charAt(i + 1) : ' ';
-            if (k == '%') {
-                sb.append('%');
-            } else if (k == 'n') {
-                sb.append(System.lineSeparator());
-            } else if ((k == 's' || k == 'd') && next < args.size()) {
-                sb.append(args.get(next++).joined().values().get(0));
-            } else {
-                return Val.unknown("String.format の書式（%" + k + "）は読みません。");
+            if (p.arg() >= args.size()) {
+                return Val.unknown("String.format に渡す値が決まりません。");
             }
-            i++;
+            Val v = eval(args.get(p.arg()));
+            if (v.kind() == Kind.CONSTANT) {
+                List<String> texts = new ArrayList<>();
+                for (String value : v.joined().values()) {
+                    String text = p.apply(value);
+                    if (text == null) {
+                        return Val.unknown("String.format の書式（" + p.text() + "）は読みません。");
+                    }
+                    texts.add(text);
+                }
+                v = new Val(Kind.CONSTANT, texts, "", true, "", 0);
+            }
+            all = concat(all, v);
+            if (all.kind() != Kind.CONSTANT) {
+                return all;
+            }
         }
-        return Val.of(sb.toString(), true);
+        return all;
     }
 
     /** kind のような変数の型が読み込んだソースの enum なら、その定数の名前。そうでなければ空 */

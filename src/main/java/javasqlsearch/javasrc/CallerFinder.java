@@ -1460,23 +1460,23 @@ public final class CallerFinder {
     private static boolean formatParts(Expression e, List<Expression> out) {
         if (!(e instanceof MethodCallExpr m) || !m.getNameAsString().equals("format") || m.getScope().isEmpty()
                 || !Set.of("String", "java.lang.String").contains(m.getScope().get().toString())
-                || m.getArguments().isEmpty() || !(m.getArgument(0) instanceof StringLiteralExpr f)) {
+                || m.getArguments().isEmpty()) {
             return false;
         }
-        if (f.asString().isEmpty()) {
-            // String.format("") は部品が無い。分けずに式のまま扱う
+        List<Expression> args = Formats.arguments(m);
+        // String.format("") は部品が無い。分けずに式のまま扱う
+        if (!(args.get(0) instanceof StringLiteralExpr f) || f.asString().isEmpty()) {
             return false;
         }
-        String[] pieces = f.asString().split("%s", -1);
-        if (pieces.length != m.getArguments().size() || f.asString().replace("%s", "").contains("%")) {
+        List<Formats.Piece> pieces = Formats.parse(f.asString(), "\n");
+        if (!pieces.stream().allMatch(p -> p.isText() ? !p.text().contains("%") : p.plain() && p.arg() + 1 < args.size())) {
             return false;
         }
-        for (int i = 0; i < pieces.length; i++) {
-            if (!pieces[i].isEmpty()) {
-                out.add(new StringLiteralExpr(pieces[i]));
-            }
-            if (i + 1 < m.getArguments().size()) {
-                concatParts(m.getArgument(i + 1), out);
+        for (Formats.Piece p : pieces) {
+            if (p.isText()) {
+                out.add(new StringLiteralExpr(p.text()));
+            } else {
+                concatParts(args.get(p.arg() + 1), out);
             }
         }
         return true;
@@ -3041,23 +3041,6 @@ public final class CallerFinder {
         return unit != null && isTypeName(unit, name);
     }
 
-    /** 最後に型の名前を集めたファイルと、その名前。同じファイルの中で何度も聞くので、ファイルごとに 1 度だけ集める */
-    private CompilationUnit typeNamesUnit;
-    private Set<String> typeNames = Set.of();
-
-    /** ファイルに書いた型（入れ子の型を含む）の名前 */
-    private Set<String> typeNamesOf(CompilationUnit unit) {
-        if (typeNamesUnit != unit) {
-            Set<String> names = new HashSet<>();
-            for (TypeDeclaration<?> t : unit.findAll(TypeDeclaration.class)) {
-                names.add(t.getNameAsString());
-            }
-            typeNamesUnit = unit;
-            typeNames = names;
-        }
-        return typeNames;
-    }
-
     /**
      * ResourceUtil.query() の ResourceUtil のように、名指しの import、同じパッケージ、* の import、同じファイルか
      * java.lang のクラスの名前か。小文字で始まるクラスの名前（JeecgBoot の oConvertUtils）も含める。mapper の名前は含めない
@@ -3069,7 +3052,7 @@ public final class CallerFinder {
         Imports imports = Imports.of(unit);
         if (imports.single(name) != null
                 || imports.resolve(name, n -> sources.hasTypeFile(n.substring(0, Math.max(0, n.lastIndexOf('.'))), name)) != null
-                || typeNamesOf(unit).contains(name)) {
+                || JavaSources.typeIn(unit, name) != null) {
             return true;
         }
         return JAVA_LANG_TYPES.computeIfAbsent(name, n -> {
@@ -3157,9 +3140,9 @@ public final class CallerFinder {
         }
         // 同じファイルに書いた同じ単純名の型は、import より優先する。入れ子の mapper インターフェース（Outer.InnerMapper）か、
         // mapper ではないクラス（MapStruct の UserMapper など）
-        List<com.github.javaparser.ast.body.TypeDeclaration> own = unit.findAll(
-                com.github.javaparser.ast.body.TypeDeclaration.class, t -> t.getNameAsString().equals(type));
-        for (com.github.javaparser.ast.body.TypeDeclaration<?> t : own) {
+        List<TypeDeclaration> own = JavaSources.typeIn(unit, type) == null ? List.of()
+                : unit.findAll(TypeDeclaration.class, t -> t.getNameAsString().equals(type));
+        for (TypeDeclaration<?> t : own) {
             String ns = namespaceOf(t.getFullyQualifiedName().orElse(""), candidates);
             if (ns != null) {
                 return Set.of(ns);

@@ -499,7 +499,8 @@ final class ExprEvaluator {
                 switch (name) {
                     case "format":
                         if (!args.isEmpty()) {
-                            return format(eval(args.get(0), ctx), args.subList(1, args.size()), ctx);
+                            List<Expression> values = Formats.arguments(m);
+                            return format(eval(values.get(0), ctx), values.subList(1, values.size()), ctx);
                         }
                         break;
                     case "join":
@@ -766,30 +767,26 @@ final class ExprEvaluator {
         return !(e instanceof StringLiteralExpr || e instanceof TextBlockLiteralExpr || e instanceof BinaryExpr);
     }
 
+    /** 書式に値を入れる。読まない変換と、足りない引数は、値の分からないものにする */
     private String format(String pattern, List<Expression> args, Ctx ctx) {
+        List<Expression> values = args;
+        // String.format("...", new Object[] {"users", "id"}) は、配列の要素を 1 つずつ渡すのと同じ
+        if (args.size() == 1 && args.get(0) instanceof ArrayCreationExpr a && a.getInitializer().isPresent()) {
+            values = a.getInitializer().get().getValues();
+        }
         StringBuilder sb = new StringBuilder();
-        int argIndex = 0;
-        for (int i = 0; i < pattern.length(); i++) {
-            char c = pattern.charAt(i);
-            if (c == '%' && i + 1 < pattern.length()) {
-                char next = pattern.charAt(i + 1);
-                if (next == '%') {
-                    sb.append('%');
-                    i++;
-                    continue;
-                }
-                if (next == 'n') {
-                    sb.append('\n');
-                    i++;
-                    continue;
-                }
-                if ("sdS".indexOf(next) >= 0 && argIndex < args.size()) {
-                    sb.append(eval(args.get(argIndex++), ctx));
-                    i++;
-                    continue;
-                }
+        for (Formats.Piece p : Formats.parse(pattern, "\n")) {
+            if (p.isText()) {
+                sb.append(p.text());
+            } else if (p.arg() >= values.size()) {
+                guessed = true;
+                sb.append("${arg").append(p.arg() + 1).append('}');
+            } else {
+                String value = eval(values.get(p.arg()), ctx);
+                // 値の分からない ${式} には、幅や大文字の指定を使わない
+                String text = value.contains("${") ? value : p.apply(value);
+                sb.append(text != null ? text : unknown(values.get(p.arg())));
             }
-            sb.append(c);
         }
         return sb.toString();
     }
@@ -1678,10 +1675,9 @@ final class ExprEvaluator {
         String[] parts = dottedName.split("\\.");
         String last = parts[parts.length - 1];
         if (ctx.unit() != null) {
-            for (TypeDeclaration<?> t : ctx.unit().findAll(TypeDeclaration.class)) {
-                if (t.getNameAsString().equals(last)) {
-                    return sources.locate(ctx.unit(), t);
-                }
+            TypeDeclaration<?> t = JavaSources.typeIn(ctx.unit(), last);
+            if (t != null) {
+                return sources.locate(ctx.unit(), t);
             }
         }
         String pkg = ctx.unit() == null ? "" : ctx.unit().getPackageDeclaration()
@@ -1696,10 +1692,9 @@ final class ExprEvaluator {
             for (int i = parts.length - 2; i >= 0; i--) {
                 Optional<JavaSources.TypeLocation> outer = sources.findType(parts[i], pkg);
                 if (outer.isPresent()) {
-                    for (TypeDeclaration<?> t : outer.get().unit().findAll(TypeDeclaration.class)) {
-                        if (t.getNameAsString().equals(last)) {
-                            return sources.locate(outer.get().unit(), t);
-                        }
+                    TypeDeclaration<?> t = JavaSources.typeIn(outer.get().unit(), last);
+                    if (t != null) {
+                        return sources.locate(outer.get().unit(), t);
                     }
                 }
             }

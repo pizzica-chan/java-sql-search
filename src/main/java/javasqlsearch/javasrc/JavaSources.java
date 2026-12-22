@@ -4,6 +4,7 @@ import com.github.javaparser.JavaParser;
 import com.github.javaparser.ParseResult;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import java.io.IOException;
 import java.nio.charset.Charset;
@@ -48,14 +49,11 @@ public final class JavaSources {
             String simple = name.substring(0, name.length() - ".java".length());
             bySimpleName.computeIfAbsent(simple, k -> new ArrayList<>()).add(f);
         }
-        ParserConfiguration config = new ParserConfiguration()
-                .setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE)
-                .setAttributeComments(false);
-        this.parser = new JavaParser(config);
+        this.parser = new JavaParser(WithoutValidation.configure(new ParserConfiguration().setAttributeComments(false)));
     }
 
     /** {@link #parseOnce} で読んだ構文木に付ける、ファイルの場所 */
-    private static final com.github.javaparser.ast.DataKey<Path> FILE = new com.github.javaparser.ast.DataKey<>() {
+    private static final DataKey<Path> FILE = new DataKey<>() {
     };
 
     public Path root() {
@@ -224,6 +222,7 @@ public final class JavaSources {
             ParseResult<CompilationUnit> r = parseText(text(f));
             if (r.isSuccessful() && r.getResult().isPresent()) {
                 fileOf.put(r.getResult().get(), f);
+                indexTypes(r.getResult().get());
                 return r.getResult();
             }
             String problem = r.getProblems().isEmpty() ? "" : r.getProblems().get(0).getVerboseMessage();
@@ -246,6 +245,7 @@ public final class JavaSources {
         ParseResult<CompilationUnit> r = parseText(textOnce(file));
         if (r.isSuccessful() && r.getResult().isPresent()) {
             r.getResult().get().setData(FILE, file);
+            indexTypes(r.getResult().get());
             return r.getResult();
         }
         String problem = r.getProblems().isEmpty() ? "" : r.getProblems().get(0).getVerboseMessage();
@@ -356,15 +356,14 @@ public final class JavaSources {
                 continue;
             }
             String pkg = cu.get().getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
-            for (TypeDeclaration<?> t : cu.get().findAll(TypeDeclaration.class)) {
-                if (t.getNameAsString().equals(simpleName)) {
-                    TypeLocation loc = new TypeLocation(f, cu.get(), t);
-                    if (pkg.equals(preferPackage)) {
-                        return Optional.of(loc);
-                    }
-                    if (best == null) {
-                        best = loc;
-                    }
+            TypeDeclaration<?> t = typeIn(cu.get(), simpleName);
+            if (t != null) {
+                TypeLocation loc = new TypeLocation(f, cu.get(), t);
+                if (pkg.equals(preferPackage)) {
+                    return Optional.of(loc);
+                }
+                if (best == null) {
+                    best = loc;
                 }
             }
         }
@@ -413,7 +412,7 @@ public final class JavaSources {
             if (cu.isEmpty() || !packageOf(cu.get()).equals(pkg)) {
                 continue;
             }
-            TypeDeclaration<?> t = typesOf(cu.get()).get(simpleName);
+            TypeDeclaration<?> t = typeIn(cu.get(), simpleName);
             if (t != null) {
                 return Optional.of(new TypeLocation(f, cu.get(), t));
             }
@@ -425,8 +424,6 @@ public final class JavaSources {
     private String[] folderOf;
     /** パッケージのフォルダごとの、そのフォルダのファイル（allFiles の順） */
     private final Map<String, List<Path>> packageDirFiles = new HashMap<>();
-    /** 解析したファイルごとの、型の名前と型（入れ子の型を含む。同じ名前なら先に書いた型） */
-    private final Map<CompilationUnit, Map<String, TypeDeclaration<?>>> typesOf = new java.util.IdentityHashMap<>();
 
     /**
      * パッケージのフォルダ（dir）にあるファイル。入れ子のクラスを探すたびにすべてのファイルのフォルダを作り直すと、
@@ -452,14 +449,29 @@ public final class JavaSources {
         });
     }
 
-    private Map<String, TypeDeclaration<?>> typesOf(CompilationUnit unit) {
-        return typesOf.computeIfAbsent(unit, u -> {
-            Map<String, TypeDeclaration<?>> m = new HashMap<>();
-            for (TypeDeclaration<?> t : u.findAll(TypeDeclaration.class)) {
-                m.putIfAbsent(t.getNameAsString(), t);
-            }
-            return m;
-        });
+    /**
+     * ファイルの中の、型の名前と型（入れ子の型を含む。同じ名前なら先に書いた型）。型を探すたびに構文木の全体をたどると、
+     * 大きなプロジェクトでは読み込みの時間の多くを占めていた。構文木に持たせるので、構文木を捨てれば一緒に消える
+     */
+    private static final DataKey<Map<String, TypeDeclaration<?>>> TYPES = new DataKey<>() {
+    };
+
+    /** 画面からの要求が並んで読むので、ほかから見えるようになる前の、解析した直後に作る */
+    private static void indexTypes(CompilationUnit unit) {
+        unit.setData(TYPES, typesOf(unit));
+    }
+
+    private static Map<String, TypeDeclaration<?>> typesOf(CompilationUnit unit) {
+        Map<String, TypeDeclaration<?>> types = new HashMap<>();
+        for (TypeDeclaration<?> t : unit.findAll(TypeDeclaration.class)) {
+            types.putIfAbsent(t.getNameAsString(), t);
+        }
+        return types;
+    }
+
+    /** ファイルの中の、その単純名の型。入れ子の型も探し、同じ名前なら先に書いた型を返す。無ければ null */
+    static TypeDeclaration<?> typeIn(CompilationUnit unit, String simpleName) {
+        return (unit.containsData(TYPES) ? unit.getData(TYPES) : typesOf(unit)).get(simpleName);
     }
 
     private static String packageOf(CompilationUnit unit) {
