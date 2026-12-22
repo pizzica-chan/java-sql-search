@@ -19,6 +19,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.SuperExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.stmt.ReturnStmt;
@@ -137,6 +138,8 @@ public final class WrapperColumns {
     private static final Pattern IF_SUFFIX = Pattern.compile("If[A-Z]\\w*$");
     /** Wrapper を入れる型の名前 */
     private static final Pattern WRAPPER_TYPE = Pattern.compile(".*Wrapper\\w*(?:<.*)?", Pattern.DOTALL);
+    /** alias + ".owner_id" のように、テーブルの別名だけが決まらない列 */
+    private static final Pattern UNKNOWN_ALIAS = Pattern.compile("\\$\\{[^}]*}\\.(\\w+)");
     /** Wrapper を渡して文を実行するメソッドの名前 */
     private static final Pattern RUNS = Pattern.compile(
             "(?i)(select|list|page|count|get|find|update|delete|remove|exist|one|query|save).*");
@@ -635,6 +638,13 @@ public final class WrapperColumns {
 
         /** メソッド in の中で、変数 name の Wrapper に足している条件 */
         private void built(CallableDeclaration<?> in, String name, int depth) {
+            for (VariableDeclarator v : in.findAll(VariableDeclarator.class)) {
+                // QueryWrapper<T> query = (QueryWrapper<T>) wrapper; のように、同じ Wrapper を入れた変数
+                if (v.getInitializer().map(WrapperColumns::strip).filter(i -> i instanceof NameExpr n
+                        && n.getNameAsString().equals(name)).isPresent() && seen.add(v)) {
+                    built(in, v.getNameAsString(), depth);
+                }
+            }
             for (AssignExpr a : in.findAll(AssignExpr.class)) {
                 if (a.getTarget().toString().equals(name) && !name.equals(rootName(a.getValue()))) {
                     wrapper(a.getValue(), depth + 1);
@@ -653,16 +663,38 @@ public final class WrapperColumns {
             }
         }
 
-        /** Wrapper の変数を、条件を足すメソッドに渡しているとき。同じクラスのメソッドなら、その中で足す条件を読む */
+        /**
+         * Wrapper の変数を、条件を足すメソッドに渡しているとき。同じクラスのメソッドか、ほかのクラスの static のメソッドなら、
+         * その中で足す条件を読む
+         */
         private void passed(MethodCallExpr c, int index, int depth) {
             MethodDeclaration own = ownMethod(c);
-            if (own != null && index < own.getParameters().size() && depth < MAX_DEPTH) {
-                if (seen.add(own)) {
-                    built(own, own.getParameter(index).getNameAsString(), depth + 1);
+            List<MethodDeclaration> targets = own != null ? List.of(own) : staticMethods(c);
+            if (!targets.isEmpty() && depth < MAX_DEPTH) {
+                for (MethodDeclaration m : targets) {
+                    if (seen.add(m)) {
+                        built(m, m.getParameter(index).getNameAsString(), depth + 1);
+                    }
                 }
             } else if (!RUNS.matcher(c.getNameAsString()).matches()) {
                 incomplete = true;
             }
+        }
+
+        /** クラスの名前から呼んだ（QueryUtils.addOrder(w, fields)）、ソースにある static のメソッド。同じ数の引数のものをすべて返す */
+        private List<MethodDeclaration> staticMethods(MethodCallExpr c) {
+            Expression scope = c.getScope().map(WrapperColumns::strip).orElse(null);
+            CompilationUnit from = c.findCompilationUnit().orElse(unit);
+            if (!(scope instanceof NameExpr n) || !typeName(n)) {
+                return List.of();
+            }
+            String name = n.getNameAsString();
+            String imported = Imports.of(from).single(name);
+            String pkg = imported != null && imported.contains(".") ? imported.substring(0, imported.lastIndexOf('.'))
+                    : from.getPackageDeclaration().map(d -> d.getNameAsString()).orElse("");
+            return sources.findType(name, pkg).map(t -> t.type().getMethodsByName(c.getNameAsString()).stream()
+                    .filter(m -> m.isStatic() && m.getParameters().size() == c.getArguments().size()).toList())
+                    .orElse(List.of());
         }
 
         /** 同じクラスの、Wrapper を返すメソッド（buildQueryWrapper(bo)） */
@@ -814,8 +846,14 @@ public final class WrapperColumns {
                 return null;
             }
             TypeDeclaration<?> type = e.findAncestor(TypeDeclaration.class).orElse(null);
-            String value = evaluator.eval(e, new ExprEvaluator.Ctx(unit, type,
+            // ほかのクラスのメソッドの中の式は、そのファイルの import で読む
+            String value = evaluator.eval(e, new ExprEvaluator.Ctx(e.findCompilationUnit().orElse(unit), type,
                     e.findAncestor(MethodDeclaration.class).orElse(null)));
+            java.util.regex.Matcher aliased = value == null ? null : UNKNOWN_ALIAS.matcher(value);
+            if (aliased != null && aliased.matches()
+                    && entity.properties().containsValue(aliased.group(1).toLowerCase(Locale.ROOT))) {
+                return aliased.group(1);
+            }
             return value == null || value.contains("${") ? null : value.trim();
         }
 
@@ -826,6 +864,11 @@ public final class WrapperColumns {
             }
             if (sql == null) {
                 incomplete |= !args.isEmpty();
+                // apply(MyBatisUtils.findInSet("tag_ids"), id) のように、列の名前を渡して SQL を作る関数。作る SQL は
+                // 分からないので読み切れないとしたまま、渡している列だけを入れる
+                args.stream().limit(2).filter(a -> a instanceof MethodCallExpr).flatMap(a -> a.findAll(StringLiteralExpr.class)
+                                .stream()).filter(this::knownColumn)
+                        .forEach(a -> (name.equals("setSql") ? parts.sets : parts.where).add(string(a) + " = ?"));
                 return;
             }
             // apply("date(created) = {0}", day) の {0} は値になる

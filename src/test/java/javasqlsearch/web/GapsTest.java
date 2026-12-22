@@ -28,7 +28,14 @@ class GapsTest {
     }
 
     private static Map<String, Object> gaps(String q) {
-        return WebServer.gaps(result, WebServer.query(Map.of("q", q)));
+        return gaps(result, WebServer.query(Map.of("q", q)));
+    }
+
+    /** 読み切れない文の数（UnreadTest で確かめる）を除いた、漏れの数 */
+    private static Map<String, Object> gaps(LoadResult r, javasqlsearch.search.SearchQuery query) {
+        Map<String, Object> m = new java.util.HashMap<>(WebServer.gaps(r, query));
+        m.keySet().removeIf(k -> k.startsWith("unread") && !k.equals("unresolvedCalls"));
+        return m;
     }
 
     @Test
@@ -66,13 +73,13 @@ class GapsTest {
         // 入らないので、Wrapper を受け取るメソッドのある MyBatis-Plus は、そのテーブルの検索で注記に出す
         assertEquals(Map.of("libraries", List.of("MyBatis-Plus", "MyBatis-Plus-Join"), "unresolvedCalls", 2,
                 "routines", 0, "routinesOutside", 0),
-                WebServer.gaps(r, WebServer.query(Map.of("q", "table:orders"))));
+                gaps(r, WebServer.query(Map.of("q", "table:orders"))));
         assertEquals(Map.of("libraries", List.of("MyBatis-Plus", "MyBatis-Plus-Join"), "unresolvedCalls", 2,
                 "routines", 0, "routinesOutside", 0),
-                WebServer.gaps(r, WebServer.query(Map.of("q", "table:users"))));
+                gaps(r, WebServer.query(Map.of("q", "table:users"))));
         // テーブルの分からない findWithOrders と selectJoinList だけを数える
         assertEquals(Map.of("libraries", List.of("MyBatis-Plus-Join"), "unresolvedCalls", 2,
                 "routines", 0, "routinesOutside", 0),
-                WebServer.gaps(r, WebServer.query(Map.of("q", "table:customers"))));
+                gaps(r, WebServer.query(Map.of("q", "table:customers"))));
     }
 }

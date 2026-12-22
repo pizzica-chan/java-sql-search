@@ -486,6 +486,51 @@ public final class SearchQuery {
         return true;
     }
 
+    /**
+     * 値の決まらない ${...} を含むテーブル名 name（product_${id}）が、テーブルの条件と、テーブルを付けた列の条件の
+     * すべてに一致しうるか。条件の名前にワイルドカードがあれば、一致しうるものとする
+     */
+    boolean mayNameTable(String name) {
+        StringBuilder regex = new StringBuilder();
+        java.util.regex.Matcher m = Pattern.compile("\\$\\{[^}]*}").matcher(normalizeName(name));
+        int from = 0;
+        String text = normalizeName(name);
+        while (m.find()) {
+            regex.append(Pattern.quote(text.substring(from, m.start()))).append(".*");
+            from = m.end();
+        }
+        Pattern p = Pattern.compile(regex.append(Pattern.quote(text.substring(from))).toString(), Pattern.CASE_INSENSITIVE);
+        for (Filter f : filters) {
+            boolean column = f.kind().equals("col");
+            if (f.negate() || !column && !TABLE_KINDS.contains(f.kind())) {
+                continue;
+            }
+            boolean may = false;
+            for (String value : f.values()) {
+                String v = normalizeName(value);
+                int dot = SqlAnalysis.columnDot(v);
+                String table = !column ? v : dot < 0 ? "" : v.substring(0, dot);
+                may |= column && dot < 0 || table.contains("*") || table.contains("?") || p.matcher(table).matches();
+            }
+            if (!may) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 列の条件（否定の条件は除く）で調べる句。句を問わない条件があれば、すべての句。列の条件が無ければ null */
+    Set<Clause> columnClauses() {
+        Set<Clause> out = null;
+        for (Filter f : filters) {
+            if (!f.negate() && f.kind().equals("col")) {
+                out = out == null ? java.util.EnumSet.noneOf(Clause.class) : out;
+                out.addAll(f.clauses().isEmpty() ? java.util.EnumSet.allOf(Clause.class) : f.clauses());
+            }
+        }
+        return out;
+    }
+
     public boolean matches(SqlStatement s) {
         return options.types().contains(s.type()) && matchesIgnoringType(s);
     }

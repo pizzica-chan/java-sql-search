@@ -4876,7 +4876,7 @@ const CALLERS_NONE_NOTE = '見つからなくても、使われていないと�
 /**
  * 結果に入っていないかもしれないものの知らせ。gaps はサーバーが検索ごとに返すもので、ライブラリが作る文（libraries）と、
  * SQL の見つからない mapper の呼び出しの数（unresolvedCalls）と、ストアドプロシージャか関数を呼ぶ文の数（routines と、
- * そのうちテーブルと列の条件で外れた routinesOutside）。テーブルを推定できるものは検索のテーブルの条件と
+ * そのうちテーブルと列の条件で外れた routinesOutside）と、テーブルか列を読み切れない文の数（unread）。テーブルを推定できるものは検索のテーブルの条件と
  * 一致するときだけ入っている
  */
 function gapText(view, gaps) {
@@ -4904,6 +4904,14 @@ function gapText(view, gaps) {
     parts.push(`ストアドプロシージャか関数を呼ぶ文 ${g.routinesOutside} 件は、その中で使うテーブルが分からないので、`
       + `テーブルと列の条件に一致しません。${view === 'impact' ? 'その文の経路はここに入っていません。' : ''}`);
   }
+  if (g.unread) {
+    const names = g.unreadStatements.slice(0, 3).map((x) => x.fullId.split('.').slice(-2).join('.')).join('、');
+    parts.push(`テーブルか列を読み切れないために、条件に一致しなかったのかもしれない文が ${g.unread} 件あります（${names}`
+      + `${g.unread > 3 ? ' など' : ''}）。${view === 'list' ? '' : `その文${what}はここに入っていません。`}`);
+  }
+  if (view === 'columns' && g.unreadInside) {
+    parts.push(`一致した文のうち ${g.unreadInside} 件は、読み切れない列があります。その列はここに入っていません。`);
+  }
   if (view === 'columns' && s.exampleClasses) {
     parts.push('MyBatis Generator の Example で組み立てる条件の列は、数えていません。');
   }
@@ -4915,6 +4923,15 @@ function gapText(view, gaps) {
 function gapNotes(view, gaps) {
   const text = gapText(view, gaps);
   return text ? [el('br'), text, warningsLink()] : [];
+}
+
+/** 条件に一致しなかったのかもしれない文の名前。押すと、一覧に無くても詳細を表示する */
+function unreadList(gaps) {
+  const list = (gaps && gaps.unreadStatements) || [];
+  if (!list.length) return null;
+  return el('ul', { class: 'unread-list' }, ...list.map((x) => el('li', {},
+    el('button', { type: 'button', class: 'linkish mono', text: x.fullId, onclick: () => select(x.idx) }))),
+  gaps.unread > list.length ? el('li', { class: 'muted', text: `ほか ${gaps.unread - list.length} 件` }) : null);
 }
 
 function warningsLink() {
@@ -4932,8 +4949,11 @@ function renderResultsGap() {
   if (gap) {
     // 一覧の幅が狭くても注記で一覧の文が隠れないように、1 行の見出しにして、理由は開いて読む
     parts.push(el('details', {},
-      el('summary', {}, 'この一覧に入っていない文があります。', warningsLink()),
-      el('div', { text: gap })));
+      // 検索ごとに変わる件数は、開かなくても見えるように見出しに出す
+      el('summary', {}, ui.searchGaps && ui.searchGaps.unread
+        ? el('strong', { text: `条件に合うかもしれないのに、この一覧に入っていない文が ${ui.searchGaps.unread} 件あります。` })
+        : 'この一覧に入っていない文があります。', warningsLink()),
+      el('div', { text: gap }), unreadList(ui.searchGaps)));
   }
   // 検索した条件で決める（検索窓を書き換えただけのときは変えない）。-called:yes も同じ絞り込み
   const calledNo = (ui.searchQ || '').trim().split(/\s+/)
@@ -5639,6 +5659,11 @@ async function init() {
     setFolderValue(s.loadingFolder || '');
     showLoading(true, s.progress);
     await waitForLoad();
+    // 前回のフォルダを読み込んでいる間に、ほかのフォルダを渡して開いたときは、続けてそのフォルダを読み込む
+    if (load && normPath(load).toLowerCase() !== normPath(s.loadingFolder || '').toLowerCase()) {
+      $('folder').value = load;
+      await startLoad(load);
+    }
     return;
   }
   setFolderValue(s.root || (s.recentFolders && s.recentFolders[0]) || '');

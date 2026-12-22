@@ -97,10 +97,10 @@ MyBatis-Plus の `BaseMapper` を継承した mapper の `selectById`、`insert`
 Wrapper を受け取るメソッド（`selectList`、`update` など）では、呼び出し元で組み立てている Wrapper から、条件（`eq`、`like`、`and(w -> ...)` など）、並べ替え、`groupBy`、`select`、`set` の列を読み、その列を付けた SQL も検索、CRUD 表、列の使われ方の表の対象にします。読んだ SQL は、詳細の「Wrapper の条件」に呼び出し元ごとに表示します。行を押すと、「ソース」のタブでその呼び出しを表示します。`if` や真偽値の引数（`eq(name != null, User::getName, name)`）で付いたり付かなかったりする条件は、すべて付くものとします。次の書き方を読みます。
 
 - 引数に書いた式（`new LambdaQueryWrapper<User>().eq(User::getName, name)`、`Wrappers.lambdaQuery()`、`userService.lambdaQuery().eq(...).list()`）と、自前の Wrapper の `eqIfPresent` のようなメソッド
-- 同じメソッドのローカル変数に入れて条件を足した Wrapper と、`buildQueryWrapper(bo)` のような同じクラスのメソッドが返す Wrapper
+- 同じメソッドのローカル変数に入れて条件を足した Wrapper（ほかのクラスの static のメソッドに渡して足した条件を含む）と、`buildQueryWrapper(bo)` のような同じクラスのメソッドが返す Wrapper
 - `userMapper.lambda().eq(...).voList()` のように、mapper から作る自前の Wrapper と、そこに書いた実行のメソッド
 - 共通の mapper の `selectOne(User::getName, name)` のように、列を直接渡すメソッド
-- `apply`、`inSql`、`having`、`setSql` などに書いた SQL（文字列と定数で決まるもの）
+- `apply`、`inSql`、`having`、`setSql` などに書いた SQL（文字列と定数で決まるもの）。`apply(MyUtils.findInSet("tag_ids"), id)` のように関数で作る SQL は読めないが、渡している列の名前は入れる
 
 引数で受け取った Wrapper は、そのメソッドを呼んでいる所を探して、渡している Wrapper を読みます（3 つ前の呼び出しまで）。「Wrapper の条件」には、渡している所を表示します。呼んでいる所が見つからないときと、`allEq(map)`、エンティティを渡した `new QueryWrapper<>(user)`、値の決まらない列の名前は読めません。読み切れない呼び出しがあれば、その場所を文の「注意」に表示し、「Wrapper の条件」の行に「読み切れない条件あり」と付けます。呼び出しの木で見つけた呼び出し元（影響範囲と同じ木から、読み込みのあとに足すもの）の Wrapper は読まないので、その数を「Wrapper の条件」に表示します。Map で渡す条件の列（`selectByMap` など）も文に入りません。値が null のフィールドの列を SQL から外すことも、文の「注意」に書きます。サービスから直接呼んだ `Db` のメソッド、`userMapper.lambda().eq(...).exists()` のように mapper から作る Wrapper のメソッドの呼び出し、`SqlInjector` で足したメソッド、MyBatis-Plus 以外のライブラリ（mybatis-plus-join など）が作る文は、まだ文にしません。これらは警告に出します。
 
@@ -574,6 +574,13 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 - ストアドプロシージャと、FROM や JOIN に書いた関数の中で使うテーブルと列。テーブルと列の条件の検索、CRUD 表、列の使われ方の表に出ない（文の注意に、呼んでいる名前を表示する）
 
 SQL の見つからない mapper の呼び出しがあると、CRUD 表、列の使われ方の表、影響範囲の上の件数の行に「SQL の見つからない mapper の呼び出しが 6 か所あります」のような注記と「警告を見る」のボタンを表示します。読めなかったファイル（解析できない mapper XML や Java のソースなど）があるとき、ライブラリの型を継承した mapper かサービスのクラスがあるとき（「MyBatis-Plus が作る文（SQL がソースに無い文）のテーブルは、ここに入っていません。」）、Kotlin のソースがあるとき、列の使われ方の表で Example のクラスがあるとき、ストアドプロシージャか関数を呼ぶ文があるときも、注記を表示します。ストアドプロシージャか関数を呼ぶ文は、CRUD 表と列の使われ方の表では、テーブルと列の条件を除けば検索に一致する文を数えます。SQL の一覧と影響範囲では、そのうちテーブルと列の条件で外れた文を数えます。SQL の一覧の上には「この一覧に入っていない文があります。」と表示し、押すと同じ注記を読めます。
+
+テーブルか列を読み切れない文は、検索の条件に合うはずなのに一致しないことがあります。そのような文があるときは、一覧の上に「条件に合うかもしれないのに、この一覧に入っていない文が 4 件あります。」のように件数を表示します。押すと文の名前が並び、名前を押すと詳細を表示します。CRUD 表、列の使われ方の表、影響範囲の注記と、CLI の出力にも件数を出します。数えるのは次の文です。
+
+- 構文解析できない SQL のある文
+- 値の決まらない `${...}` のある文。`ORDER BY ${col}` のように句が分かるものは、その句の検索（`order:`）のときだけ数える。テーブル名が `log_${day}` のように一部だけ決まらないものは、残りの部分が条件に合うときだけ数える
+- MyBatis-Plus の Wrapper を読み切れない呼び出しのある文（`src/test` の呼び出しは除く）と、Map で条件を渡す文
+- 「注意」に、列かテーブルが入っていないと書いた文（JPA のすぐに読む関連のテーブルなど）
 
 MyBatis-Plus の型を継承した mapper とサービスのクラスでは、ライブラリが作る文が使うテーブルを、型引数のエンティティから MyBatis-Plus と同じ規則で推定します。エンティティの `@TableName` の名前か、無ければクラス名を小文字とアンダースコアにした名前（`UserInfo` なら `user_info`）を使い、`application.yml` などの `mybatis-plus.global-config.db-config.table-prefix` を前に付けます（`@TableName` に名前を書いたときは、`keepGlobalPrefix = true` のときだけ付ける）。schema（`@TableName` の `schema` か、`db-config` の `schema`）があれば、`app.users` のように前に付けます。Wrapper の `inSql` や `apply`、`exists` などに書いた SQL の `from` と `join` の後ろのテーブルも、MyBatis-Plus の文が使うテーブルとします。`apply(sql, 値...)` の 2 つめからの引数は SQL の `{0}` に入れる値なので、テーブルを探しません。Wrapper かどうかは、変数の宣言の型で決めます。自前の Wrapper のクラスがソースにあれば、MyBatis-Plus の Wrapper を継承しているかを見ます。jar の中にあってソースに無いクラスは MyBatis-Plus のパッケージのものか、名前に Query か Update を含み Wrapper で終わるもの（`MyQueryWrapper` など）だけを Wrapper とします。どの Wrapper をどの mapper に渡すかは調べないので、すべての MyBatis-Plus の文がこれらのテーブルを使うものとします。テーブルを指定した検索（`table:users`、`update:users`、`where:users.email` など）では、これらのテーブルと一致するものだけを注記に数えます。テーブルを指定しない検索と、テーブルを推定できない次のものは、いつも数えます。
 

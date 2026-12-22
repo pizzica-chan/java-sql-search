@@ -147,6 +147,23 @@ class MybatisPlusWrapperTest {
         assertTrue(!s.wrappers().toString().contains("mail"), s.wrappers().toString());
     }
 
+    /** ほかのクラスの static のメソッドで足す条件と、列の名前を渡して SQL を作る関数 */
+    @Test
+    void conditionsAddedByStaticMethods() throws Exception {
+        write("Helper", "public class Helper {\n  static final String COL = \"cnt\";\n"
+                + "  public static <T> void more(Wrapper<T> w, String alias) {\n"
+                + "    QueryWrapper<T> q = (QueryWrapper<T>) w;\n    q.eq(COL, 1).gt(alias + \".age\", 2);\n  }\n"
+                + "  public static String inSet(String c) { return Dialect.current().inSet(c); }\n}");
+        SqlStatement s = load("selectList", "QueryWrapper<Usr> w = new QueryWrapper<Usr>().eq(\"mail\", 1);"
+                + " Helper.more(w, alias()); m.selectList(w);");
+        has(s, "mail(WHERE)", "cnt(WHERE)", "age(WHERE)");
+        assertTrue(!unread(s), s.notes()::toString);
+        // 作る SQL は分からないので読み切れないとしたまま、渡している列は入れる
+        s = load("selectList", "m.selectList(new QueryWrapper<Usr>().apply(Helper.inSet(\"mk_by\"), n));");
+        has(s, "mk_by(WHERE)");
+        assertTrue(unread(s), s.notes()::toString);
+    }
+
     /** 名前に Wrapper の付かない、組み立て役の変数 */
     @Test
     void builderVariables() throws Exception {

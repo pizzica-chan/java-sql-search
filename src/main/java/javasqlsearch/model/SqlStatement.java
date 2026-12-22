@@ -45,6 +45,9 @@ public record SqlStatement(
         List<Caller> callers,
         List<String> runBy,
         List<SqlVariable> variables, List<WrapperUse> wrappers) {
+    /** Wrapper を読み切れない呼び出しの注意の、書き出し。どの呼び出しかは wrappers にも入っている */
+    public static final String UNREAD_WRAPPER_NOTE = "Wrapper の条件の列を読み切れない呼び出しが ";
+
 
     /** 文の書き方（MyBatis の mapper XML、JPA など）。 */
     public enum Source {

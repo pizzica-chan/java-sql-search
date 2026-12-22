@@ -14,6 +14,7 @@ import javasqlsearch.model.Caller;
 import javasqlsearch.model.LoadResult;
 import javasqlsearch.model.SqlStatement;
 import javasqlsearch.model.WrapperUse;
+import javasqlsearch.search.Gaps;
 import javasqlsearch.search.SearchQuery;
 
 /** コマンドラインで検索し、一致した文と展開した SQL を表示する。 */
@@ -190,6 +191,12 @@ final class Cli {
                 System.out.println(annotated ? s.annotatedSql() : s.plainSql());
                 System.out.println();
             }
+        }
+        List<Integer> unread = Gaps.of(result, query).unread();
+        if (!unread.isEmpty()) {
+            System.err.println("注意: テーブルか列を読み切れないために、条件に一致しなかったのかもしれない文が " + unread.size()
+                    + " 件あります: " + String.join("、", unread.stream().limit(10).map(i -> result.statements().get(i).fullId())
+                            .toList()) + (unread.size() > 10 ? " など" : ""));
         }
         System.err.printf("%d 件 / 全 %d 件（mapper XML %d ファイル、Java %d ファイル）%n",
                 hits, result.statements().size(), result.mapperFiles(), result.javaFiles());

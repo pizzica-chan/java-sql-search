@@ -19,8 +19,12 @@ import javasqlsearch.model.UnresolvedCall;
  * @param routines        ストアドプロシージャか関数を呼ぶ文のうち、テーブルと列の条件を除けば検索に一致する文の数。
  *                        その中で使うテーブルと列は、CRUD 表と列の使われ方の表に入っていない
  * @param routinesOutside routines のうち、検索に一致しない文の数。テーブルと列の条件で外れて、SQL の一覧と影響範囲に入っていない
+ * @param unread          テーブルか列を読み切れなかったために、検索に一致しなかったのかもしれない文（{@link Unread}）の、
+ *                        読み込んだ文の中での番号
+ * @param unreadInside    検索に一致した文のうち、列を読み切れなかった文の数。その列は、列の使われ方の表に入っていない
  */
-public record Gaps(List<String> libraries, int unresolvedCalls, int routines, int routinesOutside) {
+public record Gaps(List<String> libraries, int unresolvedCalls, int routines, int routinesOutside, List<Integer> unread,
+                   int unreadInside) {
 
     public static Gaps of(LoadResult r, SearchQuery query) {
         // MyBatis-Plus と mybatis-plus-join の両方の型になる mapper（MPJBaseMapper を継承したもの）もある
@@ -48,7 +52,15 @@ public record Gaps(List<String> libraries, int unresolvedCalls, int routines, in
         }
         int routines = 0;
         int routinesOutside = 0;
-        for (SqlStatement s : r.statements()) {
+        List<Integer> unread = new java.util.ArrayList<>();
+        int unreadInside = 0;
+        for (int i = 0; i < r.statements().size(); i++) {
+            SqlStatement s = r.statements().get(i);
+            if (query.matches(s)) {
+                unreadInside += Unread.of(s).clauses().isEmpty() ? 0 : 1;
+            } else if (query.matchesIgnoringTables(s) && Unread.of(s).mayMatch(s, query)) {
+                unread.add(i);
+            }
             if (!s.analysis().routines().isEmpty() && query.matchesIgnoringTables(s)) {
                 routines++;
                 if (!query.matches(s)) {
@@ -56,6 +68,6 @@ public record Gaps(List<String> libraries, int unresolvedCalls, int routines, in
                 }
             }
         }
-        return new Gaps(List.copyOf(libraries), calls, routines, routinesOutside);
+        return new Gaps(List.copyOf(libraries), calls, routines, routinesOutside, List.copyOf(unread), unreadInside);
     }
 }
