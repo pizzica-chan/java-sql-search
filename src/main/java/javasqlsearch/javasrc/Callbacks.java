@@ -24,7 +24,9 @@ import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
+import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.SynchronizedStmt;
+import com.github.javaparser.ast.stmt.TryStmt;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -118,6 +120,9 @@ final class Callbacks {
     /** 式の値が入る先を、外側の式へたどって集める */
     private static void follow(Expression e, Declarations declarations, List<Sink> out, int depth, List<Node> before) {
         List<Node> through = new ArrayList<>(before);
+        // 入れ物でないメソッドに渡したか（memoize(() -> ...) のように関数を包んで返すかもしれない）。関数型のフィールドに
+        // 入れたときだけ、包んだ関数とする。ids = map(names, n -> ...) のような、その場で動く関数の結果は除く
+        boolean wrapped = false;
         Expression value = e;
         for (int i = depth; i < MAX_DEPTH; i++) {
             Node parent = value.getParentNode().orElse(null);
@@ -133,7 +138,7 @@ final class Callbacks {
                     if (STORES.matcher(name).matches()) {
                         container(call, declarations, out, i, through);
                     } else if (!MAKES.matcher(name).matches()) {
-                        return;
+                        wrapped = true;
                     }
                 } else if (!STORES.matcher(name).matches() && !FINISHES.contains(name)) {
                     return;
@@ -154,13 +159,18 @@ final class Callbacks {
                 out.add(new Sink(null, constant, indexOf(constant.getArguments(), value), List.of()));
                 return;
             } else if (parent instanceof AssignExpr a && a.getValue() == value) {
-                store(a.getTarget(), declarations, out, i, through);
+                if (!wrapped || functionField(a.getTarget(), declarations)) {
+                    store(a.getTarget(), declarations, out, i, through);
+                }
                 return;
             } else if (parent instanceof com.github.javaparser.ast.expr.ArrayInitializerExpr
                     || parent instanceof com.github.javaparser.ast.expr.ArrayCreationExpr) {
                 value = (Expression) parent;
             } else if (parent instanceof VariableDeclarator v) {
                 Node owner = v.getParentNode().orElse(null);
+                if (wrapped && !holdsFunction(v.getType().asString(), Set.of())) {
+                    return;
+                }
                 if (owner instanceof FieldDeclaration) {
                     out.add(new Sink(v.getNameAsString(), null, -1, through));
                 } else if (owner instanceof VariableDeclarationExpr) {
@@ -171,6 +181,15 @@ final class Callbacks {
                 return;
             }
         }
+    }
+
+    /** 代入先が、関数型のフィールドか */
+    private static boolean functionField(Expression target, Declarations declarations) {
+        boolean own = target instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr;
+        String name = own ? ((FieldAccessExpr) target).getNameAsString()
+                : target instanceof NameExpr n ? n.getNameAsString() : null;
+        Declarations.Found found = name == null ? null : declarations.find(target, name, own);
+        return found != null && found.field() && holdsFunction(found.type(), Set.of());
     }
 
     /** map.put("a", value) や map.computeIfAbsent(k, ...).add(value) の、いちばん左の入れ物 */
@@ -242,7 +261,7 @@ final class Callbacks {
     }
 
     /** 入れ物の中の関数を取り出さないメソッド */
-    private static final Pattern NO_RUN = Pattern.compile("clear|size|isEmpty|contains\\w*|hashCode|getClass");
+    private static final Pattern NO_RUN = Pattern.compile("clear|size|isEmpty|contains\\w*|keySet|hashCode|equals|toString|getClass");
 
     /**
      * フィールドを書いた所のうち、フィールドに入れた関数が動かないと分かる所か。代入先、入れ物に値を入れるだけの所
@@ -258,5 +277,39 @@ final class Callbacks {
         }
         return parent instanceof AssignExpr a && a.getTarget() == ref || parent instanceof SynchronizedStmt
                 || parent instanceof BinaryExpr b && (b.getLeft().isNullLiteralExpr() || b.getRight().isNullLiteralExpr());
+    }
+
+    /** メソッドの return に書いた式か（ラムダの中の return は除く）。関数を渡すだけで、動くのは受け取った所になる */
+    static boolean returned(Node e) {
+        Node parent = e.getParentNode().orElse(null);
+        while (parent instanceof EnclosedExpr || parent instanceof CastExpr) {
+            parent = parent.getParentNode().orElse(null);
+        }
+        if (!(parent instanceof ReturnStmt)) {
+            return false;
+        }
+        for (Node n = parent; n != null; n = n.getParentNode().orElse(null)) {
+            if (n instanceof LambdaExpr) {
+                return false;
+            }
+            if (n instanceof CallableDeclaration<?>) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 値を使わない式か。文だけの式と、どこからも使わないローカル変数の初期値 */
+    static boolean unused(Node e) {
+        Node parent = e.getParentNode().orElse(null);
+        if (parent instanceof ExpressionStmt) {
+            // () -> new Task() の new Task() も構文木では文だが、ラムダの戻り値になる
+            return !(parent.getParentNode().orElse(null) instanceof LambdaExpr);
+        }
+        Node body = parent instanceof VariableDeclarator ? body(parent) : null;
+        return body != null && parent.getParentNode().orElse(null) instanceof VariableDeclarationExpr d
+                && !(d.getParentNode().orElse(null) instanceof TryStmt)
+                && body.findFirst(NameExpr.class, n -> n.getNameAsString()
+                        .equals(((VariableDeclarator) parent).getNameAsString())).isEmpty();
     }
 }

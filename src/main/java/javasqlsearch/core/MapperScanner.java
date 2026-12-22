@@ -545,7 +545,7 @@ public final class MapperScanner {
         if (!unread.isEmpty()) {
             notes.add(SqlStatement.UNREAD_WRAPPER_NOTE + unread.size() + " か所あります（" + String.join("、",
                     unread.stream().limit(MAX_WRAPPER_NOTES).map(c -> c.relativePath() + ":" + c.line()).toList())
-                    + (unread.size() > MAX_WRAPPER_NOTES ? " など" : "") + "）。その列は入っていません。");
+                    + (unread.size() > MAX_WRAPPER_NOTES ? " など" : "") + "）。読み切れなかった列は入っていません。");
         }
         return out;
     }

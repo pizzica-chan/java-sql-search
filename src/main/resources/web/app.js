@@ -4937,7 +4937,7 @@ function unreadShown() {
 /** 設定で「条件に合うかもしれない文」の知らせを出さないことにしていれば、その数を 0 にした gaps */
 function shownGaps(gaps) {
   const g = gaps || {};
-  return unreadShown() ? g : { ...g, unread: 0, unreadInside: 0, unreadExcluded: 0, unreadStatements: [] };
+  return unreadShown() ? g : { ...g, unread: 0, unreadExcluded: 0, unreadStatements: [] };
 }
 
 /**

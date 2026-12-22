@@ -165,4 +165,41 @@ class CallbackCallsTest {
         // JUnit 4 の @Before など、@Aspect を付けていないクラスのメソッドは入口にしない
         assertEquals("", entries("class LogTest { M m; @Before void setUp() { m.q(); } }"));
     }
+
+    /** フィールドを返すだけ、名前が同じだけ、作っただけの所では、中の処理は動かない */
+    @Test
+    void touchingDoesNotRun() throws Exception {
+        String svc = """
+                class S { M m; Map<String, Runnable> actions = new HashMap<>(); S() { actions.put("a", () -> m.q()); }
+                  Map<String, Runnable> actions() { return actions; } Map<String, Runnable> again() { return actions(); }
+                  void fire() { FIRE } void idle() { actions.toString(); actions.keySet(); } }""";
+        assertEquals("C.api", entries("class C { S s; @GetMapping(\"/a\") void api() { s.again().get(\"a\").run(); }"
+                + " @GetMapping(\"/b\") Object other() { return s.actions(); } @GetMapping(\"/c\") void third() { s.actions(); s.idle(); } }",
+                svc.replace("FIRE", "")));
+        // どこからも呼ばないメソッドが返す関数は、フォルダの外で動くのかもしれないので、経路に残す
+        assertEquals("", entries(API, svc.replace("FIRE", "")));
+        // 自前のクラスの error(...) は、渡した値を文字列にするとは限らない
+        assertEquals("", entries(API, "class Price { M m; public String toString() { return \"\" + m.q(); } } class Res { void error(Object o) { } }",
+                "class S { Res res; Price p; void fire() { res.error(p); } void idle() { error(p); } void error(Object o) { } }"));
+        assertEquals("C.api", entries(API, "class Price { M m; public String toString() { return \"\" + m.q(); } }",
+                "class S { org.slf4j.Logger log; Price p; void fire() { log.error(\"x {}\", p); } void idle() { } }"));
+        // 作っただけで、どこにも渡さないクラス
+        String cmp = "class Cmp implements Comparator<String> { M m; @Override public int compare(String a, String b) { return m.q(); } }";
+        assertEquals("C.api", entries(API, cmp, "class S { void fire() { Cmp c = new Cmp(); new ArrayList<String>().sort(c); }"
+                + " void idle() { Cmp c = new Cmp(); new Cmp(); } }"));
+        // forEach を自分で書いたクラスは、iterator() を使うとは限らない
+        assertEquals("C.api", entries(API, "class Rows implements Iterable<String> { M m; public Iterator<String> iterator() { m.q(); return null; } }"
+                + " class Own extends Rows { public void forEach(Consumer<? super String> c) { } }",
+                "class S { Rows rows; Own own; void fire() { rows.forEach(x -> { }); } void idle() { own.forEach(x -> { }); } }"));
+    }
+
+    /** 関数を包んで返すメソッドを通してフィールドに入れた関数 */
+    @Test
+    void wrappedFunctions() throws Exception {
+        assertEquals("C.api", entries(API, """
+                class S { M m; Supplier<Integer> cached = memo(() -> m.q()); List<Integer> ids = compute(() -> m.q());
+                  static <T> Supplier<T> memo(Supplier<T> s) { return new Supplier<T>() { public T get() { return s.get(); } }; }
+                  static List<Integer> compute(Supplier<Integer> s) { return List.of(s.get()); }
+                  void fire() { cached.get(); } void idle() { ids.get(0); } }"""));
+    }
 }

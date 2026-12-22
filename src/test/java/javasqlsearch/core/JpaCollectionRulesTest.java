@@ -189,4 +189,20 @@ class JpaCollectionRulesTest {
         contains(load(), "open", "u.state = 'OPEN'");
         assertEquals("[usrs.*, usrs.state]", new java.util.TreeSet<>(statement(load(), "open").analysis().columns().keySet()).toString());
     }
+
+    /** abstract の親と子の間の abstract のクラスにも、テーブルが無い。同じエンティティへの 2 つの関連の先を、それぞれ注意に出す */
+    @Test
+    void abstractMiddleAndTwoPaths() throws Exception {
+        write("Doc", "@Entity @Table(name = \"docs\") @Inheritance(strategy = InheritanceType.TABLE_PER_CLASS) public abstract class Doc { @Id Long id; }");
+        write("Mid", "@Entity @Table(name = \"mids\") public abstract class Mid extends Doc { }");
+        write("Memo", "@Entity @Table(name = \"memos\") public class Memo extends Mid { @ManyToOne Pers main; @ManyToOne Pers sub; }");
+        write("Pers", "@Entity @Table(name = \"perss\") public class Pers { @Id Long id; @ManyToOne Dept dep; }");
+        write("Dept", "@Entity @Table(name = \"depts\") public class Dept { @Id Long id; }");
+        write("DocR", "public interface DocR extends JpaRepository<Doc, Long> { @Query(\"select d from Doc d\") List<Doc> every();"
+                + " @Query(\"select m from Memo m\") List<Memo> memos(); }");
+        LoadResult r = load();
+        assertEquals("[memos]", statement(r, "every").analysis().tables().keySet().toString());
+        String notes = statement(r, "memos").notes().toString();
+        assertTrue(notes.contains("main.dep（depts）") && notes.contains("sub.dep（depts）"), notes);
+    }
 }

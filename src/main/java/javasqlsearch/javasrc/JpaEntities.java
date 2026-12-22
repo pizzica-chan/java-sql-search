@@ -1195,8 +1195,9 @@ public final class JpaEntities {
 
     /** 継承の TABLE_PER_CLASS の子のエンティティ。親のエンティティを読むか更新すると、子のテーブルでも同じことをする */
     public List<Entity> unionEntities(Entity e) {
-        return unionChildren.getOrDefault(e.className(), Set.of()).stream().map(byClass::get)
-                .filter(java.util.Objects::nonNull).toList();
+        // abstract の子（親と子の間のクラス）には、自分のテーブルが無い
+        return unionChildren.getOrDefault(e.className(), Set.of()).stream().filter(x -> !abstractUnions.contains(x))
+                .map(byClass::get).filter(java.util.Objects::nonNull).toList();
     }
 
     /** 子のエンティティ（孫を含む） */
@@ -1245,8 +1246,11 @@ public final class JpaEntities {
             if (!tables.isEmpty()) {
                 names.add(prefix + name + "（" + String.join("、", tables) + "）");
             }
-            if (target != null && seen.size() < 20 && seen.add(target.className())) {
-                eagerTables(target, target.fields(), prefix + name + ".", sql, names, seen);
+            // 同じエンティティへの別の関連（main と sub）の先も、それぞれ出す。同じエンティティに戻る関連はたどらない
+            if (target != null && names.size() < 30 && !seen.contains(target.className())) {
+                Set<String> path = new java.util.HashSet<>(seen);
+                path.add(target.className());
+                eagerTables(target, target.fields(), prefix + name + ".", sql, names, path);
             }
         });
     }

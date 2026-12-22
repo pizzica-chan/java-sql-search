@@ -174,7 +174,9 @@ public final class Jpql {
             // abstract の親のエンティティには自分のテーブルが無いので、子のテーブルの SQL だけにする
             List<String> children = new ArrayList<>(more);
             children.removeAll(result.more());
-            return new Result(children.remove(0), List.copyOf(notes), children);
+            if (!children.isEmpty()) {
+                return new Result(children.remove(0), List.copyOf(notes), children);
+            }
         }
         return new Result(result.sql(), List.copyOf(notes), List.copyOf(more));
     }
@@ -1018,7 +1020,7 @@ public final class Jpql {
             // テーブルの列と読まないように、値の文字列にする
             return "'" + constant.group(1) + "'";
         }
-        if (SHORT_CONSTANT.matcher(text).matches() && !followedBy(index, "(")
+        if (item == null && SHORT_CONSTANT.matcher(text).matches() && !followedBy(index, "(")
                 && entities.byName(parts[0], preferred, near) == null) {
             // パッケージを書かない enum の定数（Status.OPEN）
             return "'" + parts[1] + "'";

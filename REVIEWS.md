@@ -1334,3 +1334,20 @@
   - SELECT の CASE の中に書いたエンティティ: Hibernate 6.6 では例外になる
   - 呼び出しの木で見つけた呼び出し元の Wrapper を、一覧の注記に数えること。検索のときに木がまだ無いことがある。数は詳細に表示している
   - `select Savings from Savings` と `join s.emb e on ...` の表示の SQL: テーブルと列は合っているので、見た目だけの違いとして残した
+
+## 2026-12-22 セルフレビューと外部のレビュー（Issue #11）への対応（715ba01 のあと）
+
+- 観点: 直前の 2 つのコミットで、動かない処理まで経路や列に入れていないか。漏れが残っていないか
+- 範囲: `69423b8` と `715ba01` の差分と、Issue #11 の 12 項目。小さなプロジェクトを作って境界の書き方を試した。JPA の 3 項目は Hibernate 6.6 で動かして確かめた。画面は動かしていない（`app.js` は構文だけを確かめた）
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 次のものを直した
+  - 影響範囲で、動かない処理まで経路に入れていたもの: 関数を入れたフィールドを返すだけのメソッドと `toString()` や `keySet()` を呼ぶだけの所、自前の `error(price)` に渡した値の `toString()`、作っただけで使わない `new Cmp()`、`forEach` を上書きしたクラスの `iterator()`（`CallGraph`、`Callbacks`、`CallbackCallsTest`）
+  - 影響範囲の漏れ: `Supplier<T> s = memo(() -> ...)` のように、関数を包んで返すメソッドを通してフィールドに入れた関数
+  - Wrapper: `eq(ready(), "mail", 1)` の `ready()` が返す `true` を列の名前にして、`mail` を落としていた。`new Unrelated().g(wrapper)` を、同じ名前のほかのメソッドの呼び出しとしていた。注意の文を「読み切れなかった列は入っていません」に変えた（`WrapperColumns`、`MapperScanner`）
+  - `TABLE_PER_CLASS` の親と子の間にある abstract のクラスに、無いテーブルを付けていた。すぐに読む関連の注意で、同じエンティティへの 2 つ目の関連の先を出していなかった（`JpaEntities`、`Jpql`）
+  - 除く条件の知らせを CLI に出していなかった。知らせを出さない設定にすると、列の使われ方の表の「読み切れない列があります」まで消えていた（`Cli`、`app.js`）
+- 直さないもの
+  - `@OneToMany` に書いた `@SoftDelete`: Hibernate は `@SoftDelete cannot be applied to @OneToMany` で起動しない
+  - 複合の主キーの相手に列を 1 つだけ書いた `@JoinColumn`: Hibernate は `maps to 1 columns but 2 columns are required` で起動しない
+  - abstract の親への `insert into Animal ... values`: Hibernate は無いテーブルに INSERT して失敗する
+  - `new` で作ってほかのメソッドに渡したクラスのメソッドが、渡した先で実際に呼ばれるか。渡した先はフォルダの外のことが多く、調べられない

@@ -182,8 +182,11 @@ public final class CallGraph {
                             List<Integer> through) {
     }
 
-    /** 関数が入りうるフィールドを書いた所。receiver は、ほかのオブジェクトのフィールド（Holder.ACTIONS）のときの左側 */
-    private record FieldUse(String owner, FileContext ctx, Recv receiver, String field, Site site) {
+    /** 呼び出しの値の使い方。UNUSED は使わない、RETURNED はメソッドの戻り値としてそのまま返す */
+    private enum Use { USED, UNUSED, RETURNED }
+
+    /** 関数が入りうるフィールドを書いた所。returned は return だけに書いたか。receiver は、ほかのオブジェクトのフィールド（Holder.ACTIONS）のときの左側 */
+    private record FieldUse(String owner, FileContext ctx, Recv receiver, String field, Site site, boolean returned) {
     }
 
     /** 関数型を返す @Bean のメソッド */
@@ -295,7 +298,7 @@ public final class CallGraph {
 
     private record RawCall(int from, int line, Receiver kind, String name, FileContext ctx, String owner,
                            String method, int args, boolean exact, String field, Recv receiver,
-                           List<Integer> functions) {
+                           List<Integer> functions, Use use, String unless) {
     }
 
     private static final Pattern TYPE_DECL = Pattern.compile("\\b(?:class|interface|enum|record)\\s+([A-Za-z_$][\\w$]*)");
@@ -938,8 +941,7 @@ public final class CallGraph {
         Set<String> referenced = new HashSet<>();
         for (Expression ref : refs) {
             String field = ref instanceof NameExpr n ? n.getNameAsString() : ((FieldAccessExpr) ref).getNameAsString();
-            if (ref.getParentNode().orElse(null) instanceof com.github.javaparser.ast.expr.AssignExpr a
-                    && a.getTarget() == ref) {
+            if (Callbacks.neverRuns(ref)) {
                 continue;
             }
             Declarations.Found found = declarations.find(ref, field, ref instanceof FieldAccessExpr);
@@ -982,6 +984,12 @@ public final class CallGraph {
 
     private void addCall(List<RawCall> raw, Map<Node, Integer> ids, FileContext ctx, Set<String> projectNames,
                          Node call, Recv receiver, String name, int args) {
+        addCall(raw, ids, ctx, projectNames, call, receiver, name, args, null);
+    }
+
+    /** @param unless 呼び出し先の型がこの名前のメソッドを宣言していれば、呼ばないものとする。無ければ null */
+    private void addCall(List<RawCall> raw, Map<Node, Integer> ids, FileContext ctx, Set<String> projectNames,
+                         Node call, Recv receiver, String name, int args, String unless) {
         Integer from = owner(call, ids);
         if (from == null || receiver == null) {
             return;
@@ -998,10 +1006,12 @@ public final class CallGraph {
                 && (receiver.field() == null || !Callbacks.holdsFunction(base.name(), Set.of()))) {
             return;
         }
+        Use use = call instanceof Expression e && (Callbacks.unused(e) || Callbacks.neverRuns(e)) ? Use.UNUSED
+                : Callbacks.returned(call) ? Use.RETURNED : Use.USED;
         // super.m() と、コンストラクターの呼び出しは、子クラスで上書きしたメソッドを呼ばない
         boolean exact = receiver.kind() == Receiver.SUPER || name.equals(CONSTRUCTOR);
         raw.add(new RawCall(from, line, receiver.kind(), receiver.name(), ctx, owner, name, args, exact,
-                receiver.field(), receiver, enclosingFunctions(call)));
+                receiver.field(), receiver, enclosingFunctions(call), use, unless));
     }
 
     /** 式を囲む関数（式自身がメソッド参照ならそれも）のうち、フィールドか引数に入れたものの番号 */
@@ -1089,7 +1099,8 @@ public final class CallGraph {
         Integer from = owner(at, ids);
         if (from != null) {
             fieldUses.add(new FieldUse(methods.get(from).type(), ctx, receiver, field,
-                    new Site(from, at.getBegin().map(p -> p.line).orElse(0), enclosingFunctions(at), 0)));
+                    new Site(from, at.getBegin().map(p -> p.line).orElse(0), enclosingFunctions(at), 0),
+                    Callbacks.returned(at)));
         }
     }
 
@@ -1174,9 +1185,13 @@ public final class CallGraph {
         }
         for (MethodCallExpr m : unit.findAll(MethodCallExpr.class)) {
             if (TEXT_METHODS.contains(m.getNameAsString())) {
-                texts.addAll(m.getArguments());
+                // フォルダの中のクラスの同じ名前のメソッド（result.error(data)）は、文字列にするとは限らない
+                if (m.getScope().isPresent() && !projectReceiver(m, projectNames, declarations)) {
+                    texts.addAll(m.getArguments());
+                }
             } else if (m.getNameAsString().equals("forEach") && m.getScope().isPresent()) {
-                addCall(raw, ids, ctx, projectNames, m, receiverOrNull(m.getScope().get(), m, declarations), "iterator", 0);
+                addCall(raw, ids, ctx, projectNames, m, receiverOrNull(m.getScope().get(), m, declarations), "iterator", 0,
+                        "forEach");
             }
         }
         for (Expression e : texts) {
@@ -1185,6 +1200,13 @@ public final class CallGraph {
                 addCall(raw, ids, ctx, projectNames, e, receiverOrNull(e, e, declarations), "toString", 0);
             }
         }
+    }
+
+    /** 呼び出しの左側の型が、フォルダの中の型か */
+    private static boolean projectReceiver(MethodCallExpr m, Set<String> projectNames, Declarations declarations) {
+        Recv receiver = receiverOrNull(m.getScope().orElse(null), m, declarations);
+        return receiver != null && (receiver.kind() == Receiver.SELF || receiver.kind() == Receiver.SUPER
+                || receiver.kind() == Receiver.TYPE && mentionsProjectType(receiver.name(), projectNames));
     }
 
     /** 渡した値の toString() を呼ぶメソッド（String.valueOf、StringBuilder の append、ログの出力など） */
@@ -1795,6 +1817,9 @@ public final class CallGraph {
                 addLibraryBeans(r, qualifier);
             }
             for (String t : targets) {
+                if (r.unless() != null && declaresMethod(t, r.unless())) {
+                    continue;
+                }
                 addCall(r, new Call(r.from(), r.line(), t, r.method(), r.args(), r.exact(), injectedName, qualifier, -1));
                 // new Task() で作った Runnable や Callable は、別のスレッドなどで run() や call() が動く。
                 // 作った場所から run() や call() を呼ぶものとする
@@ -1804,7 +1829,8 @@ public final class CallGraph {
                         addCall(r, new Call(r.from(), r.line(), t, task, task.startsWith("doInTransaction") ? 1 : 0, false,
                                 null, null, -1));
                     }
-                    for (Method m : libraryMethods(t)) {
+                    // 作っただけでどこにも渡さないものは、ライブラリが呼ぶことも無い
+                    for (Method m : r.use() == Use.UNUSED ? List.<Method>of() : libraryMethods(t)) {
                         addCall(r, new Call(r.from(), r.line(), m.type(), m.name(), m.params(), true, null, null, m.id()));
                     }
                 }
@@ -1889,6 +1915,7 @@ public final class CallGraph {
         Set<String> names = new HashSet<>();
         choices.keySet().forEach(k -> names.add(k.substring(k.indexOf('#') + 1)));
         Map<String, List<Site>> uses = new HashMap<>();
+        Deque<Getter> getters = new ArrayDeque<>();
         for (FieldUse u : fieldUses) {
             if (!names.contains(u.field())) {
                 continue;
@@ -1897,37 +1924,79 @@ public final class CallGraph {
                 String declaring = fieldOwner(t, u.field());
                 if (declaring != null) {
                     String key = declaring + "#" + u.field();
-                    uses.computeIfAbsent(key, k -> new ArrayList<>()).add(new Site(u.site().from(), u.site().line(),
-                            u.site().functions(), choices.getOrDefault(key, 0)));
+                    Site site = new Site(u.site().from(), u.site().line(), u.site().functions(), choices.getOrDefault(key, 0));
+                    Method from = methods.get(site.from());
+                    if (u.returned() && choices.containsKey(key)) {
+                        getters.add(new Getter(from.type(), from.name(), from.params(), key, site));
+                    } else {
+                        uses.computeIfAbsent(key, k -> new ArrayList<>()).add(site);
+                    }
                 }
             }
         }
-        // レコードの成分のメソッドと、Lombok が作る getter の呼び出しは、フィールドを書いた所と同じに扱う
-        Map<String, List<String>> getters = new HashMap<>();
+        // レコードの成分のメソッドと、Lombok が作る getter
         for (String key : choices.keySet()) {
             int hash = key.indexOf('#');
             String field = key.substring(hash + 1);
             TypeInfo info = types.get(key.substring(0, hash));
             String getter = info.record ? field : "get" + Character.toUpperCase(field.charAt(0)) + field.substring(1);
             if (!info.methods.containsKey(getter)) {
-                getters.computeIfAbsent(getter, k -> new ArrayList<>()).add(key);
+                getters.add(new Getter(key.substring(0, hash), getter, 0, key, null));
             }
         }
-        for (RawCall r : raw) {
-            List<String> keys = r.args() > 0 ? null : getters.get(r.method());
-            for (String t : keys == null ? List.<String>of() : targetsOf(r.receiver(), r.owner(), r.ctx(), 0)) {
-                for (String key : keys) {
-                    if (key.equals(fieldOwner(t, key.substring(key.indexOf('#') + 1)) + key.substring(key.indexOf('#')))) {
-                        uses.computeIfAbsent(key, k -> new ArrayList<>()).add(new Site(r.from(), r.line(), r.functions(),
-                                choices.get(key)));
-                    }
-                }
-            }
-        }
+        followGetters(raw, getters, choices, uses);
         for (Set<String> reached : fields) {
             List<Site> sites = new ArrayList<>();
             reached.forEach(k -> sites.addAll(uses.getOrDefault(k, List.of())));
             functionSites.add(sites);
+        }
+    }
+
+    /**
+     * フィールドの値をそのまま返すメソッド。
+     *
+     * @param key  フィールド（「型#名前」）
+     * @param site return を書いた所。レコードの成分と Lombok の getter では null
+     */
+    private record Getter(String type, String name, int params, String key, Site site) {
+    }
+
+    /**
+     * フィールドを返すメソッドを呼んで、値を使う所を uses に加える。return svc.getActions() のように、さらに返すだけの
+     * メソッドは、それを呼ぶ所を探す。どこからも呼ばないメソッドは、フォルダの外から呼ぶのかもしれないので、return を
+     * 書いた所で使うものとする（API のメソッドは、値を返すだけなので除く）
+     */
+    private void followGetters(List<RawCall> raw, Deque<Getter> getters, Map<String, Integer> choices,
+                               Map<String, List<Site>> uses) {
+        Map<String, List<RawCall>> byName = new HashMap<>();
+        if (!getters.isEmpty()) {
+            raw.forEach(r -> byName.computeIfAbsent(r.method(), k -> new ArrayList<>()).add(r));
+        }
+        Set<String> seen = new HashSet<>();
+        while (!getters.isEmpty()) {
+            Getter g = getters.poll();
+            if (!seen.add(g.type() + "." + g.name() + "/" + g.params() + ">" + g.key())) {
+                continue;
+            }
+            boolean called = false;
+            for (RawCall r : byName.getOrDefault(g.name(), List.of())) {
+                if (r.args() >= 0 && r.args() != g.params() || targetsOf(r.receiver(), r.owner(), r.ctx(), 0).stream()
+                        .noneMatch(t -> t.equals(g.type()) || isSubtype(t, g.type()) || isSubtype(g.type(), t))) {
+                    continue;
+                }
+                called = true;
+                Site site = new Site(r.from(), r.line(), r.functions(), choices.get(g.key()));
+                if (r.use() == Use.RETURNED) {
+                    Method from = methods.get(r.from());
+                    getters.add(new Getter(from.type(), from.name(), from.params(), g.key(), site));
+                } else if (r.use() == Use.USED) {
+                    uses.computeIfAbsent(g.key(), k -> new ArrayList<>()).add(site);
+                }
+            }
+            if (!called && g.site() != null && methods.get(g.site().from()).entry() == null
+                    && !httpMappings.containsKey(g.site().from())) {
+                uses.computeIfAbsent(g.key(), k -> new ArrayList<>()).add(g.site());
+            }
         }
     }
 

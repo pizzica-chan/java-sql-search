@@ -442,6 +442,8 @@ public final class WrapperColumns {
             }
             if (type == null && scope instanceof MethodCallExpr m && ownMethod(m) != null) {
                 type = ownMethod(m).getTypeAsString();
+            } else if (scope instanceof ObjectCreationExpr o) {
+                type = o.getTypeAsString();
             }
             if (type == null || type.equals("var") || typeVariable(c, type)) {
                 // ほかのクラスの同じ名前のメソッドかもしれないので、エンティティにある列だけを読み、読み切れないものとする
@@ -851,11 +853,12 @@ public final class WrapperColumns {
 
         /** 先頭か、条件の真偽値の次の引数に書いた 1 つの列 */
         private void single(List<Expression> args, Set<String> out, String format) {
-            if (!args.isEmpty() && column(args.get(0), out, format)) {
+            boolean conditional = args.size() > 1 && truth(args.get(0));
+            if (!conditional && !args.isEmpty() && column(args.get(0), out, format)) {
                 return;
             }
             // eq(column, "mail") のように列が変数で決まらないとき、2 つ目の値を列として読まない
-            if (args.size() < 2 || !(args.get(1) instanceof MethodReferenceExpr) && !truth(args.get(0))
+            if (args.size() < 2 || !conditional && !(args.get(1) instanceof MethodReferenceExpr)
                     || !column(args.get(1), out, format)) {
                 incomplete = true;
             }
@@ -970,14 +973,13 @@ public final class WrapperColumns {
                     && entity.properties().containsValue(aliased.group(1).toLowerCase(Locale.ROOT))) {
                 return aliased.group(1);
             }
-            return value == null || value.contains("${") ? null : value.trim();
+            // orderBy(isReady(), true, "id") の isReady() のような、真偽値を返すメソッドの値は、列の名前にしない
+            return value == null || value.contains("${") || value.equals("true") || value.equals("false") ? null
+                    : value.trim();
         }
 
         private void raw(String name, List<Expression> args) {
-            String sql = args.isEmpty() ? null : string(args.get(0));
-            if (sql == null && args.size() > 1 && truth(args.get(0))) {
-                sql = string(args.get(1));
-            }
+            String sql = args.isEmpty() ? null : string(args.get(args.size() > 1 && truth(args.get(0)) ? 1 : 0));
             if (sql == null) {
                 incomplete |= !args.isEmpty();
                 // apply(MyBatisUtils.findInSet("tag_ids"), id) のように、列の名前を渡して SQL を作る関数。作る SQL は

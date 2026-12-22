@@ -259,4 +259,18 @@ class MybatisPlusWrapperTest {
         assertTrue(!unread(load("selectList", "m.selectList(new QueryWrapper<Usr>().first(\"/*+ INDEX(usr) */\").eq(\"mail\", 1));")));
         assertTrue(unread(load("selectList", "m.selectList(new QueryWrapper<Usr>().first(\"with x as (select 1)\").eq(\"mail\", 1));")));
     }
+
+    /** 真偽値を返すメソッドを先頭に書いた条件と、new で作ったほかのクラスの同じ名前のメソッド */
+    @Test
+    void conditionMethodsAndOtherReceivers() throws Exception {
+        write("Q", "class Q { UsrMapper m;\n boolean ready() { return true; } boolean isReady() { return false; }\n"
+                + " void a() {\n m.selectCount(new QueryWrapper<Usr>().eq(ready(), \"mail\", 1).eq(isReady(), \"cnt\", 1).orderBy(ready(), true, \"age\"));\n }\n"
+                + " void g(QueryWrapper<Usr> w) {\n m.selectObjs(w);\n }\n void k() { g(new QueryWrapper<Usr>().eq(\"mail\", 1)); } }");
+        write("Unrelated", "class Unrelated { void g(Object w) { } void z() { new Unrelated().g(new QueryWrapper<Usr>().eq(\"cnt\", 1)); } }");
+        SqlStatement count = load("selectCount", "");
+        assertTrue(uses(count, "mail") && uses(count, "cnt") && !unread(count), count.analysis().columnsLabel() + count.notes());
+        assertTrue(count.analysis().columns().keySet().stream().noneMatch(c -> c.endsWith("true")), count.analysis().columnsLabel());
+        SqlStatement objs = load("selectObjs", "");
+        assertTrue(uses(objs, "mail") && !uses(objs, "cnt") && !unread(objs), objs.analysis().columnsLabel() + objs.notes());
+    }
 }

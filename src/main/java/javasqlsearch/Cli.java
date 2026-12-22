@@ -192,11 +192,16 @@ final class Cli {
                 System.out.println();
             }
         }
-        List<Integer> unread = Gaps.of(result, query).unread();
+        Gaps gaps = Gaps.of(result, query);
+        List<Integer> unread = gaps.unread();
         if (!unread.isEmpty()) {
             System.err.println("注意: テーブルか列を読み切れないために、条件に一致しなかったのかもしれない文が " + unread.size()
                     + " 件あります: " + String.join("、", unread.stream().limit(10).map(i -> result.statements().get(i).fullId())
                             .toList()) + (unread.size() > 10 ? " など" : ""));
+        }
+        if (gaps.unreadExcluded() > 0) {
+            System.err.println("注意: 一致した文のうち " + gaps.unreadExcluded() + " 件は、テーブルか列を読み切れないので、"
+                    + "除く条件（-）に当てはまるのに残っているかもしれません");
         }
         System.err.printf("%d 件 / 全 %d 件（mapper XML %d ファイル、Java %d ファイル）%n",
                 hits, result.statements().size(), result.mapperFiles(), result.javaFiles());
