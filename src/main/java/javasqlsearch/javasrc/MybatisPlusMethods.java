@@ -180,7 +180,8 @@ public final class MybatisPlusMethods {
     static Query query(String method, MybatisPlusTables.Entity e) {
         String t = e.table();
         String id = e.idColumn();
-        String logic = e.logicColumn() == null ? null : e.logicColumn() + " = " + e.logicNotDelete();
+        String logic = e.logicColumn() == null ? null : e.logicColumn()
+                + (e.logicNotDelete().equalsIgnoreCase("null") ? " IS NULL" : " = " + e.logicNotDelete());
         List<String> notes = new ArrayList<>();
         if (e.logicColumn() != null && (method.startsWith("delete") || method.startsWith("select")
                 || method.startsWith("update") || method.equals("exists"))) {
@@ -205,7 +206,13 @@ public final class MybatisPlusMethods {
                 }
                 noteCondition(method, notes);
                 if (e.logicColumn() != null) {
-                    return new Query(List.of("UPDATE " + t + " SET " + e.logicColumn() + " = " + e.logicDelete()
+                    // 更新のときに自動で値を入れる列（fill）は、主キーで削除するメソッドで一緒に更新する
+                    boolean byKey = method.endsWith("ById") || method.endsWith("Ids");
+                    if (byKey && !e.deleteSets().isEmpty()) {
+                        notes.add("fill で更新のときに値を入れる列も更新します。古いバージョンでは、エンティティを渡したときだけ更新します。");
+                    }
+                    return new Query(List.of("UPDATE " + t + " SET " + (byKey ? e.deleteSets().stream()
+                            .map(s -> s + ", ").collect(Collectors.joining()) : "") + e.logicColumn() + " = " + e.logicDelete()
                             + where(cond, logic)), notes);
                 }
                 return new Query(List.of("DELETE FROM " + t + where(cond, null)), notes);
@@ -226,7 +233,12 @@ public final class MybatisPlusMethods {
                 }
                 notes.add("値が null のフィールドの列は、MyBatis-Plus が SQL から外します。"
                         + "UpdateWrapper の set で足す列と、" + WRAPPER_NOTE);
-                return new Query(List.of("UPDATE " + t + " SET " + sets(e) + where(null, logic)), notes);
+                if (e.versionColumn() != null) {
+                    notes.add("楽観ロック（" + e.versionColumn() + "）の条件を足しています。エンティティを渡さないときと、"
+                            + "OptimisticLockerInnerInterceptor を設定していないときは、この条件は付きません。");
+                }
+                return new Query(List.of("UPDATE " + t + " SET " + sets(e)
+                        + where(e.versionColumn() == null ? null : e.versionColumn() + " = ?", logic)), notes);
             }
             case "selectCount", "exists" -> {
                 notes.add(WRAPPER_NOTE);
@@ -245,7 +257,11 @@ public final class MybatisPlusMethods {
                     noteCondition(method, notes);
                     notes.add("Wrapper の select で列を選ぶと、その列だけを読みます。");
                 }
-                return new Query(List.of(select(e, where(cond, logic))), notes);
+                String order = cond != null || e.orderBy().isEmpty() ? "" : " ORDER BY " + e.orderBy();
+                if (!order.isEmpty()) {
+                    notes.add("@OrderBy の並べ替えを足しています。Wrapper で並べ替えを書くと、この並べ替えは付きません。");
+                }
+                return new Query(List.of(select(e, where(cond, logic) + order)), notes);
             }
         }
     }
@@ -280,17 +296,11 @@ public final class MybatisPlusMethods {
         return " WHERE " + cond + (logic == null ? "" : " AND " + logic);
     }
 
-    private static List<String> all(MybatisPlusTables.Entity e) {
-        List<String> cols = new ArrayList<>();
-        if (e.idColumn() != null) {
-            cols.add(e.idColumn());
-        }
-        cols.addAll(e.columns());
-        return cols;
-    }
-
     private static String insert(MybatisPlusTables.Entity e) {
-        List<String> cols = all(e);
+        List<String> cols = new ArrayList<>(e.insertColumns());
+        if (e.idColumn() != null) {
+            cols.add(0, e.idColumn());
+        }
         return "INSERT INTO " + e.table() + " (" + String.join(", ", cols) + ") VALUES ("
                 + cols.stream().map(c -> "?").collect(Collectors.joining(", ")) + ")";
     }
@@ -306,8 +316,7 @@ public final class MybatisPlusMethods {
 
     /** update の SET。論理削除の列は MyBatis-Plus が SET に入れない */
     private static String sets(MybatisPlusTables.Entity e) {
-        return e.columns().stream().filter(c -> !c.equals(e.logicColumn()))
-                .map(c -> c + " = ?").collect(Collectors.joining(", "));
+        return String.join(", ", e.sets());
     }
 
     private static String updateById(MybatisPlusTables.Entity e, String logic) {

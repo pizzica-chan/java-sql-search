@@ -149,8 +149,8 @@ class SamplesTest {
         assertEquals(expected, callersIn(".event."));
         assertHits("source:datajdbc", "findById", "findByHeldOnAfterOrderByHeldOn", "findWithoutTickets", "save",
                 "reschedule", "deleteById");
-        // 集約の中のチケットは、save で消して入れ直し、findById でも読み、deleteById で先に消す
-        assertHits("table:tickets", "findById", "findWithoutTickets", "save", "deleteById");
+        // 集約の中のチケットは、save で消して入れ直し、findById とメソッドの名前から作るクエリでも読み、deleteById で先に消す
+        assertHits("table:tickets", "findById", "findByHeldOnAfterOrderByHeldOn", "findWithoutTickets", "save", "deleteById");
         assertHits("set:tickets.seq", "save");
         assertHits("where:events.held_on", "findByHeldOnAfterOrderByHeldOn");
         assertHits("set:events.held_on", "save", "reschedule");

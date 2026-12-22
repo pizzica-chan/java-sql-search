@@ -79,11 +79,14 @@ MyBatis-Plus の `BaseMapper` を継承した mapper の `selectById`、`insert`
 | 書き方 | 扱い |
 |---|---|
 | テーブルの名前 | 下の「[警告](#警告)」に書いた規則で、`@TableName` か、クラス名と `table-prefix` から決める。テーブルを推定できないとき（`table-prefix` が設定ファイルによって違うときなど）は、文を作らない |
-| 列の名前 | `@TableId` と `@TableField` の名前か、無ければフィールドの名前を `user_name` のように小文字とアンダースコアにした名前（`map-underscore-to-camel-case` が `false` なら、フィールドの名前のまま）。親クラスのフィールドも読む。`static` と `transient` のフィールドと、`@TableField(exist = false)` は列にしない。`column-format` を設定したときは、列の名前が分からないので文を作らない |
+| 列の名前 | `@TableId` と `@TableField` の名前か、無ければフィールドの名前を `user_name` のように小文字とアンダースコアにした名前（`map-underscore-to-camel-case` が `false` なら、フィールドの名前のまま）。親クラスのフィールドも読む。`static` と `transient` のフィールドと、`@TableField(exist = false)` は列にしない。アノテーションの値は、定数とその連結（`@TableField(Cols.NAME)`）でも読む。`column-format` を設定したときは、列の名前が分からないので文を作らない |
 | 主キー | `@TableId` を書いたフィールド。無ければ `id` という名前のフィールド。主キーの無いエンティティでは、`selectById` などの主キーで探すメソッドの文を作らない |
 | `@TableField(select = false)` | SELECT の列に入れない |
 | `@TableLogic` と `logic-delete-field` | 削除するメソッドは論理削除の列を更新する UPDATE にし、読む・更新する・削除するメソッドの条件に「論理削除されていない」条件を足す。値は `@TableLogic` の `value` と `delval`、`logic-delete-value` と `logic-not-delete-value` から読む |
-| `@Version` | `updateById` の条件に足す（`OptimisticLockerInnerInterceptor` を設定したときだけ付く条件なので、「注意」に書く） |
+| `@Version` | `updateById` と、エンティティを渡す `update` の条件に足す（`OptimisticLockerInnerInterceptor` を設定したときだけ付く条件なので、「注意」に書く） |
+| `@TableName` の `excludeProperty`、`@TableField` の `insertStrategy` と `updateStrategy` | `excludeProperty` に書いたフィールドは列にしない。`FieldStrategy.NEVER` を書いた列は、INSERT か UPDATE の SET に入れない |
+| `@TableField` の `fill` と `update` | 論理削除をする `deleteById` と `deleteByIds` では、`fill` で更新のときに値を入れる列も SET に入れる。`update = "%s + 1"` は `cnt = cnt + 1` にする |
+| `@OrderBy` | `selectList` などの、主キーで探さない SELECT の ORDER BY に入れる。Wrapper で並べ替えを書くと付かないので、「注意」に書く |
 | `ServiceImpl` の `baseMapper` と `getBaseMapper()` | 型引数の mapper の呼び出しとして、呼び出し元に出す |
 | `IService` と `ServiceImpl` から受け継ぐメソッド | `userService.getById(id)` のように、サービスが受け継ぐメソッド（`getById`、`list`、`saveBatch` など）を呼んだ所を、実装のクラスの型引数の mapper の文（`selectById`、`selectList`、`insert` など）の呼び出し元にする。`IUserService` のようなインターフェースの型の変数、実装のクラスの中の `getById(id)` と `super.updateById(u)`、自前の共通の `BaseServiceImpl<M, T>` を挟んだクラスも同じにする。実装のクラスが同じメソッドを書き直したときは、そのメソッドの呼び出しにする。`lambdaQuery()` や `query()` で条件を組み立てて実行する呼び出しは、下の「Wrapper を組み立てて実行する呼び出し」と同じにする |
 | Wrapper を組み立てて実行する呼び出し | `userService.lambdaQuery().eq(...).list()`、`ChainWrappers.lambdaQueryChain(userMapper).one()`、`new LambdaUpdateChainWrapper<>(userMapper).set(...).update()` のように、条件を組み立ててから最後のメソッドで実行する所を、組み立てを始めたサービスか mapper の文（`list` は `selectList`、`one` は `selectOne`、`count` は `selectCount`、`update` は `update`、`remove` は `delete` など）の呼び出し元にする。ローカル変数に入れた Wrapper も、その変数の初期値からたどる。共通の mapper の default メソッドが返す自前の `XxxChainWrapper`（`userMapper.lambda().exists()` など）は、そのクラスのメソッドの中で mapper のフィールドから呼ぶメソッドの文にする。組み立てた Wrapper をほかのメソッドに渡して実行するときは、「SQL の見つからない mapper の呼び出し」の警告に出す |
@@ -139,10 +142,10 @@ Spring Data JDBC と Spring Data R2DBC のリポジトリも、JPA のリポジ�
 | エンティティのクラス | Spring Data Relational の規則で読む。テーブルは `@Table`、無ければクラスの名前を `user_name` のようにした名前、列は `@Column`、無ければフィールドの名前を同じようにした名前にする。record のエンティティも読む。Immutables の `@Value.Immutable` か AutoValue の `@AutoValue` を付けたインターフェースと抽象クラスは、`String getModel();` のような抽象メソッドをプロパティにする。`@Transient` と `transient` と `static` のフィールドは列にしない |
 | ほかのクラスの型のフィールドと、そのリストや Map | 集約の中のエンティティにして、そのクラスのテーブルに書き込む。親の主キーを入れる列は `@MappedCollection` の `idColumn`、無ければ親のテーブルの名前にする。リストと Map の位置の列は `keyColumn`、無ければ「親のテーブル_key」にする。3 段の深さまで読む |
 | `@Embedded` のフィールドと、主キーのクラス（`@Id EmployeeId id`） | そのクラスのフィールドの列にする。`@Embedded` の `prefix` も付ける |
-| `@Query` | いつもデータベースの SQL として読む |
+| `@Query` | いつもデータベースの SQL として読む。エンティティを返すときに Spring Data JDBC が別の SQL で読む、集約の中のエンティティのテーブルは、「注意」に表示する |
 | `jdbc-named-queries.properties` の名前付きクエリ | 「エンティティのクラスの単純名.メソッド名」（`LegoSet.findOld`）のキーの SQL を、そのメソッドの文として読む。Spring Data JDBC だけが読むファイル |
-| メソッドの名前のクエリ | JPA と同じ規則で SQL にする |
-| `save`、`findById`、`deleteById` などの受け継ぐメソッド | Spring Data JDBC は、`save` で集約の中のエンティティのテーブルの行を消して入れ直し、`findById` などで集約の中のエンティティのテーブルも読む。削除は、集約の中のエンティティのテーブルを先に消す。R2DBC は集約の中のエンティティを扱わないので、そのことを「注意」に表示する |
+| メソッドの名前のクエリ | JPA と同じ規則で SQL にする。Spring Data JDBC では、集約の中のエンティティのテーブルを読むか削除する SQL も入れる |
+| `save`、`findById`、`deleteById` などの受け継ぐメソッド | Spring Data JDBC は、`save` で集約の中のエンティティのテーブルの行を消して入れ直し、`findById` などで集約の中のエンティティのテーブルも読む。削除は、集約の中のエンティティのテーブルを先に消す。`@Version` の列は `save` の UPDATE と `delete` の条件に入れ、`@ReadOnlyProperty` の列は書き込まず、`@InsertOnlyProperty` の列は UPDATE に入れない。R2DBC は集約の中のエンティティを扱わないので、そのことを「注意」に表示する |
 
 次のものはまだ読みません。
 

@@ -166,7 +166,8 @@ public final class SpringDataMethods {
                         .forEach(d -> inserted.add(d.column()));
                 sqls.add(insert(t, inserted));
                 if (!sets.isEmpty()) {
-                    sqls.add("UPDATE " + t + " SET " + String.join(", ", sets) + " WHERE " + byId);
+                    sqls.add("UPDATE " + t + " SET " + String.join(", ", sets) + " WHERE " + byId
+                            + version(e, t, entities));
                 }
                 others.forEach((other, c) -> {
                     List<String> ownIds = idsIn(e, other, entities);
@@ -178,7 +179,8 @@ public final class SpringDataMethods {
                     sqls.add(insert(other, added));
                     if (row.size() > ids.size()) {
                         sqls.add("UPDATE " + other + " SET " + String.join(", ", row.subList(ids.size(), row.size())
-                                .stream().map(col -> col + " = ?").toList()) + " WHERE " + equal(ownIds));
+                                .stream().map(col -> col + " = ?").toList()) + " WHERE " + equal(ownIds)
+                                + version(e, other, entities));
                     }
                 });
                 joinTables(e, entities, sqls, notes, true);
@@ -216,12 +218,13 @@ public final class SpringDataMethods {
             }
             case "deleteById", "delete", "deleteAllById", "deleteAll" -> {
                 String instead = entities.deleteSql(e);
-                sqls.add(instead != null ? instead : "DELETE FROM " + t + " WHERE " + byId);
+                sqls.add(instead != null ? instead : "DELETE FROM " + t + " WHERE " + byId
+                        + version(e, t, entities));
                 if (instead != null) {
                     notes.add("@SQLDelete か @SoftDelete があるので、DELETE の代わりに UPDATE などの SQL を実行します。");
                 }
                 deleted.forEach(other -> sqls.add("DELETE FROM " + other + " WHERE "
-                        + equal(idsIn(e, other, entities))));
+                        + equal(idsIn(e, other, entities)) + version(e, other, entities)));
                 sqls.add(select + " WHERE " + byIdAliased);
                 Query links = deletesWithEntity(e, entities);
                 sqls.addAll(links.sqls());
@@ -309,49 +312,35 @@ public final class SpringDataMethods {
                                     SpringDataStores.Store store) {
         String t = e.table();
         List<String> ids = entities.idColumns(e);
-        String byId = String.join(" AND ", ids.stream().map(c -> c + " = ?").toList());
+        String byId = equal(ids);
         String byIdAliased = String.join(" AND ", ids.stream().map(c -> "x." + c + " = ?").toList());
         List<String> sqls = new ArrayList<>();
         List<String> notes = new ArrayList<>();
         boolean aggregate = store == SpringDataStores.Store.JDBC;
-        List<JpaEntities.Entity> children = new ArrayList<>();
-        List<JpaEntities.Child> childFields = new ArrayList<>();
-        for (JpaEntities.Child c : e.children()) {
-            JpaEntities.Entity child = entities.byClass(c.target());
-            if (child != null) {
-                children.add(child);
-                childFields.add(c);
-            }
-        }
+        List<Part> parts = aggregate ? parts(e, entities, notes) : List.of();
         String label = store.label();
         switch (method) {
             case "save", "saveAll" -> {
-                List<String> cols = entities.columns(e);
-                for (String id : ids) {
-                    if (!cols.contains(id)) {
-                        cols.add(0, id);
-                    }
-                }
-                List<String> sets = cols.stream().filter(c -> !ids.contains(c)).map(c -> c + " = ?").toList();
-                sqls.add(insert(t, cols));
+                sqls.add(insert(t, insertColumns(e, entities, ids)));
+                Set<String> fixed = entities.readOnlyColumns(e, false);
+                List<String> sets = entities.columns(e).stream().filter(c -> !ids.contains(c) && !fixed.contains(c))
+                        .map(c -> c + " = ?").toList();
                 if (!sets.isEmpty()) {
-                    sqls.add("UPDATE " + t + " SET " + String.join(", ", sets) + " WHERE " + byId);
+                    sqls.add("UPDATE " + t + " SET " + String.join(", ", sets) + " WHERE " + byId
+                            + version(e, t, entities));
                 }
-                if (aggregate) {
-                    for (int i = 0; i < children.size(); i++) {
-                        JpaEntities.Child c = childFields.get(i);
-                        List<String> childCols = entities.columns(children.get(i));
-                        for (String extra : new String[] {c.backColumn(), c.keyColumn()}) {
-                            if (extra != null && childCols.stream().noneMatch(extra::equalsIgnoreCase)) {
-                                childCols.add(extra);
-                            }
+                for (Part p : parts) {
+                    List<String> cols = insertColumns(p.entity(), entities, List.of());
+                    for (String extra : new String[] {p.child().backColumn(), p.child().keyColumn()}) {
+                        if (extra != null && cols.stream().noneMatch(extra::equalsIgnoreCase)) {
+                            cols.add(extra);
                         }
-                        sqls.add("DELETE FROM " + children.get(i).table() + " WHERE " + c.backColumn() + " = ?");
-                        sqls.add(insert(children.get(i).table(), childCols));
                     }
+                    sqls.add(p.delete());
+                    sqls.add(insert(p.entity().table(), cols));
                 }
                 notes.add(label + " の save は、新しいエンティティなら INSERT を、そうでなければ UPDATE を実行します。"
-                        + (aggregate && !children.isEmpty() ? "集約の中のエンティティのテーブルは、行を削除してから作り直します。" : ""));
+                        + (!parts.isEmpty() ? "集約の中のエンティティのテーブルは、行を削除してから作り直します。" : ""));
             }
             case "findById", "findAll", "findAllById", "findOne", "findBy" -> {
                 String where = switch (method) {
@@ -360,12 +349,7 @@ public final class SpringDataMethods {
                     default -> "";
                 };
                 sqls.add("SELECT x.* FROM " + t + " x" + where);
-                if (aggregate) {
-                    for (int i = 0; i < children.size(); i++) {
-                        sqls.add("SELECT x.* FROM " + children.get(i).table() + " x WHERE x."
-                                + childFields.get(i).backColumn() + " = ?");
-                    }
-                }
+                parts.forEach(p -> sqls.add(p.select()));
                 if (!where.isEmpty() || method.equals("findAll")) {
                     break;
                 }
@@ -374,23 +358,17 @@ public final class SpringDataMethods {
             case "existsById" -> sqls.add("SELECT COUNT(*) FROM " + t + " x WHERE " + byIdAliased);
             case "count", "exists" -> sqls.add("SELECT COUNT(*) FROM " + t + " x");
             case "deleteById", "delete", "deleteAllById", "deleteAll" -> {
-                if (aggregate) {
-                    for (int i = 0; i < children.size(); i++) {
-                        sqls.add("DELETE FROM " + children.get(i).table() + " WHERE " + childFields.get(i).backColumn()
-                                + " = ?");
-                    }
-                }
-                sqls.add("DELETE FROM " + t + " WHERE " + byId);
-                if (aggregate && !children.isEmpty()) {
+                sqls.addAll(aggregateDeletes(parts));
+                String version = method.equals("delete") ? version(e, t, entities) : "";
+                sqls.add("DELETE FROM " + t + " WHERE " + byId + version);
+                if (!parts.isEmpty()) {
+                    sqls.add("SELECT x." + ids.get(0) + " FROM " + t + " x WHERE " + byIdAliased + " FOR UPDATE");
                     notes.add(label + " は、集約の中のエンティティのテーブルの行を削除してから、エンティティの行を削除します。");
                 }
             }
             default -> {
                 return null;
             }
-        }
-        if (sqls.isEmpty()) {
-            return null;
         }
         if (interfaces.stream().anyMatch(DYNAMIC_SOURCES::contains) && (method.equals("findAll")
                 || method.equals("count") || method.equals("exists"))) {
@@ -400,19 +378,90 @@ public final class SpringDataMethods {
         if (!names.isEmpty() && !aggregate) {
             notes.add(label + " は、ほかのエンティティのクラスの型のフィールド（" + String.join("、", names)
                     + "）を読み書きしません。");
-        } else if (aggregate && children.size() < names.size()) {
-            notes.add("集約の中のエンティティのうち、ソースに無いか深い所にあるもの（" + String.join("、", names.stream()
-                    .filter(n -> childFields.stream().noneMatch(c -> c.field().equals(n))).toList())
-                    + "）のテーブルは入っていません。");
-        }
-        if (aggregate && children.stream().anyMatch(c -> !c.children().isEmpty())) {
-            notes.add("集約の中のエンティティの、さらに中のエンティティのテーブルは入っていません。");
         }
         String note = entities.tableNote(e);
         if (note != null) {
             notes.add(note);
         }
         return new Query(sqls, notes);
+    }
+
+    /**
+     * Spring Data JDBC の集約の中のエンティティ。
+     *
+     * @param where 集約の行で選ぶ条件（「ords = ?」、孫なら「lns IN (SELECT id FROM lns WHERE ords = ?)」）
+     */
+    private record Part(JpaEntities.Entity entity, JpaEntities.Child child, String where) {
+        String select() {
+            return "SELECT x.* FROM " + entity.table() + " x WHERE x." + where
+                    + (child.keyColumn() == null ? "" : " ORDER BY x." + child.keyColumn());
+        }
+
+        String delete() {
+            return "DELETE FROM " + entity.table() + " WHERE " + where;
+        }
+    }
+
+    /** 集約の中のエンティティを、親を先にして並べる。入れられないものは notes に書く */
+    private static List<Part> parts(JpaEntities.Entity e, JpaEntities entities, List<String> notes) {
+        List<Part> out = new ArrayList<>();
+        List<String> missing = new ArrayList<>();
+        addParts(e, null, entities, out, missing, new java.util.ArrayDeque<>());
+        if (!missing.isEmpty()) {
+            notes.add("集約の中のエンティティのうち、ソースに無いか深い所にあるもの（" + String.join("、", missing)
+                    + "）のテーブルは入っていません。");
+        }
+        return out;
+    }
+
+    private static void addParts(JpaEntities.Entity e, Part parent, JpaEntities entities, List<Part> out,
+                                 List<String> missing, java.util.Deque<String> path) {
+        path.push(e.className());
+        for (JpaEntities.Child c : e.children()) {
+            JpaEntities.Entity child = entities.byClass(c.target());
+            // 主キーの無い子の中のエンティティは、さらに上の親の主キーと順番の列で結ぶので、結合の条件を作らない
+            if (child == null || path.contains(child.className()) || parent != null && e.idField() == null) {
+                missing.add(c.field());
+                continue;
+            }
+            Part part = new Part(child, c, c.backColumn() + (parent == null ? " = ?" : " IN (SELECT "
+                    + entities.idColumn(e) + " FROM " + e.table() + " WHERE " + parent.where() + ")"));
+            out.add(part);
+            addParts(child, part, entities, out, missing, path);
+        }
+        path.pop();
+    }
+
+    /** 集約の中のエンティティの行を消す SQL。孫のテーブルから先に消す */
+    private static List<String> aggregateDeletes(List<Part> parts) {
+        List<String> out = new ArrayList<>(parts.stream().map(Part::delete).toList());
+        java.util.Collections.reverse(out);
+        return out;
+    }
+
+    /** メソッドの名前から作る Spring Data JDBC のクエリで、集約の中のエンティティを読む SQL か、削除する SQL */
+    static Query aggregateSqls(JpaEntities.Entity e, JpaEntities entities, boolean delete) {
+        List<String> notes = new ArrayList<>();
+        List<Part> parts = parts(e, entities, notes);
+        return new Query(delete ? aggregateDeletes(parts) : parts.stream().map(Part::select).toList(), notes);
+    }
+
+    /** save の INSERT の列。ids の列は先頭に入れる */
+    private static List<String> insertColumns(JpaEntities.Entity e, JpaEntities entities, List<String> ids) {
+        Set<String> skipped = entities.readOnlyColumns(e, true);
+        List<String> cols = new ArrayList<>(entities.columns(e).stream().filter(c -> !skipped.contains(c)).toList());
+        for (String id : ids) {
+            if (!cols.contains(id)) {
+                cols.add(0, id);
+            }
+        }
+        return cols;
+    }
+
+    /** 1 件ずつの UPDATE と DELETE に付く楽観ロック（@Version）の条件「 AND ver = ?」。列が table に無ければ空 */
+    private static String version(JpaEntities.Entity e, String table, JpaEntities entities) {
+        String column = entities.versionColumn(e, table);
+        return column == null ? "" : " AND " + column + " = ?";
     }
 
     private static String insert(String table, List<String> cols) {

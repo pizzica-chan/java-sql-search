@@ -513,6 +513,20 @@ class JpaMappingVariantsTest {
         contains(r, "deleteById", "DELETE FROM ord_labs WHERE o_co = ? AND o_no = ? AND (j_del = 0)");
     }
 
+    /** Hibernate は、@Version の列を UPDATE と 1 件ずつの DELETE の条件に入れる */
+    @Test
+    void versionIsChecked() throws Exception {
+        write("Doc", """
+                @Entity @Table(name = "docs") public class Doc { @Id private Long id; private String body;
+                    @Version private int ver; }
+                """);
+        write("R", "public interface R extends org.springframework.data.jpa.repository.JpaRepository<Doc, Long> { }");
+        write("S", "class S { R r; void f() { r.save(null); r.deleteById(1L); } }");
+        LoadResult r = parsed();
+        contains(r, "save", "UPDATE docs SET body = ?, ver = ? WHERE id = ? AND ver = ?");
+        contains(r, "deleteById", "DELETE FROM docs WHERE id = ? AND ver = ?");
+    }
+
     /** JOINED の継承で、子のテーブルの主キーの名前が違うときと、親のテーブルにある列の条件。Hibernate の SQL と比べた */
     @Test
     void joinedChildrenWithConditions() throws Exception {

@@ -70,18 +70,52 @@ class SpringDataRelationalTest {
                 + " INSERT INTO model (name, description, SET_ID, POS) VALUES (?, ?, ?, ?);"
                 + " DELETE FROM manual WHERE lego_sets = ?; INSERT INTO manual (author, lego_sets) VALUES (?, ?)",
                 sql(r, "a.LegoSetRepository.save"));
-        assertEquals("SELECT x.* FROM lego_sets x WHERE x.id = ?; SELECT x.* FROM model x WHERE x.SET_ID = ?;"
+        assertEquals("SELECT x.* FROM lego_sets x WHERE x.id = ?; SELECT x.* FROM model x WHERE x.SET_ID = ? ORDER BY x.POS;"
                 + " SELECT x.* FROM manual x WHERE x.lego_sets = ?", sql(r, "a.LegoSetRepository.findById"));
         // 消すときは、集約の中のエンティティを先に消す
-        assertEquals("model(D), manual(D), lego_sets(D)", statement(r, "a.LegoSetRepository.deleteById").tables());
+        assertEquals("manual(D), lego_sets(RD), model(D)", statement(r, "a.LegoSetRepository.deleteById").tables());
         // @Query はいつも SQL のまま
         assertEquals("select * from lego_sets where set_name = :name", sql(r, "a.LegoSetRepository.byName"));
         assertEquals(SqlStatement.Source.SPRING_DATA_JDBC, statement(r, "a.LegoSetRepository.byName").source());
-        assertEquals("SELECT x.* FROM lego_sets x WHERE x.set_name = ?1", sql(r, "a.LegoSetRepository.findBySetName"));
+        assertTrue(statement(r, "a.LegoSetRepository.byName").notes().stream().anyMatch(n -> n.contains("FROM model x")),
+                statement(r, "a.LegoSetRepository.byName").notes()::toString);
+        assertEquals("SELECT x.* FROM lego_sets x WHERE x.set_name = ?1; SELECT x.* FROM model x WHERE x.SET_ID = ?"
+                + " ORDER BY x.POS; SELECT x.* FROM manual x WHERE x.lego_sets = ?",
+                sql(r, "a.LegoSetRepository.findBySetName"));
         SqlStatement old = statement(r, "a.LegoSetRepository.findOld");
         assertEquals("SELECT * FROM lego_sets WHERE MIN > :age", sql(r, "a.LegoSetRepository.findOld"));
         assertTrue(old.notes().stream().anyMatch(n -> n.contains("jdbc-named-queries.properties")
                 && n.endsWith(":2）。")), old.notes().toString());
+    }
+
+    /** 孫のエンティティ、読むだけの列、楽観ロック。Spring Data JDBC の実行する SQL と比べた */
+    @Test
+    void jdbcNestedAggregate() throws Exception {
+        String head = "package a; import java.util.*; import org.springframework.data.annotation.*;\n";
+        write("a/Ord.java", head + "public class Ord { @Id Long id; String memo; List<Ln> lns; @Version int ver;\n"
+                + "  @ReadOnlyProperty String total; @InsertOnlyProperty String channel; }");
+        write("a/Ln.java", head + "public class Ln { @Id Long id; int qty; Set<Sub> subs; }");
+        write("a/Sub.java", head + "public class Sub { String sname; Leaf leaf; }");
+        write("a/Leaf.java", head + "public class Leaf { String text; }");
+        write("a/OrdRepository.java", head + "import org.springframework.data.repository.CrudRepository;\n"
+                + "import org.springframework.data.jdbc.repository.query.Query;\n"
+                + "public interface OrdRepository extends CrudRepository<Ord, Long> {\n"
+                + "  @Query(\"select count(*) from ord\") int all(); void deleteByMemo(String m); int countByMemo(String m); }");
+        write("a/S.java", head + "class S { OrdRepository r; void f(Ord o) { r.save(o); r.delete(o); r.findById(1L); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        String save = sql(r, "a.OrdRepository.save");
+        assertTrue(save.startsWith("INSERT INTO ord (id, memo, ver, channel) VALUES (?, ?, ?, ?);"
+                + " UPDATE ord SET memo = ?, ver = ? WHERE id = ? AND ver = ?;"), save);
+        assertTrue(save.contains("DELETE FROM sub WHERE ln IN (SELECT id FROM ln WHERE ord = ?)"), save);
+        assertTrue(save.contains("INSERT INTO sub (sname, ln) VALUES (?, ?)"), save);
+        assertEquals("sub(D), ln(RD), ord(RD)", statement(r, "a.OrdRepository.delete").tables());
+        assertTrue(sql(r, "a.OrdRepository.delete").contains("DELETE FROM ord WHERE id = ? AND ver = ?"));
+        // 主キーの無い子の中のエンティティは、結ぶ列が分からないので注意に出す
+        assertTrue(statement(r, "a.OrdRepository.findById").notes().stream().anyMatch(n -> n.contains("（leaf）")),
+                statement(r, "a.OrdRepository.findById").notes()::toString);
+        assertEquals("ord(D), sub(D), ln(RD)", statement(r, "a.OrdRepository.deleteByMemo").tables());
+        assertEquals("ord(R)", statement(r, "a.OrdRepository.countByMemo").tables());
+        assertTrue(statement(r, "a.OrdRepository.all").notes().stream().noneMatch(n -> n.contains("集約")));
     }
 
     @Test

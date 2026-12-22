@@ -131,6 +131,8 @@ public final class JpaEntities {
     /** @Column か @JoinColumn に insertable = false、updatable = false を書いたフィールド */
     private final Set<Field> notInserted = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private final Set<Field> notUpdated = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    /** @Version のフィールド */
+    private final Set<Field> versionFields = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     /** エンティティを読むときにすぐに読む関連（ManyToOne と OneToOne の既定か、EAGER と書いたもの） */
     private final Set<Field> eagerFields = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     /** Hibernate の @Formula の SQL を値にするフィールド。列は無い */
@@ -292,7 +294,8 @@ public final class JpaEntities {
         }
         Field changed = new Field(f.name(), column, f.target(), f.collection(), f.embedded(), f.mappedBy(),
                 f.joinTable(), f.joinColumn(), f.inverseJoinColumn(), f.targetColumn());
-        for (Set<Field> marks : List.of(idFields, notInserted, notUpdated, eagerFields, unnamedKeys, primaryKeyJoins)) {
+        for (Set<Field> marks : List.of(idFields, notInserted, notUpdated, versionFields, eagerFields, unnamedKeys,
+                primaryKeyJoins)) {
             if (marks.contains(f)) {
                 marks.add(changed);
             }
@@ -670,6 +673,16 @@ public final class JpaEntities {
         Field f = new Field(name, column != null ? column : snakeCase(name), null, false, false, null, null, null,
                 null, null);
         out.put(name, f);
+        boolean readOnly = annotation(anns, "ReadOnlyProperty").isPresent();
+        if (readOnly) {
+            notInserted.add(f);
+        }
+        if (readOnly || annotation(anns, "InsertOnlyProperty").isPresent()) {
+            notUpdated.add(f);
+        }
+        if (annotation(anns, "Version").isPresent()) {
+            versionFields.add(f);
+        }
         if (id) {
             out.put(ID_KEY, f);
         }
@@ -936,6 +949,13 @@ public final class JpaEntities {
             return java.util.regex.Matcher.quoteReplacement(word.startsWith("'") || "".equals(table) ? word
                     : alias.apply(table) + "." + word);
         });
+    }
+
+    /** 楽観ロックの列（@Version）が table にあれば、その列。無ければ null */
+    public String versionColumn(Entity e, String table) {
+        return e.fields().values().stream().filter(versionFields::contains)
+                .filter(f -> table.equals(tableOf(f) != null ? tableOf(f) : e.table()))
+                .map(Field::column).findFirst().orElse(null);
     }
 
     /** 読まないアノテーション（@Filter、@SQLInsert など）があることを知らせる注意。無ければ null */
@@ -1302,6 +1322,9 @@ public final class JpaEntities {
         out.put(f.name(), f);
         if (annotation(anns, "Id").isPresent()) {
             idFields.add(f);
+        }
+        if (annotation(anns, "Version").isPresent()) {
+            versionFields.add(f);
         }
         for (String relation : RELATIONS) {
             annotation(anns, relation).ifPresent(a -> {

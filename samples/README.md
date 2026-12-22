@@ -190,7 +190,7 @@
 
 | 文 | 呼び出し元 | 確かめる書き方 |
 |---|---|---|
-| `EventRepository.findByHeldOnAfterOrderByHeldOn` | `EventService.upcoming` | メソッドの名前から作るクエリ。列の名前を書かない `heldOn` は `held_on` の列になる |
+| `EventRepository.findByHeldOnAfterOrderByHeldOn` | `EventService.upcoming` | メソッドの名前から作るクエリ。列の名前を書かない `heldOn` は `held_on` の列になる。集約の中の `tickets` も読む |
 | `EventRepository.findWithoutTickets`、`reschedule` | `EventService.unsold`、`EventService.reschedule` | `@Query` の SQL。Spring Data JDBC では、いつもデータベースの SQL として読む |
 | `EventRepository.save` | `EventService.open` | `CrudRepository` から受け継ぐメソッド。`events` の INSERT と UPDATE に加えて、`tickets` の行を消して入れ直す。`@MappedCollection` に書いた `event_id` と `seq` の列にも書き込む |
 | `EventRepository.findById`、`deleteById` | `EventService.find`、`EventService.cancel` | `tickets` も読む。消すときは `tickets` を先に消す |
@@ -198,7 +198,7 @@
 | 検索欄に入れる条件 | 一致する文 |
 |---|---|
 | `source:datajdbc` | 6 件。イベントのすべての文 |
-| `table:tickets` | 4 件。`findById`、`findWithoutTickets`、`save`、`deleteById` |
+| `table:tickets` | 5 件。`findById`、`findByHeldOnAfterOrderByHeldOn`、`findWithoutTickets`、`save`、`deleteById` |
 | `set:tickets.seq` | 1 件。`save` |
 | `set:events.held_on` | 2 件。`save` と `reschedule` |
 

@@ -2,6 +2,7 @@ package javasqlsearch.javasrc;
 
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.ArrayInitializerExpr;
 import com.github.javaparser.ast.expr.BooleanLiteralExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MemberValuePair;
@@ -13,11 +14,14 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 /**
@@ -89,11 +93,16 @@ public final class MybatisPlusTables {
      * @param logicDelete    論理削除で、削除したときの値（SQL に書く形）
      * @param logicNotDelete 論理削除で、削除していないときの値（SQL に書く形）
      * @param versionColumn  楽観ロックの列（@Version）。無ければ null
+     * @param insertColumns  insert の列（主キーと、挿入しない設定の列を除く）
+     * @param sets           update の SET に書く式（論理削除の列と、更新しない設定の列を除く）
+     * @param deleteSets     論理削除の UPDATE で、一緒に値を入れる列（@TableField の fill が更新のとき）の式
+     * @param orderBy        @OrderBy の ORDER BY に書く列と向き。無ければ空文字
      * @param notes          列を読み切れなかったこと（親クラスのソースが無い など）
      */
     public record Entity(String name, String table, String idColumn, List<String> columns, List<String> selectColumns,
                          String logicColumn, String logicDelete, String logicNotDelete, String versionColumn,
-                         List<String> notes) {
+                         List<String> insertColumns, List<String> sets, List<String> deleteSets,
+                         String orderBy, List<String> notes) {
     }
 
     private MybatisPlusTables() {
@@ -161,7 +170,7 @@ public final class MybatisPlusTables {
      * エンティティのテーブル名を推定する。エンティティの @TableName の値か、無ければクラス名を小文字とアンダースコアにした名前
      * （UserInfo なら user_info）に、table-prefix を付ける（@TableName に名前を書いたときは keepGlobalPrefix = true のときだけ）。
      * schema（@TableName の schema か、application.yml などの schema）があれば、前に「schema.」を付ける。
-     * 設定から推定できないとき、エンティティのソースが無いとき、@TableName の値を定数や ${...} で書いたときは null
+     * 設定から推定できないとき、エンティティのソースが無いとき、@TableName の値が決まらない式や ${...} で書いたときは null
      *
      * @param entity        エンティティの単純名
      * @param entityPackage エンティティのパッケージ（同じ単純名のクラスが複数あるときに優先する）
@@ -208,15 +217,15 @@ public final class MybatisPlusTables {
                     }
                 }
             }
-            // 定数や ${...} で書いた名前は推定しない
+            // 値の決まらない式や ${...} で書いた名前は推定しない
             if (v != null) {
-                value = literal(v);
+                value = literal(v, sources, loc.get());
                 if (value == null) {
                     return null;
                 }
             }
             if (s != null) {
-                schema = literal(s);
+                schema = literal(s, sources, loc.get());
                 if (schema == null) {
                     return null;
                 }
@@ -273,6 +282,14 @@ public final class MybatisPlusTables {
         String versionColumn = null;
         List<String> notes = new ArrayList<>();
         Set<String> seenFields = new HashSet<>();
+        // @TableName の excludeProperty に書いたフィールドは列にしない
+        Set<String> excluded = excluded(loc.get(), sources);
+        Set<String> notInserted = new HashSet<>();
+        Set<String> notUpdated = new HashSet<>();
+        Map<String, String> updates = new HashMap<>();
+        List<String> filled = new ArrayList<>();
+        TreeMap<Integer, List<String>> orders = new TreeMap<>();
+        boolean annotatedLogic = false;
         JavaSources.TypeLocation cur = loc.get();
         for (int depth = 0; cur != null && depth < 10; depth++) {
             for (FieldDeclaration f : cur.type().getFields()) {
@@ -282,9 +299,15 @@ public final class MybatisPlusTables {
                 for (VariableDeclarator v : f.getVariables()) {
                     String field = v.getNameAsString();
                     // 子クラスで同じ名前のフィールドを宣言していれば、親クラスのフィールドは使わない
-                    if (!seenFields.add(field)) {
+                    if (!seenFields.add(field) || excluded.contains(field)) {
                         continue;
                     }
+                    String update = null;
+                    String strategies = "";
+                    String fill = "";
+                    int sort = Short.MAX_VALUE;
+                    boolean ordered = false;
+                    boolean asc = false;
                     String column = cn.underline() ? camelToUnderline(field) : field;
                     boolean isId = false;
                     boolean selectable = true;
@@ -296,7 +319,7 @@ public final class MybatisPlusTables {
                         switch (an) {
                             case "TableId" -> {
                                 isId = true;
-                                String value = member(a, "value");
+                                String value = member(a, "value", sources, cur);
                                 if (value == null) {
                                     return null;
                                 }
@@ -310,7 +333,7 @@ public final class MybatisPlusTables {
                                     column = null;
                                     break;
                                 }
-                                String value = member(a, "value");
+                                String value = member(a, "value", sources, cur);
                                 if (value == null) {
                                     return null;
                                 }
@@ -318,13 +341,27 @@ public final class MybatisPlusTables {
                                     column = value;
                                 }
                                 selectable = !"false".equals(rawMember(a, "select"));
+                                update = member(a, "update", sources, cur);
+                                fill = String.valueOf(rawMember(a, "fill"));
+                                strategies = a.toString().replaceAll("\\s", "");
                             }
                             case "TableLogic" -> {
                                 isLogic = true;
-                                logicDelete = member(a, "delval");
-                                logicNotDelete = member(a, "value");
+                                if (!annotatedLogic) {
+                                    // 設定の logic-delete-field より、アノテーションを書いたフィールドを使う
+                                    annotatedLogic = true;
+                                    logicColumn = null;
+                                }
+                                logicDelete = member(a, "delval", sources, cur);
+                                logicNotDelete = member(a, "value", sources, cur);
                             }
                             case "Version" -> isVersion = true;
+                            case "OrderBy" -> {
+                                ordered = true;
+                                asc = "true".equals(rawMember(a, "asc"));
+                                String at = rawMember(a, "sort");
+                                sort = at != null && at.matches("-?\\d{1,9}") ? Integer.parseInt(at) : sort;
+                            }
                             default -> {
                             }
                         }
@@ -352,6 +389,21 @@ public final class MybatisPlusTables {
                         idFieldColumn = column;
                         continue;
                     }
+                    if (NO_INSERT.matcher(strategies).find()) {
+                        notInserted.add(column);
+                    }
+                    if (NO_UPDATE.matcher(strategies).find()) {
+                        notUpdated.add(column);
+                    } else if (fill.endsWith("UPDATE")) {
+                        filled.add(column);
+                    }
+                    if (update != null && !update.isEmpty()) {
+                        // update = "%s + 1" の %s は列の名前になる
+                        updates.put(column, update.replace("%s", column));
+                    }
+                    if (ordered) {
+                        orders.computeIfAbsent(sort, k -> new ArrayList<>()).add(column + (asc ? " ASC" : " DESC"));
+                    }
                     columns.add(column);
                     if (selectable) {
                         select.add(column);
@@ -369,9 +421,36 @@ public final class MybatisPlusTables {
         }
         String delete = logicDelete != null && !logicDelete.isEmpty() ? logicDelete : cn.logicDelete();
         String notDelete = logicNotDelete != null && !logicNotDelete.isEmpty() ? logicNotDelete : cn.logicNotDelete();
+        String logic = logicColumn;
         return new Entity(loc.get().type().getNameAsString(), table, idColumn, List.copyOf(columns),
                 List.copyOf(select), logicColumn, sqlValue(delete), sqlValue(notDelete), versionColumn,
+                columns.stream().filter(c -> !notInserted.contains(c)).toList(),
+                columns.stream().filter(c -> !c.equals(logic) && !notUpdated.contains(c))
+                        .map(c -> c + " = " + updates.getOrDefault(c, "?")).toList(),
+                filled.stream().filter(c -> !c.equals(logic)).map(c -> c + " = " + updates.getOrDefault(c, "?")).toList(),
+                orders.values().stream().flatMap(List::stream).collect(java.util.stream.Collectors.joining(", ")),
                 List.copyOf(notes));
+    }
+
+    /** 挿入しない設定（insertStrategy か、古いバージョンの strategy が NEVER）と、更新しない設定 */
+    private static final Pattern NO_INSERT = Pattern.compile("\\b(?:insertStrategy|strategy)=(?:\\w+\\.)*NEVER\\b");
+    private static final Pattern NO_UPDATE = Pattern.compile("\\b(?:updateStrategy|strategy)=(?:\\w+\\.)*NEVER\\b");
+
+    /** @TableName の excludeProperty に書いたフィールドの名前 */
+    private static Set<String> excluded(JavaSources.TypeLocation loc, JavaSources sources) {
+        Set<String> out = new HashSet<>();
+        for (AnnotationExpr a : loc.type().getAnnotations()) {
+            if (a instanceof NormalAnnotationExpr normal && a.getName().getIdentifier().equals("TableName")) {
+                for (MemberValuePair pair : normal.getPairs()) {
+                    if (pair.getNameAsString().equals("excludeProperty")) {
+                        List<Expression> values = pair.getValue() instanceof ArrayInitializerExpr arr
+                                ? new ArrayList<>(arr.getValues()) : List.of(pair.getValue());
+                        values.forEach(v -> out.add(literal(v, sources, loc)));
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /** 論理削除の値を SQL に書く形にする。数と null と関数（now() など）はそのまま、ほかは引用符で囲む */
@@ -408,8 +487,8 @@ public final class MybatisPlusTables {
         return parent.get();
     }
 
-    /** アノテーションの文字列の値（@TableId("uid") と @TableId(value = "uid")）。書いていなければ空文字、リテラルでなければ null */
-    private static String member(AnnotationExpr a, String name) {
+    /** アノテーションの文字列の値（@TableId("uid") と @TableId(value = "uid")）。書いていなければ空文字、値が決まらなければ null */
+    private static String member(AnnotationExpr a, String name, JavaSources sources, JavaSources.TypeLocation loc) {
         Expression e = null;
         if (a instanceof SingleMemberAnnotationExpr single) {
             e = name.equals("value") ? single.getMemberValue() : null;
@@ -423,7 +502,7 @@ public final class MybatisPlusTables {
         if (e == null) {
             return "";
         }
-        return literal(e);
+        return literal(e, sources, loc);
     }
 
     /** アノテーションの値を、書いたままの文字列で（exist = false の false）。書いていなければ null */
@@ -438,12 +517,11 @@ public final class MybatisPlusTables {
         return null;
     }
 
-    /** 文字列のリテラルの値（前後の空白を除く）。リテラルでないか、${...} を含めば null */
-    private static String literal(Expression e) {
-        if (!(e instanceof StringLiteralExpr str) || str.getValue().contains("${")) {
-            return null;
-        }
-        return str.getValue().trim();
+    /** 文字列のリテラルか、定数とその連結の値（前後の空白を除く）。値が決まらないか、${...} を含めば null */
+    private static String literal(Expression e, JavaSources sources, JavaSources.TypeLocation loc) {
+        String value = e instanceof StringLiteralExpr str ? str.getValue()
+                : new ExprEvaluator(sources).eval(e, new ExprEvaluator.Ctx(loc.unit(), loc.type(), null));
+        return value == null || value.contains("${") ? null : value.trim();
     }
 
     /** MyBatis-Plus の StringUtils.camelToUnderline と同じく、2 文字目からの大文字の前に _ を入れて小文字にする */

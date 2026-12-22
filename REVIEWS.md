@@ -1207,3 +1207,29 @@
     - 1 回目と 2 回目に「直さないもの」とした、一時テーブルに集めるための SELECT と、`save` の前の SELECT
     - `@OrderBy` を書いたコレクションを `JOIN FETCH` したときに、Hibernate が足す ORDER BY の列
     - 複合の外部キーを `SET l.ord = ?1` のように更新するときの、2 つめからの列。注意に出す
+
+## 2026-12-22 MyBatis-Plus と Spring Data JDBC の SQL との比較（a310085 のあと）
+
+- 観点: 本物のライブラリと機械的に比べたことの無い、MyBatis-Plus と Spring Data JDBC の SQL の推定が合っているか
+- 範囲: 画面と、Wrapper に書いた条件、Spring Data R2DBC は対象外
+  - `MybatisPlusTables`、`MybatisPlusMethods`: アノテーションの設定を変えた 21 のエンティティで BaseMapper のメソッド 357 とおりを実行し、テーブルと列を比べた（MyBatis-Plus 3.5.12、H2）。`logic-delete-field` と `table-prefix` を設定した場合も同じ数を比べた
+  - `SpringDataMethods`、`JpaQueryReader`: 子と孫のエンティティ、`@Version` などのある 3 つの集約で、受け継ぐメソッドとクエリ 45 とおりを比べた（Spring Data JDBC 3.4.1。メソッドの名前から作る削除は 3.5.6 と 4.0.0 も）
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 指摘 10 件。すべて直した
+  - MyBatis-Plus（`MybatisPlusTables`、`MybatisPlusMethods`、`MybatisPlusOptionsTest`）
+    - `@TableName(Names.TAB)` のように定数で名前を書くと、文を 1 つも作らなかった（テーブルを推定できないという警告は出ていた）
+    - 論理削除の `deleteById` で、一緒に更新する `update_time` などの列（`fill`）が出ていなかった
+    - エンティティを渡す `update` で、`@Version` の条件が出ていなかった
+    - `@OrderBy` の列が出ていなかった
+    - `excludeProperty` に書いたフィールドと、`FieldStrategy.NEVER` の列を入れていた
+    - 論理削除の値が `null` のとき、`IS NULL` ではなく `= null` と書いていた。`update = "%s + 1"` も読んでいなかった
+  - Spring Data JDBC（`SpringDataMethods`、`JpaQueryReader`、`SpringDataRelationalTest`）
+    - 集約の孫のエンティティのテーブルを、注意に出すだけだった。主キーのある子の中のものは SQL に入れる
+    - `findByMemo` と `deleteByMemo` のようなクエリで、集約の中のエンティティのテーブルが欠けていた。`@Query` でエンティティを返すときは注意に出す
+    - `@Version` の条件が出ず、`@ReadOnlyProperty` と `@InsertOnlyProperty` の列を書き込むものとしていた
+  - JPA の `@Version` の条件も、`save` の UPDATE と 1 件ずつの DELETE に出ていなかった。前の 3 回の比較では、比べる列からバージョンの列を外していたので気づかなかった（`JpaMappingVariantsTest`）
+  - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道を a310085 と比べた。芋道と RuoYi-Vue-Plus では、論理削除に自動で値を入れる列が付くなど、上の直しによる差だけだった
+  - 直さないもの:
+    - `IdType.AUTO` の主キーを INSERT の列に入れること。値を渡せば列に入るので、入れたままにする
+    - Wrapper に書いた条件の列。前から注意に出している
+    - `insertOrUpdate` は、この比較では行のある場合の SELECT しか実行されず、INSERT と UPDATE を確かめていない

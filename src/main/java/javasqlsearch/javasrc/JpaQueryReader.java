@@ -674,6 +674,13 @@ public final class JpaQueryReader {
             notes.add(store.relational() ? store.label() + " の @Query の SQL です。"
                     : nativeQuery ? "Spring Data JPA の @Query（nativeQuery = true）の SQL です。"
                     : "Spring Data JPA の @Query の JPQL を、テーブルと列の名前の SQL に置き換えて解析しています。");
+            List<String> parts = store == SpringDataStores.Store.JDBC && entity != null
+                    && m.getType().asString().matches("(?s).*\\b" + entity.className().replaceFirst(".*\\.", "") + "\\b.*")
+                    ? SpringDataMethods.aggregateSqls(entity, entities, false).sqls() : List.of();
+            if (!parts.isEmpty()) {
+                notes.add("エンティティを返すので、集約の中のエンティティも別の SQL で読みます（" + String.join("、", parts)
+                        + "）。この読み取りは、文の SQL に入っていません。");
+            }
             String count = query.flatMap(a -> JavaMapperReader.member(a, "countQuery"))
                     .map(e -> evaluator.eval(e, ctx)).orElse("").trim();
             return statement(file, namespace, id, value, nativeQuery, count.isEmpty() ? null : count, entity, start,
@@ -743,6 +750,16 @@ public final class JpaQueryReader {
             more.addAll(children);
             more.addAll(deletes.sqls());
             notes.addAll(deletes.notes());
+        }
+        if (store == SpringDataStores.Store.JDBC && !jpql.startsWith("SELECT COUNT") && !id.startsWith("exists")
+                && !id.startsWith("count")) {
+            boolean delete = jpql.startsWith("DELETE");
+            SpringDataMethods.Query aggregate = SpringDataMethods.aggregateSqls(entity, entities, delete);
+            if (delete) {
+                notes.add("Spring Data JDBC 3.4 までは、メソッドの名前から作る削除を実行できません（SELECT だけを実行します）。");
+            }
+            more = aggregate.sqls();
+            notes.addAll(aggregate.notes());
         }
         if (jpql.contains(DerivedQuery.VECTOR_DISTANCE + "(")) {
             notes.add("Near と Within のベクトル検索の条件は、" + DerivedQuery.VECTOR_DISTANCE + " という関数で書きました。"
