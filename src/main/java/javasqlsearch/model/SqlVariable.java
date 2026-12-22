@@ -16,7 +16,7 @@ public record SqlVariable(String name, String param, String note, List<Site> sit
     public enum Kind {
         /** ソースから値が決まる（文字列リテラルや定数） */
         CONSTANT,
-        /** 呼び出し元のメソッドの引数をそのまま渡している */
+        /** 呼び出し元のメソッドの引数をそのまま渡している。途中で入れ直しているときは、入れ直す値が values に入る */
         PARAMETER,
         /** ソースからは値が決まらない */
         UNKNOWN
@@ -30,7 +30,8 @@ public record SqlVariable(String name, String param, String note, List<Site> sit
      * @param method       呼び出し元のメソッド（「クラス.メソッド」の形）
      * @param expr         渡している式
      * @param kind         値の種類
-     * @param values       値（CONSTANT のとき。条件演算子で値が分かれるときは、すべての候補）
+     * @param values       値（CONSTANT のとき。条件演算子で値が分かれるときは、すべての候補）。PARAMETER のときは、引数の値のほかに
+     *                     渡しうる値
      * @param detail       PARAMETER のときは引数の名前、UNKNOWN のときは値が決まらない理由
      * @param originPath   CONSTANT のとき、値を書いた定数やローカル変数のファイル。分からなければ空文字
      * @param originLine   originPath の行（無ければ 0）

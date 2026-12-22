@@ -2075,7 +2075,7 @@ function renderVariables(d) {
 }
 
 function renderVariable(v) {
-  const values = [...new Set(v.sites.filter((s) => s.kind === 'CONSTANT').flatMap((s) => s.values))];
+  const values = [...new Set(v.sites.flatMap((s) => s.values))];
   const head = el('div', { class: 'var-head' },
     el('code', { class: 'var-name', text: '${' + v.name + '}' }),
     v.param ? el('span', { class: 'muted', text: `← 引数 ${v.param}` }) : null,
@@ -2132,7 +2132,10 @@ function renderVarSite(s, chain) {
       }));
     }
   } else if (s.kind === 'PARAMETER') {
-    what.push(el('span', { class: 'var-why', text: `${s.method} の引数 ${s.detail} をそのまま渡しています。` }));
+    // 引数を途中で入れ直していれば、入れ直す値も並べる
+    what.push(el('span', { class: 'var-why', text: s.values.length ? `${s.method} の引数 ${s.detail} か、次の値を渡しています。`
+      : `${s.method} の引数 ${s.detail} をそのまま渡しています。` }),
+      ...s.values.map((x) => el('code', { class: 'var-value', text: varValueText(x) })));
   } else {
     what.push(el('span', { class: 'var-why', text: s.detail }));
   }
@@ -4038,7 +4041,7 @@ function siteMenu(a) {
   const s = a.site;
   const items = locMenu(a).items;
   const extra = [];
-  if (s.kind === 'CONSTANT') {
+  if (s.values.length) {
     extra.push({ label: '値をコピー', run: () => copyText(s.values.join('\n'), '値') });
     if (s.originPath) extra.push({ label: '値を書いた所を表示する', run: () => showSource({ path: s.originPath, line: s.originLine }) });
   }

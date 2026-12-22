@@ -398,11 +398,10 @@ public final class MapperScanner {
         for (SqlVariable v : variables) {
             Set<String> set = new LinkedHashSet<>();
             for (SqlVariable.Site site : v.sites()) {
-                if (site.kind() == SqlVariable.Kind.CONSTANT) {
-                    for (String value : site.values()) {
-                        if (!value.isBlank()) {
-                            set.add(value);
-                        }
+                // 引数の値は決まらなくても、if (sort == null) { sort = "id"; } のように入れ直す値は決まる
+                for (String value : site.values()) {
+                    if (!value.isBlank()) {
+                        set.add(value);
                     }
                 }
             }
@@ -485,11 +484,9 @@ public final class MapperScanner {
                 continue;
             }
             for (SqlVariable.Site site : v.sites()) {
-                if (site.kind() == SqlVariable.Kind.CONSTANT) {
-                    for (String value : site.values()) {
-                        if (!value.isBlank()) {
-                            values.add(value);
-                        }
+                for (String value : site.values()) {
+                    if (!value.isBlank()) {
+                        values.add(value);
                     }
                 }
             }

@@ -32,9 +32,8 @@ final class GraphJson {
             boolean open = v.sites().isEmpty();
             boolean trace = false;
             for (SqlVariable.Site site : v.sites()) {
-                if (site.kind() == SqlVariable.Kind.CONSTANT) {
-                    values.addAll(site.values());
-                } else {
+                values.addAll(site.values());
+                if (site.kind() != SqlVariable.Kind.CONSTANT) {
                     open = true;
                     trace |= site.kind() == SqlVariable.Kind.PARAMETER;
                 }
@@ -141,11 +140,11 @@ final class GraphJson {
 
     /**
      * file の line 行を含むメソッドの引数 param に、呼び出し元が渡している値。
-     * メソッドか引数が見つからなければ null、呼び出し元が見つからなければ空
+     * メソッドか引数が見つからないか、1 行にいくつものメソッドを書いていて決まらなければ null、呼び出し元が見つからなければ空
      */
     static List<UpSite> upstream(CallGraphCache.Entry c, Path file, int line, String param) {
         CallGraph.Method method = file == null ? null : c.graph().methodAt(file, line);
-        if (method == null) {
+        if (method == null || c.graph().severalAt(file, line)) {
             return null;
         }
         List<UpSite> out = new ArrayList<>();
@@ -155,7 +154,12 @@ final class GraphJson {
                 return null;
             }
             String simpleType = method.simpleType().substring(method.simpleType().lastIndexOf('.') + 1);
-            for (CallGraph.CallSite cs : c.graph().callersOf(method.id())) {
+            // f(s) の中で f("x") と呼ぶ再帰でも、引数に別の値が入る
+            List<CallGraph.CallSite> sites = new ArrayList<>(c.graph().callersOf(method.id()));
+            if (!sites.isEmpty()) {
+                sites.addAll(c.graph().selfCallsOf(method.id()));
+            }
+            for (CallGraph.CallSite cs : sites) {
                 CallGraph.Method from = c.graph().method(cs.from());
                 List<SqlVariable.Site> found = c.tracer().argumentsAt(from.file(), cs.line(), from.displayName(),
                         method.name(), method.name().equals(CallGraph.CONSTRUCTOR), simpleType, method.params(),
@@ -229,11 +233,11 @@ final class GraphJson {
             while (!queue.isEmpty()) {
                 Item item = queue.poll();
                 SqlVariable.Site s = item.site();
+                values.addAll(s.values());
+                if (item.depth() > 0) {
+                    upValues.addAll(s.values());
+                }
                 if (s.kind() == SqlVariable.Kind.CONSTANT) {
-                    values.addAll(s.values());
-                    if (item.depth() > 0) {
-                        upValues.addAll(s.values());
-                    }
                     continue;
                 }
                 if (s.kind() == SqlVariable.Kind.UNKNOWN) {

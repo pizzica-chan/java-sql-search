@@ -2772,6 +2772,12 @@ public final class CallGraph {
         return best;
     }
 
+    /** file の line 行だけに書いたメソッドが 2 つ以上あって、行からは、どのメソッドの中か決まらないか */
+    public boolean severalAt(Path file, int line) {
+        return methodsByFile.getOrDefault(file, List.of()).stream()
+                .filter(m -> m.line() == line && m.endLine() == line).count() > 1;
+    }
+
     /**
      * 呼び出し元 name（「クラス.メソッド」）の、file の line 行を含むメソッド。1 行にいくつものメソッドを書いたファイルで、
      * 名前の合うものを選ぶ。名前の合うものが無ければ {@link #methodAt(Path, int)} と同じ
@@ -2947,10 +2953,15 @@ public final class CallGraph {
 
     /** メソッドを呼んでいる場所。インターフェースや親クラスの型の変数からの呼び出しを含む */
     public List<CallSite> callersOf(int id) {
-        return callersCache.computeIfAbsent(id, this::findCallers);
+        return callersCache.computeIfAbsent(id, k -> findCallers(k, false));
     }
 
-    private List<CallSite> findCallers(int id) {
+    /** メソッドの中で、そのメソッド自身を呼んでいる場所（再帰）。{@link #callersOf} には入れない */
+    public List<CallSite> selfCallsOf(int id) {
+        return findCallers(id, true);
+    }
+
+    private List<CallSite> findCallers(int id, boolean recursive) {
         Method m = methods.get(id);
         Set<String> self = selfAndSubtypes(m);
         // 子クラスのインターフェースも含める。class Item extends Base implements Crud の Crud の変数からの呼び出しは、
@@ -2970,7 +2981,7 @@ public final class CallGraph {
         for (Call c : callsByName.getOrDefault(m.name(), List.of())) {
             // 親クラスやインターフェースの型の変数からの呼び出しは、上書きしたメソッドも呼ぶ。super.m() は呼ばない
             boolean reaches = self.contains(c.target()) || !c.exact() && supers.contains(c.target());
-            if (!reaches || !arityMatches(m, c.args()) || c.from() == id || c.method() >= 0 && c.method() != id) {
+            if (!reaches || !arityMatches(m, c.args()) || (c.from() == id) != recursive || c.method() >= 0 && c.method() != id) {
                 continue;
             }
             int alternatives = 0;

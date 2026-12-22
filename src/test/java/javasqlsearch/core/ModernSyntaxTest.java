@@ -125,11 +125,13 @@ class ModernSyntaxTest {
         assertEquals("SELECT * FROM first_t", statement("byYield").plainSql());
         assertEquals("SELECT * FROM yes_t", statement("byCondition").plainSql());
         assertEquals("SELECT * FROM archive_t", statement("annotated").plainSql());
-        for (String id : List.of("bySwitch", "byYield", "annotated")) {
-            assertTrue(statement(id).notes().stream().anyMatch(n -> n.contains("ほかの値で使うテーブルと列は入っていません")),
-                    id + ": " + statement(id).notes());
+        assertTrue(statement("annotated").notes().stream().anyMatch(n -> n.contains("ほかの値で使うテーブルと列は入っていません")),
+                statement("annotated").notes()::toString);
+        // switch 式と条件演算子は、if と else と同じく側ごとに SQL を作り、すべてのテーブルを入れる
+        for (String id : List.of("bySwitch", "byYield")) {
+            assertTrue(statement(id).analysis().tables().size() >= 2, id + ": " + statement(id).tables());
+            assertTrue(statement(id).notes().stream().noneMatch(n -> n.contains("入っていません")), id + ": " + statement(id).notes());
         }
-        // 条件演算子は、if と else と同じく側ごとに SQL を作り、両方のテーブルを入れる
         SqlStatement byCondition = statement("byCondition");
         assertEquals("yes_t(R), no_t(R)", byCondition.tables());
         assertTrue(byCondition.notes().stream().anyMatch(n -> n.contains("2 通りの SQL")), byCondition.notes().toString());

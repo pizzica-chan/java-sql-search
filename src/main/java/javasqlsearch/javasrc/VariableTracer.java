@@ -241,7 +241,9 @@ public final class VariableTracer {
     /** null を表す値。空の文字列と区別しないと、"a" + null の anull を a と読む */
     private static final String NULL = "\0null";
 
-    /** 値を読んだ式。kind が CONSTANT のときは values に値の候補、text は文字列として + でつなぐ値か */
+    /**
+     * 値を読んだ式。kind が CONSTANT のときは values に値の候補、PARAMETER のときは、引数の値のほかに入りうる値
+     * （if (sort == null) { sort = "id"; } の id）、text は文字列として + でつなぐ値か */
     private record Val(Kind kind, List<String> values, String detail, boolean text, String originPath,
                        int originLine) {
         static Val unknown(String why) {
@@ -250,6 +252,18 @@ public final class VariableTracer {
 
         static Val of(String value, boolean text) {
             return new Val(Kind.CONSTANT, List.of(value), "", text, "", 0);
+        }
+
+        /** どちらかになる値。一方でも決まらないときと、違う引数の値になるときは null */
+        static Val either(Val a, Val b) {
+            if (a.kind == Kind.UNKNOWN || b.kind == Kind.UNKNOWN
+                    || a.kind == Kind.PARAMETER && b.kind == Kind.PARAMETER && !a.detail.equals(b.detail)) {
+                return null;
+            }
+            Set<String> values = new LinkedHashSet<>(a.values);
+            values.addAll(b.values);
+            Val parameter = a.kind == Kind.PARAMETER ? a : b;
+            return new Val(parameter.kind, List.copyOf(values), parameter.detail, a.text || b.text, "", 0);
         }
 
         /** 画面に出す値と、SQL に入れる値。MyBatis は null の ${...} を空の文字列にする */
@@ -862,7 +876,7 @@ public final class VariableTracer {
         depth++;
         try {
             Val v = evalInner(e);
-            if (v.kind() == Kind.CONSTANT && v.values().size() > MAX_VALUES) {
+            if (v.values().size() > MAX_VALUES) {
                 return Val.unknown("値の候補が多すぎます。");
             }
             return v;
@@ -916,16 +930,15 @@ public final class VariableTracer {
         if (e instanceof ConditionalExpr c) {
             Val a = eval(c.getThenExpr());
             Val b = eval(c.getElseExpr());
-            if (a.kind() != Kind.CONSTANT || b.kind() != Kind.CONSTANT) {
+            Val either = Val.either(a, b);
+            if (either == null) {
                 return Val.unknown("条件演算子の値の一方が決まりません。");
             }
             if (!a.text() && !b.text() && Numbers.kind(c.getThenExpr()) != Numbers.kind(c.getElseExpr())) {
                 // b ? 1 : 2.0 の 1 は 1.0 になる
                 return Val.unknown("条件演算子の値の型が違うので、値が決まりません。");
             }
-            Set<String> values = new LinkedHashSet<>(a.values());
-            values.addAll(b.values());
-            return new Val(Kind.CONSTANT, List.copyOf(values), "", a.text() || b.text(), "", 0);
+            return either;
         }
         if (e instanceof com.github.javaparser.ast.expr.SwitchExpr sw) {
             // case ごとの値（-> の右の式と yield の値）を候補にする
@@ -944,8 +957,7 @@ public final class VariableTracer {
                     }
                 }
             }
-            Val v = union(results, "switch の値");
-            return v.kind() == Kind.PARAMETER ? Val.unknown("switch の値の一部に、引数 " + v.detail() + " を使っています。") : v;
+            return union(results, "switch の値");
         }
         if (e instanceof NameExpr n) {
             return evalName(n);
@@ -1545,16 +1557,14 @@ public final class VariableTracer {
                 return Val.unknown("ローカル変数 " + name + " に += などで値を足しているので、値が決まりません。");
             }
             if (assigns.isEmpty() && v.getInitializer().isPresent()) {
-                return guarded(v, () -> evalAs(v.getType(), v.getInitializer().get())).withOrigin(pathOf(v), lineOf(v));
+                return guarded(n, () -> evalAs(v.getType(), v.getInitializer().get())).withOrigin(pathOf(v), lineOf(v));
             }
-            List<Expression> values = valuesBefore(v, assigns, n);
+            List<Expression> values = valuesBefore(v.getInitializer().orElse(null), position(v), scope, assigns, n);
             if (values.stream().anyMatch(x -> Numbers.converts(v.getType(), x))) {
                 return Val.unknown("ローカル変数 " + name + " に入れるときに数や文字の型が変わるので、値が決まりません。");
             }
-            Val all = guarded(v, () -> union(values, "ローカル変数 " + name + " に入れる値"));
-            return all.kind() == Kind.CONSTANT ? all.withOrigin(pathOf(v), lineOf(v))
-                    : all.kind() == Kind.PARAMETER ? Val.unknown("ローカル変数 " + name + " に入れる値の一部に、引数 "
-                    + all.detail() + " を使っています。") : Val.unknown("ローカル変数 " + name + " に入れる値の一部が決まりません。");
+            Val all = guarded(n, () -> union(values, "ローカル変数 " + name + " に入れる値"));
+            return all.kind() != Kind.UNKNOWN ? all.withOrigin(pathOf(v), lineOf(v)) : Val.unknown("ローカル変数 " + name + " に入れる値の一部が決まりません。");
         }
         // 引数
         for (Node p = n.getParentNode().orElse(null); p != null; p = p.getParentNode().orElse(null)) {
@@ -1567,7 +1577,7 @@ public final class VariableTracer {
             if (p instanceof CallableDeclaration<?> cd) {
                 boolean own = cd.getParameters().stream().anyMatch(x -> x.getNameAsString().equals(name));
                 if (own && !inAnonymousClass(cd)) {
-                    return new Val(Kind.PARAMETER, List.of(), name, false, "", 0);
+                    return parameterValue(n, name, cd);
                 }
                 if (own || outerParameter(cd, name)) {
                     // 呼び出しの木は無名クラスのメソッドを外側のメソッドに含めるので、引数の位置が合わない
@@ -1585,20 +1595,52 @@ public final class VariableTracer {
         return imported.orElseGet(() -> Val.unknown("ソースから値が決まらない名前 " + name + " です。"));
     }
 
+    /** {@link #valuesBefore} で、入れ直す前の引数の値を表す印 */
+    private static final NameExpr UNCHANGED = new NameExpr("unchanged");
+
+    /** メソッド cd の引数 name を n で使うときの値。n より前で入れ直していれば、入れた値も候補にする */
+    private Val parameterValue(NameExpr n, String name, CallableDeclaration<?> cd) {
+        Val unchanged = new Val(Kind.PARAMETER, List.of(), name, false, "", 0);
+        List<AssignExpr> assigns = cd.findAll(AssignExpr.class, a -> a.getTarget() instanceof NameExpr t
+                && t.getNameAsString().equals(name));
+        if (assigns.stream().anyMatch(a -> a.getOperator() != AssignExpr.Operator.ASSIGN)
+                || !cd.findAll(UnaryExpr.class, u -> u.getExpression() instanceof NameExpr t
+                && t.getNameAsString().equals(name) && INCREMENTS.contains(u.getOperator())).isEmpty()) {
+            return Val.unknown("引数 " + name + " に += などで値を足しているので、値が決まりません。");
+        }
+        if (assigns.isEmpty()) {
+            return unchanged;
+        }
+        List<Expression> values = new ArrayList<>(valuesBefore(UNCHANGED, position(cd), cd, assigns, n));
+        Type type = cd.getParameters().stream().filter(p -> p.getNameAsString().equals(name)).findFirst().get().getType();
+        if (values.stream().anyMatch(x -> Numbers.converts(type, x) && x != UNCHANGED)) {
+            return Val.unknown("引数 " + name + " に入れるときに数や文字の型が変わるので、値が決まりません。");
+        }
+        boolean kept = values.remove(UNCHANGED);
+        if (values.isEmpty()) {
+            return unchanged;
+        }
+        Val written = guarded(n, () -> union(values, "引数 " + name + " に入れる値"));
+        Val v = kept ? Val.either(unchanged, written) : written.kind() == Kind.UNKNOWN ? null : written;
+        return v != null ? v : Val.unknown("引数 " + name + " に入れ直す値の一部が決まりません。");
+    }
+
     /**
-     * 使った場所 use より前で、ローカル変数 v に入れた値の候補。use まで必ず通る場所で最後に入れた値（宣言の値か、
+     * 使った場所 use より前で、declaredAt で宣言した変数に入れた値の候補。use まで必ず通る場所で最後に入れた値（宣言の値 initial か、
      * use を囲むブロックに書いた = の値）と、そのあとで if などの中で入れた値を返す（String t = "x"; t = "y"; なら "y"、
      * if と else で入れたなら両方）。use と同じ繰り返しの中で use よりあとに入れた値も、次の回で使うので返す
      */
-    private static List<Expression> valuesBefore(VariableDeclarator v, List<AssignExpr> assigns, Node use) {
+    private static List<Expression> valuesBefore(Expression initial, long declaredAt, Node scope,
+                                                 List<AssignExpr> assigns, Node use) {
         long at = position(use);
-        Expression last = v.getInitializer().orElse(null);
-        long lastAt = position(v);
+        Expression last = initial;
+        long lastAt = declaredAt;
         for (AssignExpr a : assigns) {
             long p = position(a);
             Node stmt = a.getParentNode().orElse(null);
             Node block = stmt instanceof com.github.javaparser.ast.stmt.ExpressionStmt ? stmt.getParentNode().orElse(null) : null;
-            if (p < at && p > lastAt && block instanceof com.github.javaparser.ast.stmt.BlockStmt && use.isDescendantOf(block)) {
+            // s = s == null ? "id" : s の右側の s は、入れ直す前の値
+            if (p < at && !a.isAncestorOf(use) && p > lastAt && block instanceof com.github.javaparser.ast.stmt.BlockStmt && use.isDescendantOf(block)) {
                 last = a.getValue();
                 lastAt = p;
             }
@@ -1610,7 +1652,8 @@ public final class VariableTracer {
         for (AssignExpr a : assigns) {
             long p = position(a);
             // use よりあとでも、use と同じ繰り返しの中なら、前の回で入れた値を use で使う
-            if (p < at && p > lastAt || p > at && Declarations.loopCarried(a, use, scopeOf(v))) {
+            if (p < at && !a.isAncestorOf(use) && p > lastAt
+                    || (p > at || a.isAncestorOf(use)) && Declarations.loopCarried(a, use, scope)) {
                 out.add(a.getValue());
             }
         }
@@ -1797,8 +1840,8 @@ public final class VariableTracer {
         }
         if ((s.equals("String") || s.equals("java.lang.String")) && name.equals("valueOf") && m.getArguments().size() == 1) {
             Val v = eval(m.getArgument(0));
-            return v.kind() == Kind.CONSTANT ? new Val(Kind.CONSTANT, v.joined().values(), "", true, v.originPath(), v.originLine())
-                    : v;
+            return v.kind() != Kind.UNKNOWN ? new Val(v.kind(), v.joined().values(), v.detail(), true, v.originPath(),
+                    v.originLine()) : v;
         }
         boolean noArgs = m.getArguments().isEmpty();
         boolean localeArg = m.getArguments().size() == 1 && m.getArgument(0).toString().matches("(java\\.util\\.)?Locale\\.(ROOT|ENGLISH|US)");
@@ -1890,17 +1933,15 @@ public final class VariableTracer {
         if (exprs.isEmpty()) {
             return Val.unknown(what + "が見つかりません。");
         }
-        Set<String> values = new LinkedHashSet<>();
-        boolean text = false;
+        Val all = null;
         for (Expression e : exprs) {
             Val v = eval(e);
-            if (v.kind() != Kind.CONSTANT) {
-                return v.kind() == Kind.PARAMETER ? v : Val.unknown(what + "の一部が決まりません。");
+            all = all == null ? v : Val.either(all, v);
+            if (all == null || all.kind() == Kind.UNKNOWN) {
+                return Val.unknown(what + "の一部が決まりません。");
             }
-            values.addAll(v.values());
-            text |= v.text();
         }
-        return new Val(Kind.CONSTANT, List.copyOf(values), "", text, "", 0);
+        return all.withoutOrigin();
     }
 
     /** String.format の値。書式の %s と %d と、%%、%n だけを読む */

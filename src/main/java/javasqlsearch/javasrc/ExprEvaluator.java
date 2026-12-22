@@ -116,12 +116,51 @@ final class ExprEvaluator {
     /** 条件演算子か switch 式で、ほかの値を捨てて 1 つの値を使ったか */
     private boolean branched;
     /**
-     * if と else（else if を含む）のどちらでも同じ変数に足すとき、何番目の分かれ道の側を使うか。
-     * -1 なら、すべての側で足した値を順につなげる（Provider の SQL の、if の中で足す句をすべて含める読み方）
+     * 値の分かれ道。node は条件演算子、switch、if の連なりの先頭、return が 2 つ以上あるメソッド、変数の宣言など。
+     * 同じ if でも変数ごとに変える側が違うので、name で分ける
      */
-    private int ifBranch = -1;
-    /** {@link #ifBranch} を使ったときに見つけた、いちばん多い分かれ道の数 */
-    private int ifBranches;
+    private record Fork(Node node, String name) {
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Fork f && f.node == node && f.name.equals(name);
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(node) * 31 + name.hashCode();
+        }
+    }
+
+    /** 見つけた分かれ道。before は、そこに着くまでに通った側、tried はもう通った側 */
+    private record Sides(int count, Map<Fork, Integer> before, java.util.BitSet tried) {
+    }
+
+    /** 分かれ道の側ごとに読んでいるときの、見つけた分かれ道（見つけた順）。1 つの値だけを読むときは null */
+    private Map<Fork, Sides> forks;
+    /** いまの回で通った側と、この回で通ることに決めてある側 */
+    private final Map<Fork, Integer> taken = new java.util.LinkedHashMap<>();
+    private Map<Fork, Integer> planned = Map.of();
+
+    /**
+     * 分かれ道の、いまの回で通る側。通ることに決めてある側、まだ通っていない側、最後の側の順に選ぶ。
+     * 1 つの値だけを読むときは、いつも 0 番目の側にする
+     */
+    private int side(Node node, String name, int count) {
+        if (forks == null || count < 2) {
+            return 0;
+        }
+        Fork fork = new Fork(node, name);
+        Integer now = taken.get(fork);
+        if (now != null) {
+            return Math.min(now, count - 1);
+        }
+        Sides sides = forks.computeIfAbsent(fork, k -> new Sides(count, new HashMap<>(taken), new java.util.BitSet()));
+        int next = sides.tried().nextClearBit(0);
+        int side = Math.min(planned.getOrDefault(fork, next < count ? next : count - 1), count - 1);
+        sides.tried().set(side);
+        taken.put(fork, side);
+        return side;
+    }
 
     ExprEvaluator(JavaSources sources) {
         this.sources = sources;
@@ -139,47 +178,51 @@ final class ExprEvaluator {
         return g;
     }
 
-    /** if と else で分かれる文字列を、分かれ道の側ごとに読む数の上限 */
-    static final int MAX_IF_BRANCHES = 8;
+    /** 分かれ道の側ごとに読む回数の上限 */
+    static final int MAX_IF_BRANCHES = 64;
 
     /**
-     * if と else（else if を含む）の両方で同じ変数に足すときに、分かれ道の側ごとに eval で値を読む。k 番目の値は、
-     * それぞれの if の連なりで k 番目の側（足りなければ最後の側）を通ったときの値で、同じ値は 1 つにする。
+     * 値が if と else、条件演算子、switch、return で分かれるときに、どの分かれ道のどの側も 1 回は通るように、eval を
+     * 繰り返して値を読む。1 回ごとに、まだ通っていない側へ進むので、すべての組み合わせは読まない。同じ値は 1 つにする。
      * else の無い if の中で足す値は、どの値にも含める。すべての側をつなげると文にならない
      * （WHERE a IS NULL JOIN ... や ORDER BY a ASC ORDER BY a DESC）ので、側ごとに SQL の候補にするのに使う
      *
-     * @return 1 つ以上の値。最初の値はそれぞれの if の最初の側の値
+     * @return 1 つ以上の値。最初の値はそれぞれの分かれ道の最初の側の値
      */
     List<String> eachIfBranch(java.util.function.Supplier<String> eval) {
         List<String> values = new ArrayList<>();
+        forks = new java.util.LinkedHashMap<>();
         try {
-            useIfBranch(0);
-            values.add(eval.get());
-            int branches = Math.min(ifBranches, MAX_IF_BRANCHES);
-            for (int k = 1; k < branches; k++) {
-                useIfBranch(k);
+            for (int run = 0; run < MAX_IF_BRANCHES; run++) {
+                taken.clear();
                 String value = eval.get();
                 if (!values.contains(value)) {
                     values.add(value);
                 }
+                planned.forEach((fork, side) -> forks.get(fork).tried().set(side));
+                Optional<Map.Entry<Fork, Sides>> next = forks.entrySet().stream()
+                        .filter(f -> f.getValue().tried().nextClearBit(0) < f.getValue().count()).findFirst();
+                if (next.isEmpty()) {
+                    return values;
+                }
+                planned = new HashMap<>(next.get().getValue().before());
+                planned.put(next.get().getKey(), next.get().getValue().tried().nextClearBit(0));
             }
+            // 通っていない側が残っている
+            branched = true;
         } finally {
-            useIfBranch(-1);
+            forks = null;
+            taken.clear();
+            planned = Map.of();
         }
         return values;
     }
 
     /** {@link #eachIfBranch} で n 通りの値を読んだ文の注記 */
     static String ifBranchesNote(int n) {
-        return "if と else か、条件演算子（条件 ? a : b）で文字列が分かれるので、分かれ道の側ごとに " + n
+        return "if と else、条件演算子（条件 ? a : b）、switch、return で文字列が分かれるので、分かれ道の側ごとに " + n
                 + " 通りの SQL を作り、すべてのテーブルと列を解析に含めています。表示しているのは、それぞれの分かれ道の"
                 + "最初の側の SQL です。";
-    }
-
-    /** if と else の両方で同じ変数に足すとき、index 番目の側だけを使うようにする。-1 で、すべての側を使う読み方に戻す */
-    private void useIfBranch(int index) {
-        ifBranch = index;
-        ifBranches = 0;
     }
 
     /** 前回呼んでから、条件演算子か switch 式でほかの値を捨てたかを返し、記録を消す。 */
@@ -244,28 +287,20 @@ final class ExprEvaluator {
             return eval(b.getLeft(), ctx) + eval(b.getRight(), ctx);
         }
         if (e instanceof ConditionalExpr c) {
-            if (ifBranch >= 0) {
-                // 分かれ道の側ごとに読むときは、a ? x : b ? y : z の x、y、z を、if と else の側と同じく順に使う
-                List<Expression> sides = conditionalSides(c);
-                ifBranches = Math.max(ifBranches, sides.size());
-                if (sides.size() > MAX_IF_BRANCHES) {
-                    branched = true;
-                }
-                return eval(sides.get(Math.min(ifBranch, sides.size() - 1)), ctx);
-            }
-            // 実行時の条件は分からないので、条件が成り立つ側を使う
-            branched = true;
-            return eval(c.getThenExpr(), ctx);
+            // 実行時の条件は分からないので、1 つの値だけを読むときは、条件が成り立つ側を使う
+            branched |= forks == null;
+            List<Expression> sides = conditionalSides(c);
+            return eval(sides.get(side(c, "", sides.size())), ctx);
         }
         if (e instanceof SwitchExpr s) {
-            // どの case になるかは分からないので、条件演算子と同じく最初の case の値を使う
-            Expression first = firstSwitchValue(s);
-            if (first == null) {
+            // どの case になるかは分からないので、1 つの値だけを読むときは、条件演算子と同じく最初の case の値を使う
+            List<Expression> sides = switchValues(s);
+            if (sides.isEmpty()) {
                 return unknown(e);
             }
-            guessed = true;
-            branched = true;
-            return eval(first, ctx);
+            guessed |= forks == null;
+            branched |= forks == null;
+            return eval(sides.get(side(s, "", sides.size())), ctx);
         }
         if (e instanceof ArrayInitializerExpr a) {
             return joinAll(a.getValues(), ctx);
@@ -303,20 +338,22 @@ final class ExprEvaluator {
         return out;
     }
 
-    /** switch 式の最初の case の値（case 1 -> "a" の "a" か、ブロックの yield の値）。無ければ null */
-    private static Expression firstSwitchValue(SwitchExpr s) {
+    /** switch 式の値になる式（case 1 -> "a" の "a" と、ブロックの yield の値） */
+    private static List<Expression> switchValues(SwitchExpr s) {
+        List<Expression> out = new ArrayList<>();
         for (SwitchEntry entry : s.getEntries()) {
             if (entry.getType() == SwitchEntry.Type.EXPRESSION && !entry.getStatements().isEmpty()
                     && entry.getStatement(0) instanceof ExpressionStmt es) {
-                return es.getExpression();
+                out.add(es.getExpression());
+                continue;
             }
-            Optional<YieldStmt> yield = entry.getStatements().stream()
-                    .flatMap(st -> st.findAll(YieldStmt.class).stream()).findFirst();
-            if (yield.isPresent()) {
-                return yield.get().getExpression();
+            for (Statement st : entry.getStatements()) {
+                st.findAll(YieldStmt.class).stream()
+                        .filter(y -> y.findAncestor(SwitchExpr.class).orElse(null) == s)
+                        .forEach(y -> out.add(y.getExpression()));
             }
         }
-        return null;
+        return out;
     }
 
     /** MyBatis はアノテーションの配列を空白 1 つでつなぐ。 */
@@ -516,6 +553,18 @@ final class ExprEvaluator {
             }
             if (name.equals("formatted")) {
                 return format(eval(scope.get(), ctx), args, ctx);
+            }
+            // conditions.stream().collect(Collectors.joining(" AND "))
+            if (name.equals("collect") && args.size() == 1 && args.get(0) instanceof MethodCallExpr joining
+                    && joining.getNameAsString().equals("joining") && scope.get() instanceof MethodCallExpr stream
+                    && stream.getNameAsString().equals("stream") && stream.getScope().orElse(null) instanceof NameExpr list
+                    && ctx.method() != null) {
+                Optional<VariableDeclarator> local = findLocal(list.getNameAsString(), ctx.method(), list);
+                List<String> marks = joining.getArguments().stream().map(x -> eval(x, ctx)).toList();
+                if (local.isPresent()) {
+                    String joined = String.join(marks.isEmpty() ? "" : marks.get(0), localList(local.get(), ctx));
+                    return marks.size() == 3 ? marks.get(1) + joined + marks.get(2) : joined;
+                }
             }
             // new StringBuilder().append("a").append("b") のように、変数に入れずにつなげた append
             if (name.equals("append") && args.size() == 1) {
@@ -760,10 +809,9 @@ final class ExprEvaluator {
             if (returns.isEmpty()) {
                 return "";
             }
-            if (returns.size() > 1) {
-                guessed = true;
-            }
-            return eval(returns.get(returns.size() - 1).getExpression().get(), ctx);
+            // 1 つの値だけを読むときは、最後の return を使う
+            guessed |= returns.size() > 1 && forks == null;
+            return eval(returns.get(returns.size() - 1 - side(md, "return", returns.size())).getExpression().get(), ctx);
         } finally {
             visiting.remove(md);
         }
@@ -812,53 +860,218 @@ final class ExprEvaluator {
             if (joined.isPresent()) {
                 return joined.get();
             }
-            String value = v.getInitializer().map(init -> eval(init, ctx)).orElse("");
-            long declared = position(v);
             // 宣言を使える範囲の中の代入だけを読む（兄弟のブロックで同じ名前を宣言し直した変数への代入は読まない）
             Node scope = Declarations.scopeOf(v);
-            List<Node> mutations = new ArrayList<>();
-            for (Node n : ctx.method().findAll(Node.class, n -> isMutationOf(n, name))) {
-                if (position(n) > declared && (scope == null || scope.isAncestorOf(n))
-                        && (position(n) <= position(use) || Declarations.loopCarried(n, use, scope))) {
-                    mutations.add(n);
-                }
-            }
-            mutations.sort(Comparator.comparingLong(ExprEvaluator::position));
             if (passedToOtherMethod(v, ctx, scope, use)) {
                 // addJoin(sb) のように、StringBuilder やリストをほかのメソッドに渡した。その中で足した文字列は入らない
                 guessed = true;
             }
-            if (ifBranch >= 0) {
-                mutations.removeIf(n -> !onChosenBranch(n, name, ctx.method()));
-            }
-            for (Node n : mutations) {
-                overrides.put(name, value);
-                try {
-                    if (n instanceof AssignExpr a) {
-                        String rhs = eval(a.getValue(), ctx);
-                        value = a.getOperator() == AssignExpr.Operator.PLUS ? value + rhs : rhs;
-                    } else if (n instanceof MethodCallExpr m) {
-                        if (m.getNameAsString().equals("insert") && m.getArguments().size() == 2) {
-                            value = eval(m.getArguments().get(1), ctx) + value;
-                        } else if (!m.getArguments().isEmpty()) {
-                            // append(文字列, 開始, 終了) の文字列は先頭、list.add(位置, 値) の値は末尾の引数
-                            int at = m.getNameAsString().equals("append") ? 0 : m.getArguments().size() - 1;
-                            String piece = eval(m.getArguments().get(at), ctx);
-                            value = m.getNameAsString().equals("add") && !value.isEmpty() ? value + " " + piece
-                                    : value + piece;
-                        }
-                    }
-                } finally {
-                    overrides.remove(name);
-                }
-            }
-            return value;
+            return changedValue(name, v, v.getInitializer().orElse(null), position(v), scope, ctx, use);
         } finally {
             if (previous != null) {
                 overrides.put(name, previous);
             }
             visiting.remove(v);
         }
+    }
+
+    /**
+     * 変数 name の、initial（宣言の初期値。無ければ null）に、declared より後ろで use までに書いた代入と append を足した値。
+     * 途中で別の値を入れ直していれば、どの代入の値から始めるかを分かれ道にする
+     *
+     * @param key 分かれ道を見分けるための、変数の宣言
+     * @param use 変数を使った所。メソッドの終わりまでを読むときは null
+     */
+    private String changedValue(String name, Node key, Expression initial, long declared, Node scope, Ctx ctx, Node use) {
+        Node method = ctx.method();
+        List<Node> mutations = new ArrayList<>();
+        for (Node n : method.findAll(Node.class, n -> isMutationOf(n, name) || appendsInCall(n, name, ctx) != null)) {
+            if (position(n) > declared && (scope == null || scope.isAncestorOf(n))
+                    && (use == null || position(n) <= position(use) || Declarations.loopCarried(n, use, scope))
+                    && !leavesBefore(n, use, method)) {
+                mutations.add(n);
+            }
+        }
+        mutations.sort(Comparator.comparingLong(ExprEvaluator::position));
+        // 値を入れ直す代入。必ず通る代入より前の値は残らない
+        List<AssignExpr> starts = new ArrayList<>();
+        boolean fromInitial = true;
+        for (Node n : mutations) {
+            if (n instanceof AssignExpr a && a.getOperator() == AssignExpr.Operator.ASSIGN && !mentions(a.getValue(), name)) {
+                Statement whole = alwaysRuns(a, name, use, method);
+                if (whole != null) {
+                    starts.removeIf(s -> !whole.isAncestorOf(s));
+                    fromInitial = false;
+                }
+                starts.add(a);
+            }
+        }
+        // 1 つの値だけを読むときは、最後に書いた代入から始める
+        int count = starts.size() + (fromInitial ? 1 : 0);
+        int index = starts.size() - 1 - side(key, name + "=", count);
+        AssignExpr start = index < 0 ? null : starts.get(index);
+        String value = start != null ? eval(start.getValue(), ctx) : initial == null ? "" : eval(initial, ctx);
+        for (Node n : mutations) {
+            if (starts.contains(n) || start != null && (position(n) < position(start) || otherSide(n, start))
+                    || forks != null && !onChosenBranch(n, name, ctx, start)) {
+                continue;
+            }
+            overrides.put(name, value);
+            try {
+                if (n instanceof AssignExpr a) {
+                    String rhs = eval(a.getValue(), ctx);
+                    value = a.getOperator() == AssignExpr.Operator.PLUS ? value + rhs : rhs;
+                } else if (n instanceof MethodCallExpr m) {
+                    if (!isMutationOf(m, name)) {
+                        value = value + appendedInCall(m, appendsInCall(m, name, ctx), ctx);
+                    } else if (m.getNameAsString().equals("insert") && m.getArguments().size() == 2) {
+                        value = eval(m.getArguments().get(1), ctx) + value;
+                    } else if (!m.getArguments().isEmpty()) {
+                        // append(文字列, 開始, 終了) の文字列は先頭、list.add(位置, 値) の値は末尾の引数
+                        int at = m.getNameAsString().equals("append") ? 0 : m.getArguments().size() - 1;
+                        String piece = eval(m.getArguments().get(at), ctx);
+                        value = m.getNameAsString().equals("add") && !value.isEmpty() ? value + " " + piece
+                                : value + piece;
+                    }
+                }
+            } finally {
+                overrides.remove(name);
+            }
+        }
+        return value;
+    }
+
+    private static boolean mentions(Expression e, String name) {
+        return e.findFirst(NameExpr.class, n -> n.getNameAsString().equals(name)).isPresent();
+    }
+
+    /** addConditions(sql) のように StringBuilder を渡したメソッドと、受け取る引数の番号 */
+    private record Appends(JavaSources.TypeLocation owner, MethodDeclaration method, int index) {
+    }
+
+    /** n が、StringBuilder の変数 name を渡して、その中で足すメソッドの呼び出しなら、そのメソッド。違うか、読めなければ null */
+    private Appends appendsInCall(Node n, String name, Ctx ctx) {
+        if (!(n instanceof MethodCallExpr m) || isMutationOf(m, name)) {
+            return null;
+        }
+        int index = -1;
+        for (int i = 0; i < m.getArguments().size(); i++) {
+            if (m.getArgument(i) instanceof NameExpr a && a.getNameAsString().equals(name)) {
+                index = i;
+            }
+        }
+        if (index < 0) {
+            return null;
+        }
+        for (JavaSources.TypeLocation owner : methodOwners(m, ctx)) {
+            for (MethodDeclaration md : owner.type().getMethodsByName(m.getNameAsString())) {
+                if (md.getParameters().size() == m.getArguments().size() && md.getBody().isPresent()
+                        && md.getParameter(index).getTypeAsString().matches("(?:java\\.lang\\.)?String(?:Builder|Buffer)")
+                        && !visiting.contains(md)) {
+                    return new Appends(owner, md, index);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 渡した StringBuilder に、呼んだメソッドの中で足す文字列 */
+    private String appendedInCall(MethodCallExpr m, Appends to, Ctx ctx) {
+        Map<String, String> bound = new HashMap<>();
+        for (int i = 0; i < m.getArguments().size(); i++) {
+            if (i != to.index()) {
+                bound.put(to.method().getParameter(i).getNameAsString(), eval(m.getArgument(i), ctx));
+            }
+        }
+        Map<String, String> saved = new HashMap<>(overrides);
+        overrides.clear();
+        overrides.putAll(bound);
+        visiting.add(to.method());
+        try {
+            return changedValue(to.method().getParameter(to.index()).getNameAsString(), to.method(), null,
+                    position(to.method()), to.method().getBody().get(), calleeCtx(m, ctx, to.owner(), to.method()), null);
+        } finally {
+            visiting.remove(to.method());
+            overrides.clear();
+            overrides.putAll(saved);
+        }
+    }
+
+    /** n を書いたブロックが、use に着く前に return か throw でメソッドを抜けるか（if (x) { sb.append(..); return sb; } の append） */
+    private static boolean leavesBefore(Node n, Node use, Node method) {
+        for (Node p = n.getParentNode().orElse(null); p != null && p != method; p = p.getParentNode().orElse(null)) {
+            if (use != null && p.isAncestorOf(use) || p instanceof com.github.javaparser.ast.expr.LambdaExpr) {
+                return false;
+            }
+            if (p instanceof com.github.javaparser.ast.stmt.BlockStmt b && b.getStatements().isNonEmpty()
+                    && (b.getStatements().getLast().get() instanceof ReturnStmt && use != null
+                            || b.getStatements().getLast().get() instanceof com.github.javaparser.ast.stmt.ThrowStmt)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 代入 a を含む文のうち、use の前に必ず通り、どの側でも変数に値を入れるもの（代入の文か、すべての側で入れる if と else
+     * など）。無ければ null
+     */
+    private static Statement alwaysRuns(AssignExpr a, String name, Node use, Node method) {
+        Statement found = null;
+        for (Node p = a; p != null && p != method; p = p.getParentNode().orElse(null)) {
+            Node parent = p.getParentNode().orElse(null);
+            if (p instanceof Statement s && parent instanceof com.github.javaparser.ast.stmt.BlockStmt block
+                    && (use == null ? block.getParentNode().orElse(null) == method : block.isAncestorOf(use))) {
+                return assigns(s, name) ? s : null;
+            }
+        }
+        return found;
+    }
+
+    /** 文 s を通ると、必ず変数に別の値を入れるか */
+    private static boolean assigns(Statement s, String name) {
+        if (s instanceof ExpressionStmt e) {
+            return e.getExpression() instanceof AssignExpr a && a.getOperator() == AssignExpr.Operator.ASSIGN
+                    && a.getTarget() instanceof NameExpr t && t.getNameAsString().equals(name) && !mentions(a.getValue(), name);
+        }
+        if (s instanceof com.github.javaparser.ast.stmt.BlockStmt b) {
+            return b.getStatements().stream().anyMatch(x -> assigns(x, name)
+                    || x instanceof ReturnStmt || x instanceof com.github.javaparser.ast.stmt.ThrowStmt);
+        }
+        if (s instanceof IfStmt i) {
+            return i.getElseStmt().isPresent() && assigns(i.getThenStmt(), name) && assigns(i.getElseStmt().get(), name);
+        }
+        if (s instanceof com.github.javaparser.ast.stmt.SwitchStmt w) {
+            boolean last = false;
+            for (int i = w.getEntries().size() - 1; i >= 0; i--) {
+                SwitchEntry entry = w.getEntries().get(i);
+                boolean own = entry.getStatements().stream().anyMatch(x -> assigns(x, name));
+                boolean falls = entry.getType() == SwitchEntry.Type.STATEMENT_GROUP && entry.getStatements().stream()
+                        .noneMatch(x -> x instanceof com.github.javaparser.ast.stmt.BreakStmt || x instanceof ReturnStmt);
+                last = own || falls && last;
+                if (!last) {
+                    return false;
+                }
+            }
+            return w.getEntries().stream().anyMatch(x -> x.getLabels().isEmpty());
+        }
+        if (s instanceof com.github.javaparser.ast.stmt.TryStmt y) {
+            return y.getFinallyBlock().filter(f -> assigns(f, name)).isPresent() || assigns(y.getTryBlock(), name)
+                    && y.getCatchClauses().stream().allMatch(x -> assigns(x.getBody(), name));
+        }
+        return false;
+    }
+
+    /** a と b が、同じ if か switch の、いっしょには動かない側にあるか */
+    private static boolean otherSide(Node a, Node b) {
+        Node child = a;
+        for (Node p = a.getParentNode().orElse(null); p != null; child = p, p = p.getParentNode().orElse(null)) {
+            if (p.isAncestorOf(b)) {
+                return p instanceof IfStmt || p instanceof com.github.javaparser.ast.stmt.SwitchStmt w
+                        && w.getEntries().stream().anyMatch(x -> x.getType() != SwitchEntry.Type.STATEMENT_GROUP);
+            }
+        }
+        return false;
     }
 
     /** 中身を書き換えられる型（StringBuilder やリスト）の変数として扱う型の名前 */
@@ -882,7 +1095,7 @@ final class ExprEvaluator {
      * 中身を書き換えられる型のローカル変数 v を、use より前に、ほかのメソッドかコンストラクターの引数に渡したか
      * （{@code addJoin(sb)}、{@code new Joins(sb)}）。その中で足した文字列は、この値に入らない
      */
-    private static boolean passedToOtherMethod(VariableDeclarator v, Ctx ctx, Node scope, Node use) {
+    private boolean passedToOtherMethod(VariableDeclarator v, Ctx ctx, Node scope, Node use) {
         String type = v.getType().isVarType()
                 ? v.getInitializer().map(i -> i instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o
                         ? o.getType().getNameAsString() : "").orElse("")
@@ -898,7 +1111,7 @@ final class ExprEvaluator {
         for (Node call : ctx.method().findAll(Node.class, n -> n instanceof MethodCallExpr
                 || n instanceof com.github.javaparser.ast.expr.ObjectCreationExpr)) {
             if (position(call) <= declared || position(call) > position(use)
-                    || scope != null && !scope.isAncestorOf(call)) {
+                    || scope != null && !scope.isAncestorOf(call) || appendsInCall(call, name, ctx) != null) {
                 continue;
             }
             List<Expression> args;
@@ -931,16 +1144,20 @@ final class ExprEvaluator {
     }
 
     /**
-     * 変数を変える式 n が {@link #ifBranch} で選んだ側にあるか。n を囲む if の連なり（if、else if、else）ごとに、
-     * その変数を変える側の中から ifBranch 番目（足りなければ最後）の側を選ぶ
+     * 変数を変える式 n が、いまの回で通る側にあるか。n を囲む if の連なり（if、else if、else）ごとに、その変数を変える側の
+     * 中から 1 つを選ぶ（{@link #side}）。値を入れ直した代入 start を囲む if では、start のある側にする
      */
-    private boolean onChosenBranch(Node n, String name, Node method) {
+    private boolean onChosenBranch(Node n, String name, Ctx ctx, Node start) {
+        // 内側の if の側は、外側の if でこちらの側を通るときだけ選ぶので、外側から順に見る
+        List<IfStmt> around = new ArrayList<>();
         Node child = n;
-        for (Node p = n.getParentNode().orElse(null); p != null && p != method; child = p,
+        for (Node p = n.getParentNode().orElse(null); p != null && p != ctx.method(); child = p,
                 p = p.getParentNode().orElse(null)) {
-            if (!(p instanceof IfStmt ifs) || child == ifs.getCondition()) {
-                continue;
+            if (p instanceof IfStmt ifs && child != ifs.getCondition()) {
+                around.add(0, ifs);
             }
+        }
+        for (IfStmt ifs : around) {
             // p の中で n のある側を、連なりの先頭から数えた番号にする
             IfStmt top = ifs;
             while (top.getParentNode().orElse(null) instanceof IfStmt up && up.getElseStmt().orElse(null) == top) {
@@ -963,18 +1180,17 @@ final class ExprEvaluator {
             int mine = -1;
             for (int i = 0; i < sides.size(); i++) {
                 Statement side = sides.get(i);
-                if (!side.findAll(Node.class, x -> isMutationOf(x, name)).isEmpty()) {
+                if (!side.findAll(Node.class, x -> isMutationOf(x, name) || appendsInCall(x, name, ctx) != null).isEmpty()) {
                     mutating.add(i);
                 }
-                if (side == child || side.isAncestorOf(n)) {
+                if (side == n || side.isAncestorOf(n)) {
                     mine = i;
                 }
             }
-            if (mutating.size() < 2 || mine < 0) {
+            if (mutating.size() < 2 || mine < 0 || start != null && top.isAncestorOf(start)) {
                 continue;
             }
-            ifBranches = Math.max(ifBranches, mutating.size());
-            if (mine != mutating.get(Math.min(ifBranch, mutating.size() - 1))) {
+            if (mine != mutating.get(side(top, name, mutating.size()))) {
                 return false;
             }
         }
