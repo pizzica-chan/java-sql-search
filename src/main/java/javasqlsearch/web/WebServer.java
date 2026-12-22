@@ -20,6 +20,7 @@ import java.security.SecureRandom;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -406,16 +407,26 @@ final class WebServer {
 
     private static final List<String> TYPE_ORDER = List.of("SELECT", "INSERT", "UPDATE", "DELETE");
 
-    /** 一致した文の番号を、sort の指定（file / id / type）の順に並べ替える。どれも同じ順位ならファイルの順にする。 */
-    private static void sortMatches(List<Integer> matched, List<SqlStatement> list, String sort) {
-        Comparator<Integer> order = switch (sort) {
-            case "id" -> Comparator.comparing((Integer i) -> list.get(i).fullId(), WebServer::compareNatural);
-            case "type" -> Comparator.comparingInt((Integer i) -> TYPE_ORDER.indexOf(list.get(i).type()));
-            default -> null;
-        };
-        if (order != null) {
-            matched.sort(order.thenComparingInt(i -> i));
+    /**
+     * 一致した文の番号を、sort の指定（file / id / type）の順に並べ替える。どれも同じ順位ならファイルの順にする。
+     * 画面は、続いて並ぶ同じファイル（id の順では同じ namespace）の文を 1 つの見出しにまとめるので、離れないように並べる。
+     * 読み込んだ順のままだと、アノテーションの文と MyBatis-Plus が作る文が、同じファイルでも離れる
+     */
+    static void sortMatches(List<Integer> matched, List<SqlStatement> list, String sort) {
+        // ファイルは、そのファイルの文が最初に出てくる順に並べる
+        Map<String, Integer> files = new HashMap<>();
+        for (int i = 0; i < list.size(); i++) {
+            files.putIfAbsent(list.get(i).relativePath(), i);
         }
+        Comparator<Integer> byFile = Comparator.comparingInt((Integer i) -> files.get(list.get(i).relativePath()))
+                .thenComparingInt(i -> i);
+        matched.sort(switch (sort) {
+            case "id" -> Comparator.comparing((Integer i) -> list.get(i).namespace(), WebServer::compareNatural)
+                    .thenComparing(i -> list.get(i).fullId(), WebServer::compareNatural).thenComparing(byFile);
+            case "type" -> Comparator.comparingInt((Integer i) -> TYPE_ORDER.indexOf(list.get(i).type()))
+                    .thenComparing(byFile);
+            default -> byFile;
+        });
     }
 
     /** 大文字と小文字を区別せず、続いた数字は数として比べる（find2 を find10 より前にする）。 */

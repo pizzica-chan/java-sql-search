@@ -11,6 +11,28 @@
 <script src="/app.js" defer></script>
 </head>
 <body>
+<svg hidden aria-hidden="true">
+  <symbol id="i-code" viewBox="0 0 16 16"><path d="M5.5 4 1.5 8l4 4M10.5 4l4 4-4 4"/></symbol>
+  <symbol id="i-flow" viewBox="0 0 16 16"><path d="M8 5.5v2.2M4 10.3V9.2a1.5 1.5 0 0 1 1.5-1.5h5A1.5 1.5 0 0 1 12 9.2v1.1"/><rect x="6" y="1.5" width="4" height="4" rx="1"/><rect x="2" y="10.5" width="4" height="4" rx="1"/><rect x="10" y="10.5" width="4" height="4" rx="1"/></symbol>
+  <symbol id="i-file" viewBox="0 0 16 16"><path d="M9.5 1.5h-5a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-9zM9.5 1.5v3h3M6 8h4M6 11h4"/></symbol>
+  <symbol id="i-list" viewBox="0 0 16 16"><path d="M5.5 4h9M5.5 8h9M5.5 12h9M1.8 4h.9M1.8 8h.9M1.8 12h.9"/></symbol>
+  <symbol id="i-table" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 6.2h13M1.5 9.9h13M6 6.2v7.3"/></symbol>
+  <symbol id="i-columns" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M5.8 2.5v11M10.2 2.5v11"/></symbol>
+  <symbol id="i-impact" viewBox="0 0 16 16"><circle cx="8" cy="8" r="1.6"/><circle cx="8" cy="8" r="6.3"/><path d="M8 1.7v2.6M8 11.7v2.6M1.7 8h2.6M11.7 8h2.6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="9" height="9" rx="1.5"/><path d="M3.5 10.5H3A1.5 1.5 0 0 1 1.5 9V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5"/></symbol>
+  <symbol id="i-open" viewBox="0 0 16 16"><path d="M9.5 2h4.5v4.5M14 2 7.5 8.5M12 9.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.5"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.5 12.5v-9a1 1 0 0 1 1-1h3.3l1.7 2h6a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-funnel" viewBox="0 0 16 16"><path d="M2 3h12L9.5 8.2V13l-3-1.4V8.2z"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 16 16"><path d="M9.5 2H14v4.5M14 2 9.5 6.5M6.5 14H2V9.5M2 14l4.5-4.5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="m3.5 3.5 9 9M12.5 3.5l-9 9"/></symbol>
+  <symbol id="i-wide" viewBox="0 0 16 16"><path d="M1.5 8h13M4.5 5l-3 3 3 3M11.5 5l3 3-3 3"/></symbol>
+  <symbol id="i-download" viewBox="0 0 16 16"><path d="M8 2v8M4.8 7 8 10.2 11.2 7M2.5 13.5h11"/></symbol>
+  <symbol id="i-wrap" viewBox="0 0 16 16"><path d="M1.5 3.5h13M1.5 8h10.3a2.4 2.4 0 0 1 0 4.8H8.5M10.3 10.8l-2 2 2 2M1.5 12.8h4"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2 1.5 13.5h13zM8 6.5v3.2M8 11.4v.4"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3"/><path d="M8 7.3v3.8M8 4.7v.4"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><path d="M3.2 8h.1M8 8h.1M12.8 8h.1" stroke-width="2.4"/></symbol>
+  <symbol id="i-caret" viewBox="0 0 16 16"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></symbol>
+</svg>
 <header class="topbar">
   <div class="brand"><img src="/favicon.svg" alt="" width="22" height="22">Java SQL Search</div>
   <form id="folder-form" class="folder" autocomplete="off">
@@ -24,7 +46,7 @@
     <button type="button" id="warnings-btn" class="ghost warn" hidden data-tip="読み込んだときに見つかった、解析できなかったファイル、MyBatis で実行するとエラーになる書き方、このツールが読まないソースや SQL の見つからない mapper の呼び出しの一覧を表示します。">警告 <span id="warnings-count"></span></button>
     <button type="button" id="notes-btn" class="ghost" hidden data-tip="読み込んだときのお知らせ（ソースに無い SQL を推定して一覧に入れたことの説明など）の一覧を表示します。対応は要りません。">お知らせ <span id="notes-count"></span></button>
     <button type="button" id="layout-btn" class="ghost" data-tip="SQL の一覧と詳細（右の欄のタブ）を、左右に並べるか、上下に並べるかを切り替えます。">一覧と詳細を上下に並べる</button>
-    <button type="button" id="settings-btn" class="ghost" data-tip="「ファイルを開く」で使うエディタのコマンドと、画面に出す案内や知らせを選びます。">設定</button>
+    <button type="button" id="settings-btn" class="ghost" data-tip="「ファイルを開く」で使うエディタのコマンドと、画面に出す知らせを選びます。">設定</button>
     <button type="button" id="quit-btn" class="ghost" data-tip="このアプリを終了します。">終了</button>
   </div>
 </header>
@@ -93,26 +115,23 @@
   <div class="work" id="work">
   <section class="results" id="results-pane">
     <div class="view-tabs" id="list-view" role="tablist" aria-label="一覧の表示">
-      <button type="button" role="tab" data-list="statements" title="検索に一致した文の一覧">SQL の一覧</button>
-      <button type="button" role="tab" data-list="tables" title="検索に一致した文がテーブルごとにどの操作をしているかの表">テーブル（CRUD）</button>
-      <button type="button" role="tab" data-list="columns" title="検索に一致した文が列ごとにどの句（WHERE や JOIN など）でその列を使っているかの表">列の使われ方</button>
-      <button type="button" role="tab" data-list="impact" data-tip-title="影響範囲" data-tip="検索に一致した文を呼び出している Java のメソッドを、API やスケジュールなどの入口までさかのぼります。テーブルや列を変えるときに、影響する画面や処理を調べるのに使います。" data-tip-ex="update:users" data-tip-result="users を更新する文を呼び出しているメソッドを、入口までさかのぼって表示します。">影響範囲</button>    </div>
-    <div id="list-guide" class="guide">
-      <span id="list-guide-text" class="guide-text"></span>
-      <button type="button" class="guide-hide icon-btn" data-tip="この案内を隠します。案内は「設定」か「検索の書き方」の画面から、また表示できます。">隠す</button>
+      <button type="button" role="tab" data-list="statements" title="検索に一致した文の一覧"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg>SQL の一覧</button>
+      <button type="button" role="tab" data-list="tables" title="検索に一致した文がテーブルごとにどの操作をしているかの表"><svg class="icon" aria-hidden="true"><use href="#i-table"/></svg>テーブル（CRUD）</button>
+      <button type="button" role="tab" data-list="columns" title="検索に一致した文が列ごとにどの句（WHERE や JOIN など）でその列を使っているかの表"><svg class="icon" aria-hidden="true"><use href="#i-columns"/></svg>列の使われ方</button>
+      <button type="button" role="tab" data-list="impact" data-tip-title="影響範囲" data-tip="検索に一致した文を呼び出している Java のメソッドを、API やスケジュールなどの入口までさかのぼります。テーブルや列を変えるときに、影響する画面や処理を調べるのに使います。" data-tip-ex="update:users" data-tip-result="users を更新する文を呼び出しているメソッドを、入口までさかのぼって表示します。"><svg class="icon" aria-hidden="true"><use href="#i-impact"/></svg>影響範囲</button>
     </div>
     <div class="pane-head">
       <button type="button" id="files-toggle" class="small" hidden data-tip="左端にファイルの一覧を表示します。">ファイル一覧</button>
       <span id="result-summary" class="summary"></span>
-      <label class="sort" id="sort-label" data-tip="SQL の一覧の並び順です。">並び順
+      <label class="sort" id="sort-label" data-tip="SQL の一覧の並び順です。"><span class="sort-word">並び順</span>
         <select id="sort">
           <option value="file">ファイルの順</option>
           <option value="id">namespace.id の順</option>
           <option value="type">種類の順</option>
         </select>
       </label>
-      <button type="button" id="export-btn" class="small" title="検索に一致した文を CSV ファイルに出力します">CSV に出力</button>
-      <button type="button" id="results-widen" class="small" aria-pressed="false">一覧を広げる</button>
+      <button type="button" id="export-btn" class="small" title="検索に一致した文を CSV ファイルに出力します"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>CSV</button>
+      <button type="button" id="results-widen" class="icon-only" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-wide"/></svg></button>
     </div>
     <div id="results-gap" class="note results-gap" hidden></div>
     <ol id="results" class="result-list" tabindex="0" aria-label="検索結果"></ol>
@@ -190,29 +209,25 @@
 
   <section class="detail" id="detail-pane">
     <div class="view-tabs pane-tabs" id="pane-tabs" role="tablist">
-      <button type="button" role="tab" data-pane="sql" aria-selected="true" data-tip="一覧で選んだ文の SQL と、文が使うテーブルや列、呼び出し元を表示します。">SQL</button>
-      <button type="button" role="tab" data-pane="flow" id="flow-tab" aria-selected="false" disabled data-tip="一覧で選んだ文を呼び出しているメソッドのコードを、呼び出し元をさかのぼりながら、上から順に並べます。">呼び出しの流れ</button>
+      <button type="button" role="tab" data-pane="sql" aria-selected="true" data-tip="一覧で選んだ文の SQL と、文が使うテーブルや列、呼び出し元を表示します。"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>SQL</button>
+      <button type="button" role="tab" data-pane="flow" id="flow-tab" aria-selected="false" disabled data-tip="一覧で選んだ文を呼び出しているメソッドのコードを、呼び出し元をさかのぼりながら、上から順に並べます。"><svg class="icon" aria-hidden="true"><use href="#i-flow"/></svg>呼び出しの流れ</button>
       <span class="pane-sep" aria-hidden="true"></span>
-      <button type="button" role="tab" data-pane="source" id="source-tab" aria-selected="false" disabled data-tip="押したメソッドや呼び出し元のファイルを表示します。一覧で選ぶ文を変えても、表示するファイルは変わりません。"><span class="source-tab-label">ソース</span><span id="source-tab-name" class="source-tab-name mono"></span></button>
-      <button type="button" id="viewer-toggle" class="small viewer-toggle" data-tip="詳細の欄（右の欄のタブ）を、画面の手前に大きく表示します。閉じるときは「閉じる」か Esc を押します。">詳細を大きく表示</button>
+      <button type="button" role="tab" data-pane="source" id="source-tab" aria-selected="false" disabled data-tip="押したメソッドや呼び出し元のファイルを表示します。一覧で選ぶ文を変えても、表示するファイルは変わりません。"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><span class="source-tab-label">ソース</span><span id="source-tab-name" class="source-tab-name mono"></span></button>
+      <span id="detail-scope" class="detail-scope" tabindex="0" hidden></span>
+      <button type="button" id="viewer-toggle" class="icon-only viewer-toggle"></button>
     </div>
-    <div id="detail-scope" class="detail-scope" hidden></div>
     <div id="sql-pane" class="pane-body">
     <div id="detail-empty" class="empty">一覧で文を選ぶと、展開した SQL をここに表示します。</div>
     <div id="detail-body" class="detail-body" hidden>
-      <div id="sql-guide" class="guide">
-        <span class="guide-text">テーブルや列の名前、文の書き方（「MyBatis XML」など）を押すとその条件で絞り込み、呼び出し元を押すと「ソース」のタブにその行を表示します。右クリックで、ほかの操作も選べます。</span>
-        <button type="button" class="guide-hide icon-btn" data-tip="この案内を隠します。案内は「設定」か「検索の書き方」の画面から、また表示できます。">隠す</button>
-      </div>
       <div class="detail-head">
         <div class="detail-title">
           <span id="d-type" class="badge"></span>
           <span id="d-id" class="mono d-id"></span>
-          <button type="button" id="copy-id" class="icon-btn" title="namespace.id をコピー">ID をコピー</button>
+          <button type="button" id="copy-id" class="icon-only" aria-label="namespace.id をコピー" title="namespace.id をコピー"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button>
           <div class="detail-actions">
-            <button type="button" id="open-btn" class="primary" title="文を書いたファイルを開きます（一覧で Enter かダブルクリックでも開けます。エディタは設定で指定できます）">ファイルを開く</button>
-            <button type="button" id="reveal-btn" title="文を書いたファイルを、エクスプローラーで選んだ状態で表示します">エクスプローラー</button>
-            <button type="button" id="copy-btn" title="下に表示している SQL かソースをコピーします">コピー</button>
+            <button type="button" id="open-btn" class="primary" aria-label="ファイルを開く" title="文を書いたファイルを開きます（一覧で Enter かダブルクリックでも開けます。エディタは設定で指定できます）"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg><span class="open-label">ファイルを開く</span></button>
+            <button type="button" id="reveal-btn" class="icon-only" aria-label="エクスプローラーで表示" title="エクスプローラーで表示"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></button>
+            <button type="button" id="d-more" class="icon-only" aria-label="この文の操作" title="この文の操作"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
           </div>
         </div>
         <div class="detail-meta">
@@ -223,19 +238,20 @@
         <div id="d-analysis" class="analysis"></div>
       </div>
       <div class="code-toolbar">
-        <div class="tabs" role="tablist">
+        <div class="tabs segmented" role="tablist">
           <button type="button" role="tab" data-view="sql" data-tip="include や if などを展開した SQL です。実行時の値は分からないので、if や choose の分岐をすべてつなげています。">展開した SQL</button>
           <button type="button" role="tab" data-view="raw" id="raw-tab" data-tip="文を書いた XML の要素です。Java の文ではメソッドのソースを表示します。">元の XML</button>
           <button type="button" role="tab" data-view="file" data-tip="文を書いたファイルの全体です。ファイルの中のほかの文の位置も表示し、押すとその文を選びます。">ファイル全体</button>
         </div>
-        <label class="check" id="annotate-label" data-tip="if や choose などの条件を /*IF ...*/ のコメントで表示します。"><input type="checkbox" id="opt-annotate" checked>条件をコメントで表示</label>
-        <label class="check" data-tip="長い行を、枠の幅で折り返して表示します。"><input type="checkbox" id="opt-wrap">折り返す</label>
         <span class="spacer"></span>
         <div class="match-nav" id="match-nav" hidden>
           <span id="match-pos"></span>
           <button type="button" id="match-prev" class="icon-btn" title="前の一致（Shift+F3）">▲</button>
           <button type="button" id="match-next" class="icon-btn" title="次の一致（F3）">▼</button>
         </div>
+        <label class="toggle" id="annotate-label" data-tip="if や choose などの条件を /*IF ...*/ のコメントで表示します。"><input type="checkbox" id="opt-annotate" checked><span class="mono" aria-hidden="true">/*</span>条件</label>
+        <label class="toggle" data-tip="長い行を、枠の幅で折り返して表示します。"><input type="checkbox" id="opt-wrap" aria-label="折り返す"><svg class="icon" aria-hidden="true"><use href="#i-wrap"/></svg><span class="toggle-word">折り返す</span></label>
+        <button type="button" id="copy-btn" class="toggle" aria-label="コピー" data-tip="下に表示している SQL かソースをコピーします。"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span class="toggle-word">コピー</span></button>
       </div>
       <div id="code" class="code" tabindex="0"></div>
     </div>
@@ -255,7 +271,7 @@
       <div id="source-code" class="code" tabindex="0"></div>
       <div id="word-panel" class="word-panel">
         <div id="word-resize" class="word-resize" role="separator" aria-orientation="horizontal" title="ドラッグで高さを変える"></div>
-        <p id="word-hint" class="word-hint">語を押すと、ファイルの中の同じ語に色を付け、出てくる行と定義の候補をここに並べます。メソッドの宣言の名前を押したときは、呼び出し元を並べます。Ctrl を押しながら語を押すか、語を押してから F12 を押すと、定義に移ります。</p>
+        <p id="word-hint" class="word-hint"><span><kbd>クリック</kbd> 同じ語、定義、呼び出し元を調べる</span><span><kbd>Ctrl+クリック</kbd> <kbd>F12</kbd> 定義に移る</span></p>
         <div id="word-body" class="word-body" hidden>
           <div class="word-head">
             <b id="word-name" class="mono"></b>
@@ -325,7 +341,6 @@
     </div>
     <label class="check field-check"><input type="checkbox" id="trace-variables">SQL に残った <code>${...}</code> の値を、呼び出し元からたどる</label>
     <p class="note">mapper のメソッドの呼び出し元が渡している値を調べて、文の一覧と詳細の欄に表示します。引数をそのまま渡している呼び出し元は、影響範囲と同じ呼び出しの木を作ってさかのぼります。この木はすべての Java のソースを解析して作るので、大きなプロジェクトでは時間とメモリを使います。変えた設定は次に読み込んだときから使います。</p>
-    <label class="check field-check"><input type="checkbox" id="show-guides">一覧と詳細の上に、操作の案内を表示する</label>
     <label class="check field-check"><input type="checkbox" id="show-unread">検索の条件に合うかもしれない文を知らせる</label>
     <p class="note">構文解析できない SQL や値の決まらない <code>${...}</code> などのために、テーブルか列を読み切れない文があります。その文が検索の条件から外れたときに、件数と名前を表示します。チェックを外すと、検索から漏れた文があっても分かりません。</p>
     <div class="dialog-actions">
@@ -466,7 +481,6 @@
     <tr><td><code>file:com/example</code></td><td>そのフォルダの下のファイルの文。<code>file:*User*</code> のように <code>*</code> も使える</td></tr>
   </table>
   <p class="note">SQL の中の改行や連続する空白は 1 つの空白として扱うので、改行をまたぐ語句も見つかります。検索は条件のコメントを除いた SQL に対して行います。</p>
-  <p class="note"><button type="button" id="guides-show" class="small">画面の案内を表示する</button> 「隠す」で隠した、一覧と詳細の上の操作の案内を、また表示します。</p>
   <p class="note">キー操作: <kbd>Ctrl+K</kbd> 検索欄へ移動、<kbd>↑</kbd> <kbd>↓</kbd> 一覧の選択を移動、<kbd>Enter</kbd> ファイルを開く（一覧で）、<kbd>F3</kbd> / <kbd>Shift+F3</kbd> 次 / 前の一致、<kbd>Esc</kbd> 検索欄を空にする、<kbd>Shift+F10</kbd> フォーカスのある所の右クリックのメニューを出す</p>
   <div class="dialog-actions">
     <button type="button" class="primary" data-close>閉じる</button>

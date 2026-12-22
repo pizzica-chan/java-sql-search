@@ -12,10 +12,16 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.prefs.Preferences;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
+import javasqlsearch.core.MapperScanner;
+import javasqlsearch.model.SqlStatement;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -476,6 +482,39 @@ class WebServerTest {
         for (int i = 1; i < types.size(); i++) {
             assertTrue(order.indexOf(types.get(i - 1)) <= order.indexOf(types.get(i)), types.toString());
         }
+    }
+
+    /** 一覧は続いて並ぶ文を見出しでまとめるので、同じファイルや同じ namespace の文が離れないように並べる */
+    @Test
+    void statementsOfTheSameFileOrNamespaceStayTogether() throws Exception {
+        // LoanMapper.java には、アノテーションの文と MyBatis-Plus が作る文があり、読み込んだ順では離れている
+        List<SqlStatement> list = MapperScanner.load(Path.of("samples").toAbsolutePath(), null, true).statements();
+        assertTrue(splitGroups(list, SqlStatement::relativePath) > 0);
+
+        assertEquals(0, splitGroups(sorted(list, "file"), SqlStatement::relativePath));
+        assertEquals(0, splitGroups(sorted(list, "id"), SqlStatement::namespace));
+        assertEquals(0, splitGroups(sorted(list, "type"), SqlStatement::type));
+    }
+
+    private static List<SqlStatement> sorted(List<SqlStatement> list, String sort) {
+        List<Integer> order = new ArrayList<>(IntStream.range(0, list.size()).boxed().toList());
+        WebServer.sortMatches(order, list, sort);
+        return order.stream().map(list::get).toList();
+    }
+
+    /** 同じキーの文のあいだに、ほかのキーの文が入っている所の数 */
+    private static int splitGroups(List<SqlStatement> list, Function<SqlStatement, String> key) {
+        Set<String> seen = new HashSet<>();
+        String last = null;
+        int split = 0;
+        for (SqlStatement s : list) {
+            String k = key.apply(s);
+            if (!k.equals(last) && !seen.add(k)) {
+                split++;
+            }
+            last = k;
+        }
+        return split;
     }
 
     @Test

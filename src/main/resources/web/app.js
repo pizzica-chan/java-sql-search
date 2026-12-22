@@ -60,7 +60,7 @@ const CLAUSES = [
   ['ORDER', 'ORDER BY'], ['SET', 'SET'], ['VALUE', '値'], ['OTHER', 'その他'],
 ].map(([k, label]) => [k, label, CLAUSE_KIND[k] || null]);
 const CLAUSE_LABEL = Object.fromEntries(CLAUSES.map(([k, label]) => [k, label]));
-// 詳細の「参照する列」に出す句の名前。表の見出しより幅に余裕があるので、「値」を言い換える
+// 表の見出しより幅に余裕のある所（メニュー、「条件を組み立てる」、ツールチップ）で使う、句の名前の言い換え
 const COLUMN_CLAUSE_NAMES = { VALUE: 'SET の右辺・VALUES' };
 
 /** 「WHERE に」「値に」のように、英字で終わる語のあとにだけ空白を入れて助詞を付ける */
@@ -167,6 +167,44 @@ function el(tag, attrs = {}, ...children) {
   return e;
 }
 
+/** index.html の先頭に並べたアイコン（i-copy など）を使う svg */
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', '#i-' + name);
+  svg.append(use);
+  return svg;
+}
+
+/** 絵だけのボタン。label は読み上げとツールチップに使う */
+function iconButton(name, label, onclick, attrs = {}) {
+  return el('button', {
+    type: 'button', class: 'icon-only', 'aria-label': label, 'data-tip': label, ...attrs,
+    onclick: (e) => { e.stopPropagation(); onclick(e); },
+  }, icon(name));
+}
+
+/** nodes が max 個より多ければ、残りを「＋12」のボタンにまとめる。押すと、その場所に残りを並べる。wrap はボタンを入れる要素を作る */
+function withMore(nodes, max, wrap = (b) => b) {
+  // 残りが 1 個だけなら、ボタンにしても場所が空かない
+  if (nodes.length <= max + 1) return nodes;
+  const rest = nodes.slice(max);
+  const label = `残りの ${rest.length} 個を表示`;
+  const holder = wrap(el('button', {
+    type: 'button', class: 'more-btn', text: `＋${rest.length}`, 'aria-label': label, 'data-tip': label,
+    onclick: (e) => {
+      e.stopPropagation();
+      holder.replaceWith(...rest);
+      const next = rest[0].matches('button, [tabindex]') ? rest[0] : rest[0].querySelector('button, [tabindex]');
+      if (next) next.focus();
+    },
+  }));
+  return [...nodes.slice(0, max), holder];
+}
+
 let toastTimer = null;
 function toast(message, isError = false) {
   const t = $('toast');
@@ -212,27 +250,27 @@ function appendHighlighted(parent, text, ranges) {
 // SET の列にテーブルを付けていないと、どのテーブルを更新するかが決まらない
 const TENTATIVE_NOTE = 'SET の列にテーブルの名前が無く、どのテーブルを更新するかが SQL だけでは決まらないので、候補として数えています';
 
-/**
- * テーブル名と操作（例: users と "CU"）の小さな札。クリックすると table: の条件を足す。
- * 候補として数えた操作（t.tentative）は、枠だけの「U?」にして確定した操作と見分けられるようにする
- */
-function tableChip(t, clickable) {
+/** テーブルに対する操作の印。候補として数えた操作（t.tentative）は、枠だけの「U?」にして確定した操作と見分けられるようにする */
+function opBadges(t, words = false) {
   const tentative = t.tentative || '';
-  const ops = el('span', { class: 'ops' }, ...[...t.ops].map((o) => (tentative.includes(o)
-    ? el('span', { class: 'op op-' + o + ' op-tentative', text: o + '?' })
-    : el('span', { class: 'op op-' + o, text: o }))));
+  return el('span', { class: 'ops' }, ...[...t.ops].map((o) => {
+    const maybe = tentative.includes(o);
+    return el('span', { class: 'op op-' + o + (maybe ? ' op-tentative' : ''), text: o + (maybe ? '?' : '') },
+      words ? el('span', { class: 'op-word', text: ' ' + opsTitle(o) }) : null);
+  }));
+}
+
+function opsTip(t) {
+  const tentative = t.tentative || '';
   const sure = [...t.ops].filter((o) => !tentative.includes(o)).join('');
-  let title = `${t.name}（${opsTitle(sure)}）`;
-  if (tentative) title += `\n${opsTitle(tentative)}かもしれません: ${TENTATIVE_NOTE}`;
-  const attrs = { class: 'tchip', title, act: { kind: 'table', name: t.name, click: clickable ? 'table' : null } };
-  if (clickable) {
-    attrs.role = 'button';
-    attrs.tabindex = '0';
-    attrs.title += '\nクリックすると、このテーブルを使う文に絞り込みます';
-    attrs.onclick = (e) => { e.stopPropagation(); addFilter('table', t.name); };
-    attrs.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); addFilter('table', t.name); } };
-  }
-  return el('span', attrs, el('span', { class: 'tname', text: t.name }), ops);
+  return `${t.name}（${opsTitle(sure)}）`
+    + (tentative ? `\n${opsTitle(tentative)}かもしれません: ${TENTATIVE_NOTE}` : '');
+}
+
+/** 一覧の行に出す、テーブル名と操作（例: users と "CU"）の小さな札 */
+function tableChip(t) {
+  return el('span', { class: 'tchip', title: opsTip(t), act: { kind: 'table', name: t.name } },
+    icon('table'), el('span', { class: 'tname', text: t.name }), opBadges(t));
 }
 
 function opsTitle(ops) {
@@ -262,6 +300,11 @@ function addTerm(term, filter = false) {
   }
   setListView('statements');
   runSearch();
+  // 押した所から離れた検索欄に条件が増えるので、増えた場所を一瞬光らせる
+  const box = $('active-filters');
+  box.classList.remove('flash');
+  void box.offsetWidth;
+  box.classList.add('flash');
 }
 
 async function copyText(text, label) {
@@ -596,7 +639,6 @@ function setListView(view) {
   $('impact').hidden = view !== 'impact' || !ui.generation;
   $('sort-label').hidden = !statements;
   $('export-btn').title = EXPORT_TITLE[view];
-  $('list-guide-text').textContent = LIST_GUIDE[view];
   if (!statements) {
     $('results').hidden = true;
     $('results-empty').hidden = true;
@@ -609,12 +651,12 @@ function setListView(view) {
   renderDetailScope();
 }
 
-// 集計の表の呼び名。詳細の欄の上に、表と詳細の欄の対象の違いを書くのに使う
+// 集計の表の呼び名。表と詳細の欄の対象の違いを、詳細のタブの右の札で説明するのに使う
 const LIST_VIEW_NAMES = { tables: 'CRUD 表', columns: '列の使われ方の表', impact: '影響範囲' };
 
 /**
- * 集計の表（CRUD 表、列の使われ方の表、影響範囲）を開いているときに、詳細の欄の上に、表は一致した文の全体の集計で、
- * 詳細の欄は SQL の一覧で選んだ 1 文だけのものだと書く。表を見ながら、詳細の文の集計だと読み違えないようにする
+ * 集計の表（CRUD 表、列の使われ方の表、影響範囲）を開いているときに、詳細のタブの右に「一覧で選んだ 1 文」の札を出す。
+ * 表は一致した文の全体の集計なので、詳細の文の集計だと読み違えないようにする。詳しい説明は、札にマウスを乗せると出す
  */
 function renderDetailScope() {
   const box = $('detail-scope');
@@ -622,8 +664,7 @@ function renderDetailScope() {
   const selected = ui.detail && ui.selectedIdx !== null;
   box.hidden = !name || !selected || !ui.generation;
   if (box.hidden) return;
-  // 案内の帯と重なって詳細が狭くならないように 1 行にし、入りきらない分はマウスを乗せると読めるようにする
-  box.textContent = `この欄は、SQL の一覧で選んだ 1 文だけの詳細です（${name}は一致した ${ui.total} 件が対象）`;
+  box.textContent = '一覧で選んだ 1 文';
   box.title = `${name}は、検索に一致した ${ui.total} 件の文を数えています。この欄の SQL は、SQL の一覧で選んだ 1 文（${ui.detail.fullId}）だけのものです。`;
 }
 
@@ -1830,32 +1871,18 @@ function renderResults(r) {
   if (hits.length === 0) {
     $('results-empty').replaceChildren(noHitsHelp());
   }
-  $('result-summary').textContent = `${r.total} 件 / 全 ${r.all} 件`;
+  $('result-summary').replaceChildren(el('b', { text: r.total }),
+    r.total === r.all ? ' 件' : ` / ${r.all} 件`);
   ui.searchGaps = r.gaps;
   ui.searchProblems = r.problems || [];
   renderResultsGap();
   setStatus($('q').value.trim() ? `「${$('q').value.trim()}」に一致する文: ${r.total} 件` : `すべての文: ${r.total} 件`);
 
-  const items = hits.map((h) => {
-    const snippet = el('div', { class: 'snippet' });
-    appendHighlighted(snippet, h.snippet, h.ranges);
-    // 一覧の幅が狭くても文の id が読めるように、id を先に書き、namespace はクラス名だけにする
-    const full = (h.namespace ? h.namespace + '.' : '') + h.id;
-    const shortNs = h.namespace ? h.namespace.slice(h.namespace.lastIndexOf('.') + 1) : '';
-    const fileName = h.file.split(/[\\/]/).pop();
-    return el('li', {
-      'data-idx': h.idx, class: h.idx === ui.selectedIdx ? 'selected' : '', onclick: () => select(h.idx),
-      act: { kind: 'statement', idx: h.idx, fullId: full, path: h.file, click: 'show', inList: true },
-    },
-      el('div', { class: 'r1' },
-        el('span', { class: 'badge t-' + h.type, text: h.type }),
-        el('span', { class: 'rid', title: full },
-          el('b', { text: h.id }),
-          shortNs ? el('span', { class: 'ns', text: shortNs }) : null),
-        el('span', { class: 'loc', title: h.file + ':' + h.line, text: fileName + ':' + h.line })),
-      snippet,
-      resultTags(h),
-      varTags(h));
+  const items = [];
+  const groups = resultGroups(hits);
+  groups.forEach((g, i) => {
+    items.push(groupHeader(g, r.truncated && i === groups.length - 1));
+    items.push(...g.hits.map((h) => resultRow(h, g)));
   });
   if (r.truncated) {
     items.push(el('li', { class: 'more', text: `ほかに ${r.total - hits.length} 件あります。検索語を足して絞り込むか、CSV に出力してください。` }));
@@ -1874,6 +1901,80 @@ function renderResults(r) {
     ui.selectedIdx = null;
     showDetail(null);
   }
+}
+
+/**
+ * 一覧の文を、並び順に合わせて見出しでまとめる（ファイルの順ならファイル、namespace.id の順なら namespace、種類の順なら種類）。
+ * サーバーが並べた順は変えず、続いている文をまとめる。source は、まとめた文の書き方がすべて同じなら、その文の 1 つ
+ */
+function resultGroups(hits) {
+  const by = $('sort').value;
+  const keyOf = (h) => (by === 'type' ? h.type : by === 'id' ? h.namespace : h.file);
+  const groups = [];
+  for (const h of hits) {
+    const last = groups[groups.length - 1];
+    if (last && last.key === keyOf(h)) last.hits.push(h);
+    else groups.push({ by, key: keyOf(h), hits: [h] });
+  }
+  for (const g of groups) {
+    g.source = by !== 'type' && g.hits.every((h) => h.source === g.hits[0].source) ? g.hits[0] : null;
+  }
+  return groups;
+}
+
+/** まとめた文の見出し。cut なら、一覧の件数の上限で続きを出していない */
+function groupHeader(g, cut) {
+  const count = el('span', { class: 'group-count', text: g.hits.length + (cut ? '+' : '') });
+  if (g.by === 'type') {
+    return el('li', { class: 'group' }, el('span', { class: 'badge t-' + g.key, text: g.key }), el('span', { class: 'spacer' }), count);
+  }
+  const tag = g.source ? setSourceTag(el('span'), g.source) : null;
+  if (g.by === 'id') {
+    const dot = g.key.lastIndexOf('.');
+    return el('li', { class: 'group' },
+      el('span', { class: 'group-name mono', text: g.key.slice(dot + 1) || '（namespace なし）' }),
+      el('span', { class: 'group-dir', text: dot > 0 ? g.key.slice(0, dot) : '' }), tag, count);
+  }
+  const path = normPath(g.key);
+  const slash = path.lastIndexOf('/');
+  const name = path.slice(slash + 1);
+  const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase();
+  return el('li', { class: 'group', act: { kind: 'file', path, sql: true } },
+    el('span', { class: 'ft-icon ft-' + ext, text: FILE_ICON[ext] || ext.slice(0, 1).toUpperCase() }),
+    el('button', {
+      type: 'button', class: 'group-name', text: name, title: `${path}\nファイル全体を表示`,
+      act: { kind: 'file', path, sql: true, click: 'show' }, onclick: () => showFile(path),
+    }),
+    el('span', { class: 'group-dir', title: path, text: slash > 0 ? path.slice(0, slash) : '' }),
+    tag,
+    iconButton('funnel', 'このファイルの文に絞り込む', () => addFilter('file', path)),
+    count);
+}
+
+/** 一覧の 1 行。見出し（g）に書いてあることは、行では繰り返さない */
+function resultRow(h, g) {
+  const snippet = el('div', { class: 'snippet' });
+  appendHighlighted(snippet, h.snippet, h.ranges);
+  const full = (h.namespace ? h.namespace + '.' : '') + h.id;
+  const shortNs = h.namespace ? h.namespace.slice(h.namespace.lastIndexOf('.') + 1) : '';
+  const fileName = h.file.split(/[\\/]/).pop();
+  const nsShown = g.by === 'id' || (g.by === 'file' && shortNs === fileName.replace(/\.[^.]*$/, ''));
+  const act = { kind: 'statement', idx: h.idx, fullId: full, path: h.file, click: 'show', inList: true };
+  return el('li', {
+    'data-idx': h.idx, class: h.idx === ui.selectedIdx ? 'selected' : '', onclick: () => select(h.idx), act,
+  },
+    el('span', { class: 'badge t-' + h.type, text: h.type }),
+    el('div', { class: 'r1' },
+      el('span', { class: 'rid', title: full },
+        el('b', { text: h.id }),
+        shortNs && !nsShown ? el('span', { class: 'ns', text: shortNs }) : null),
+      el('span', { class: 'loc', title: h.file + ':' + h.line, text: (g.by === 'file' ? '' : fileName) + ':' + h.line })),
+    snippet,
+    resultTags(h, !g.source),
+    varTags(h),
+    el('span', { class: 'row-actions' },
+      iconButton('open', 'ファイルを開く', () => openInEditor({ idx: h.idx }), { tabindex: '-1' }),
+      iconButton('more', 'この文の操作', (e) => openMenuUnder(e.currentTarget, act), { tabindex: '-1' })));
 }
 
 const FILTER_KINDS = new Set([...SYNTAX.tableKinds, ...SYNTAX.columnKinds, ...SYNTAX.otherKinds,
@@ -1935,15 +2036,18 @@ function setSourceTag(tag, d) {
   return tag;
 }
 
-/** 一覧の 3 行目: 文の書き方、databaseId、テーブルと操作 */
-function resultTags(h) {
+// 一覧の行に出すテーブルの数の上限。残りは「＋12」のボタンにまとめる
+const MAX_ROW_TABLES = 8;
+
+/** 一覧の行の、databaseId、テーブルと操作の札。文の書き方は、見出しに出していなければ（withSource）ここに出す */
+function resultTags(h, withSource) {
   const row = el('div', { class: 'r3' });
-  row.append(setSourceTag(el('span'), h));
+  if (withSource) row.append(setSourceTag(el('span'), h));
   if (h.databaseId) row.append(el('span', { class: 'tag db', text: h.databaseId, title: 'databaseId' }));
   if (h.heuristic) {
     row.append(el('span', { class: 'tag guess', text: '推定', title: '構文解析できなかったので、テーブルを FROM などの直後の名前から推定しています' }));
   }
-  for (const t of h.tables) row.append(tableChip(t, false));
+  row.append(...withMore(h.tables.map(tableChip), MAX_ROW_TABLES));
   return row.childNodes.length ? row : null;
 }
 
@@ -2247,7 +2351,10 @@ function scrollSelectedIntoView() {
   if (!li) return;
   const list = $('results');
   const top = li.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
-  if (top < list.scrollTop) list.scrollTop = top;
+  // 見出しは上に残るので、その下に出るところまで動かす
+  const group = list.querySelector('li.group');
+  const head = group ? group.offsetHeight : 0;
+  if (top - head < list.scrollTop) list.scrollTop = top - head;
   else if (top + li.offsetHeight > list.scrollTop + list.clientHeight) {
     list.scrollTop = top + li.offsetHeight - list.clientHeight;
   }
@@ -2302,7 +2409,7 @@ async function loadGraphCallers(idx, seq) {
     if (r.pending) continue;
     ui.detail.callers = [...ui.detail.callers, ...r.callers];
     ui.detail.callersPending = false;
-    const old = $('detail-body').querySelector('.callers, .callers-none');
+    const old = $('detail-body').querySelector('.rel-callers');
     if (old) {
       const callers = renderCallers(ui.detail);
       old.replaceWith(callers);
@@ -2314,7 +2421,7 @@ async function loadGraphCallers(idx, seq) {
           wrappers.open = before.open;
           before.replaceWith(wrappers);
         } else {
-          callers.before(wrappers);
+          ($('d-vars') || callers.parentElement).after(wrappers);
         }
       }
     }
@@ -2338,68 +2445,47 @@ function showDetail(d) {
   const badge = $('d-type');
   badge.textContent = d.type;
   badge.className = 'badge t-' + d.type;
-  $('d-id').textContent = d.fullId;
+  // 文の名前を目立たせ、パッケージは薄くする
+  const owner = d.namespace && d.fullId === `${d.namespace}.${d.id}` ? d.namespace : '';
+  const dot = owner.lastIndexOf('.');
+  $('d-id').replaceChildren(...(owner ? [
+    el('span', { class: 'd-pkg', text: owner.slice(0, dot + 1) }),
+    el('span', { class: 'd-class', text: owner.slice(dot + 1) + '.' }), el('wbr'), el('b', { text: d.id })] : [el('b', { text: d.fullId })]));
+  $('d-id').title = d.fullId;
   $('d-id').actTarget = { kind: 'statement', idx: ui.selectedIdx, fullId: d.fullId, path: d.relativePath };
   setSourceTag($('d-source'), d);
   $('d-db').hidden = !d.databaseId;
   $('d-db').textContent = d.databaseId ? 'databaseId: ' + d.databaseId : '';
-  $('d-file').textContent = `${d.relativePath} : ${d.startLine}〜${d.endLine} 行`;
-  $('d-file').title = d.file;
+  $('d-file').textContent = `${d.relativePath}:${d.startLine}`;
+  $('d-file').title = `${d.file}\n${d.startLine}〜${d.endLine} 行`;
   $('raw-tab').textContent = d.rawLang === 'java' ? '元の Java' : '元の XML';
   renderAnalysis(d);
   renderCode(true);
 }
 
-/** 構文解析の結果（解析できなかったときだけ、その理由。テーブルと操作、列）と、展開での注意を表示する */
+/** 文の注意と、呼び出し元 → 文 → テーブルの図、${...} の値、Wrapper の条件を表示する */
 function renderAnalysis(d) {
   const a = d.analysis;
-  const box = $('d-analysis');
   // 解析できたときは書かない（解析できなかった文で目に付くように）
-  let status = null;
+  const notes = [];
   if (a.parsed && a.failed) {
-    status = el('div', { class: 'parse warn' },
-      `構文解析: ${a.variants} 通りの SQL のうち ${a.failed} 通りは解析できませんでした（${a.error}）`);
+    notes.push(`構文解析: ${a.variants} 通りの SQL のうち ${a.failed} 通りは解析できませんでした（${a.error}）`);
   } else if (!a.parsed && a.heuristic) {
-    status = el('div', { class: 'parse ng' },
-      `構文解析できませんでした（${a.error}）。テーブルは FROM などの直後の名前から推定しています。`);
+    notes.push(`構文解析できませんでした（${a.error}）。テーブルは FROM などの直後の名前から推定しています。`);
   } else if (!a.parsed) {
-    status = el('div', { class: 'parse ng' }, a.error);
+    notes.push(a.error);
   }
-  const tables = el('div', { class: 'tchips' }, el('span', { class: 'label', text: 'テーブル' }));
-  if (a.tables.length) a.tables.forEach((t) => tables.append(tableChip(t, true)));
-  else tables.append(el('span', { class: 'muted', text: 'なし' }));
-  const parts = status ? [status, tables] : [tables];
-  if (a.columns.length) {
-    parts.push(el('details', { class: 'cols' },
-      el('summary', { text: `参照する列（${a.columns.length}）` }),
-      // 1 行に 1 つの列を置き、右にその列を書いた句を並べる
-      el('div', { class: 'col-list' },
-        el('span', { class: 'col-h', text: '列' }), el('span', { class: 'col-h', text: '書いた句' }),
-        ...a.columns.flatMap((c) => {
-          const names = c.clauses.map((k) => COLUMN_CLAUSE_NAMES[k] || CLAUSE_LABEL[k] || k);
-          const go = () => addFilter('col', columnFilterValue(c.name));
-          const act = { kind: 'col', name: c.name, clauses: c.clauses };
-          return [
-            el('span', {
-              class: 'col mono', role: 'button', tabindex: '0', text: c.name,
-              title: 'クリックすると、この列を使う文に絞り込みます',
-              act: { ...act, click: 'col' },
-              onclick: go,
-              onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } },
-            }),
-            el('span', { class: 'col-clauses' }, ...c.clauses.map((k, i) => clauseTag(c, k, names[i], act))),
-          ];
-        }))));
-  }
-  const vars = renderVariables(d);
-  if (vars) parts.push(vars);
-  const wrappers = renderWrappers(d);
-  if (wrappers) parts.push(wrappers);
-  parts.push(renderCallers(d));
-  if (d.notes.length) {
-    parts.push(el('ul', { class: 'notes' }, ...d.notes.map((n) => el('li', { text: n }))));
-  }
-  box.replaceChildren(...parts);
+  notes.push(...d.notes);
+  const parts = [
+    notes.length ? el('ul', { class: 'd-notes' }, ...notes.map(detailNote)) : null,
+    el('div', { class: 'relation' }, renderCallers(d),
+      el('div', { class: 'rel-self', 'aria-hidden': 'true' }, el('span', { class: 'rel-verb t-' + d.type, text: d.type })),
+      renderTargets(d)),
+    renderVariables(d),
+    renderWrappers(d),
+  ];
+  $('d-analysis').replaceChildren(...parts.filter(Boolean));
+  markClippedNotes();
   if (ui.pendingVar) {
     const name = ui.pendingVar;
     ui.pendingVar = null;
@@ -2407,20 +2493,88 @@ function renderAnalysis(d) {
   }
 }
 
-/** 詳細の「参照する列」の句の札。押すと、その句にその列を書いた文に絞り込む（「その他」の句は押せない） */
-function clauseTag(c, clause, name, act) {
-  const entry = CLAUSES.find(([k]) => k === clause);
-  const kind = entry && entry[2];
-  if (!kind) return el('span', { class: 'clause-tag', text: name, act });
-  const value = columnFilterValue(c.name);
-  const go = () => addFilter(kind, value);
-  return el('span', {
-    class: 'clause-tag', role: 'button', tabindex: '0', text: name,
-    title: `クリックすると、${withParticle(name, 'に')} ${c.name} を書いた文に絞り込みます`,
-    act: { ...act, click: kind },
-    onclick: go,
-    onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } },
+/** 文の注意の 1 件。1 行に収まらない分は「…」にし、押すと全文を表示する */
+function detailNote(text) {
+  const li = el('li', {}, icon('warn'), el('span', { class: 'd-note-text', text }), icon('caret'));
+  const toggle = () => {
+    // 文字を選んでいるときは、開け閉めしない
+    if (!li.classList.contains('clipped') || !window.getSelection().isCollapsed) return;
+    li.setAttribute('aria-expanded', String(li.classList.toggle('open')));
+  };
+  li.addEventListener('click', toggle);
+  li.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+  return li;
+}
+
+/** 1 行に収まっていない注意だけを、押せるようにする。欄の幅が変わったときにも呼ぶ */
+function markClippedNotes() {
+  for (const li of document.querySelectorAll('.d-notes li:not(.open)')) {
+    const text = li.querySelector('.d-note-text');
+    const clipped = text.scrollWidth > text.clientWidth;
+    li.classList.toggle('clipped', clipped);
+    if (clipped) {
+      li.setAttribute('role', 'button');
+      li.setAttribute('aria-expanded', 'false');
+      li.tabIndex = 0;
+    } else {
+      li.removeAttribute('role');
+      li.removeAttribute('aria-expanded');
+      li.removeAttribute('tabindex');
+    }
+  }
+}
+
+// 図に続けて並べる数の上限。残りは「＋12」のボタンにまとめる
+const MAX_REL_CALLERS = 4;
+const MAX_REL_TABLES = 6;
+const MAX_REL_COLUMNS = 12;
+
+/** 図の右側。文が使うテーブルごとに、操作と、そのテーブルの列を句ごとに並べる */
+function renderTargets(d) {
+  const a = d.analysis;
+  const cards = a.tables.map((t) => ({ name: t.name, table: t, columns: [] }));
+  for (const c of a.columns) {
+    const dot = columnDot(c.name);
+    const owner = dot > 0 ? c.name.slice(0, dot) : '?';
+    let card = cards.find((x) => x.name === owner);
+    // 文のテーブルに無い名前の列と、どのテーブルか決まらない列（?.total）も、落とさずに別の札に出す
+    if (!card) cards.push(card = { name: owner, table: null, columns: [] });
+    card.columns.push({ ...c, short: dot > 0 ? c.name.slice(dot + 1) : c.name });
+  }
+  const items = cards.map((c) => el('li', { class: 'rel-node' }, tableCard(c)));
+  return el('section', { class: 'rel-tables' },
+    el('h4', { class: 'rel-h' }, icon('table'), 'テーブル', el('span', { class: 'rel-count', text: a.tables.length })),
+    items.length
+      ? el('ul', { class: 'rel-list' }, ...withMore(items, MAX_REL_TABLES, (b) => el('li', { class: 'rel-node' }, b)))
+      : el('div', { class: 'rel-list' }, el('div', { class: 'rel-node' }, el('div', { class: 'rel-card ghost', text: 'なし' }))));
+}
+
+function tableCard(c) {
+  const act = { kind: 'table', name: c.name, menu: true };
+  const head = c.table
+    ? el('div', { class: 'tc-head' },
+      el('button', { type: 'button', class: 'tc-name', act, title: opsTip(c.table), onclick: (e) => openMenuUnder(e.currentTarget, act) },
+        icon('table'), el('span', { class: 'mono', text: c.name }), icon('caret')),
+      dynamicNameTag(c.name),
+      opBadges(c.table, true),
+      iconButton('funnel', 'このテーブルを使う文に絞り込む', () => addFilter('table', c.name)))
+    : el('div', { class: 'tc-head' }, el('span', { class: 'tc-unknown', text: c.name === '?' ? 'テーブルが決まらない列' : c.name }));
+  const known = CLAUSES.map(([k]) => k);
+  const clauses = [...known, ...new Set(c.columns.flatMap((x) => x.clauses).filter((k) => !known.includes(k)))];
+  const rows = clauses.map((k) => {
+    const cols = c.columns.filter((x) => x.clauses.includes(k));
+    if (!cols.length) return null;
+    return el('div', { class: 'tc-row' },
+      el('span', { class: 'tc-clause', text: CLAUSE_LABEL[k] || k, ...(COLUMN_CLAUSE_NAMES[k] ? { title: COLUMN_CLAUSE_NAMES[k] } : {}) }),
+      el('span', { class: 'tc-cols' }, ...withMore(cols.map((x) => {
+        const colAct = { kind: 'col', name: x.name, clauses: x.clauses, menu: true };
+        return el('button', {
+          type: 'button', class: 'tc-col mono', text: x.short, act: colAct, onclick: (e) => openMenuUnder(e.currentTarget, colAct),
+        });
+      }), MAX_REL_COLUMNS)));
   });
+  return el('div', { class: 'rel-card' + (c.table ? '' : ' ghost') }, head,
+    rows.some(Boolean) ? el('div', { class: 'tc-rows' }, ...rows) : null);
 }
 
 function currentText() {
@@ -2439,7 +2593,6 @@ function renderCode(scrollToFirst) {
     b.setAttribute('aria-selected', String(b.dataset.view === ui.view));
   }
   $('annotate-label').hidden = ui.view !== 'sql';
-  $('copy-btn').textContent = ui.view === 'sql' ? 'SQL をコピー' : 'ソースをコピー';
   if (ui.view === 'file') {
     renderFileCode(scrollToFirst);
     return;
@@ -3853,10 +4006,17 @@ function openViewer() {
   closeMenu();
   $('viewer-host').append($('detail-pane'));
   d.showModal();
-  $('viewer-toggle').textContent = '閉じる';
-  $('viewer-toggle').dataset.tip = '大きな表示を閉じて、詳細の欄を元の場所に戻します（Esc）。';
+  renderViewerToggle();
   const focus = ui.pane === 'source' ? $('source-code') : ui.pane === 'flow' ? $('flow-body') : $('code');
   focus.focus({ preventScroll: true });
+}
+
+function renderViewerToggle() {
+  const open = $('viewer-dialog').open;
+  const b = $('viewer-toggle');
+  b.replaceChildren(icon(open ? 'close' : 'expand'));
+  b.setAttribute('aria-label', open ? '大きな表示を閉じる' : '詳細を大きく表示');
+  b.dataset.tip = open ? '大きな表示を閉じる（Esc）' : '詳細を大きく表示';
 }
 
 function closeViewer() {
@@ -3878,13 +4038,13 @@ function initLayout() {
 }
 
 function initViewer() {
+  renderViewerToggle();
   $('viewer-toggle').addEventListener('click', () => ($('viewer-dialog').open ? closeViewer() : openViewer()));
   $('viewer-dialog').addEventListener('close', () => {
     hideTip();
     closeMenu();
     $('splitter').after($('detail-pane'));
-    $('viewer-toggle').textContent = '詳細を大きく表示';
-    $('viewer-toggle').dataset.tip = '詳細の欄（右の欄のタブ）を、画面の手前に大きく表示します。閉じるときは「閉じる」か Esc を押します。';
+    renderViewerToggle();
   });
 }
 
@@ -3893,6 +4053,7 @@ function initViewer() {
 // 押せる要素には、el の act 属性で「何の要素か」（テーブル、列、文など）を付けておく。
 // 右クリックすると、その種類に合わせた操作をメニューに並べる。act.click は左クリックでする操作の id で、
 // メニューではその項目を太字にし、「クリック」と添える。マウスを乗せると、画面の下の帯に操作を書く。
+// act.menu は、左クリックでも同じメニューを出す要素に付ける。
 const SEP = 'sep';
 
 /** 要素から上にたどって、最初に見つかった操作の対象 */
@@ -4263,6 +4424,12 @@ function openMenu(menu, x, y) {
   ctxMenu.querySelector('.ctx-item').focus();
 }
 
+/** 要素のすぐ下に、操作の対象 act のメニューを出す */
+function openMenuUnder(node, act) {
+  const r = node.getBoundingClientRect();
+  openMenu(actMenu(act), r.left, r.bottom + 2);
+}
+
 function closeMenu() {
   if (ctxMenu.hidden) return;
   const hadFocus = ctxMenu.contains(document.activeElement);
@@ -4384,6 +4551,7 @@ function actHintAt(node) {
   }
   const found = actOf(node);
   if (!found) return '';
+  if (found.act.menu) return `クリック: ${actMenu(found.act).title} のメニュー`;
   const parts = [];
   const clicked = clickActOf(node);
   const clickMenu = clicked && actMenu(clicked.act);
@@ -4400,21 +4568,6 @@ function updateActHint(node) {
   if (node === hintNode) return;
   hintNode = node;
   $('act-hint').textContent = actHintAt(node);
-}
-
-/** 一覧と詳細の上の案内を隠すか。隠したら、「設定」か「検索の書き方」の画面からまた表示するまで隠す */
-function setGuidesHidden(hide) {
-  document.body.classList.toggle('hide-guides', hide);
-  localStorage.setItem('hideGuides', hide ? '1' : '0');
-}
-
-function initGuides() {
-  document.body.classList.toggle('hide-guides', localStorage.getItem('hideGuides') === '1');
-  for (const b of document.querySelectorAll('.guide-hide')) b.addEventListener('click', () => setGuidesHidden(true));
-  $('guides-show').addEventListener('click', () => {
-    setGuidesHidden(false);
-    toast('画面の案内を表示しました');
-  });
 }
 
 function initContextMenu() {
@@ -5009,39 +5162,52 @@ function renderResultsGap() {
   box.hidden = !parts.length;
 }
 
-/** 文を呼び出している Java のコードの一覧。押すと、そのファイルを開く（エディタを設定していれば、その行を開く） */
+/** 「クラス.メソッド」の名前。メソッドを目立たせ、長いときは「.」のあとで折り返す */
+function methodName(name) {
+  const dot = name.lastIndexOf('.');
+  return el('span', { class: 'method mono' },
+    dot > 0 ? el('span', { class: 'cls', text: name.slice(0, dot + 1) }) : null, dot > 0 ? el('wbr') : null,
+    el('b', { text: name.slice(dot + 1) }));
+}
+
+/** 図の左側。文を呼び出している Java のコード。押すと「ソース」のタブに、呼び出している行を表示する */
 function renderCallers(d) {
-  if (!d.callers.length) {
-    return el('div', { class: 'muted callers-none' },
-      d.callersPending ? `呼び出し元: まだ見つかりません。${CALLERS_PENDING}`
-        : `呼び出し元: Java のコードには見つかりません。${CALLERS_NONE_NOTE}`);
-  }
-  return el('details', { class: 'cols callers', open: '' },
-    el('summary', { text: `呼び出し元（${d.callers.length}）` }),
-    el('ul', { class: 'caller-list' }, ...d.callers.map((c, i) => {
-      // 呼び出しの木で見つけた呼び出しは、メソッドの番号と行で場所を示す
-      const fromGraph = c.methodId !== undefined;
-      const target = fromGraph ? { method: c.methodId, line: c.line } : { idx: ui.selectedIdx, caller: i };
-      const go = () => showSource(target);
-      return el('li', {
-        role: 'button', tabindex: '0',
-        title: `${c.relativePath}:${c.line}\nクリックすると、このファイルのこの行を表示します`
-          + (fromGraph ? `\n${CALLERS_FROM_GRAPH}` : ''),
-        act: { kind: 'caller', target, path: normPath(c.relativePath), line: c.line, method: c.method, click: 'show' },
-        onclick: go,
-        onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } },
-      }, el('span', { class: 'where mono', text: `${c.relativePath.split(/[\\/]/).pop()}:${c.line}` }),
-      el('span', { class: 'method', text: c.method }),
+  const pending = d.callersPending
+    ? el('span', { class: 'spinner small', tabindex: '0', role: 'img', 'aria-label': CALLERS_PENDING, 'data-tip': CALLERS_PENDING }) : null;
+  const items = d.callers.map((c, i) => {
+    // 呼び出しの木で見つけた呼び出しは、メソッドの番号と行で場所を示す
+    const fromGraph = c.methodId !== undefined;
+    const target = fromGraph ? { method: c.methodId, line: c.line } : { idx: ui.selectedIdx, caller: i };
+    const go = () => showSource(target);
+    return el('li', { class: 'rel-node' }, el('div', {
+      class: 'rel-card caller', role: 'button', tabindex: '0',
+      title: `${c.relativePath}:${c.line}\n${c.code}` + (fromGraph ? `\n${CALLERS_FROM_GRAPH}` : ''),
+      act: { kind: 'caller', target, path: normPath(c.relativePath), line: c.line, method: c.method, click: 'show' },
+      onclick: go,
+      onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } },
+    },
+    el('div', { class: 'caller-head' },
+      methodName(c.method),
       impactNoteBadge(c.note),
-      c.via ? impactViaBadge(c.via) : null,
-      el('code', { class: 'call', text: c.code }));
-    })),
-    d.callersPending ? el('div', { class: 'muted callers-pending', text: CALLERS_PENDING }) : null,
-    el('button', {
-      type: 'button', class: 'linkish callers-flow',
-      text: '「呼び出しの流れ」のタブで、呼び出し元のコードをさかのぼって読む',
-      onclick: () => switchPane('flow'),
-    }));
+      c.via ? impactViaBadge(c.via) : null),
+    el('div', { class: 'caller-sub' },
+      el('code', { class: 'call', text: c.code }),
+      el('span', { class: 'where mono' },
+        el('span', { class: 'where-file', text: c.relativePath.split(/[\\/]/).pop() }), `:${c.line}`))));
+  });
+  // 見つからないことを、使われていないことと取り違えないように、短い但し書きを添える（詳しくはマウスを乗せると出す）
+  const none = d.callersPending ? ['調べています…']
+    : ['見つかりません', el('span', { class: 'ghost-sub' }, '未使用とは限りません', icon('info'))];
+  return el('section', { class: 'rel-callers' },
+    el('h4', { class: 'rel-h' }, icon('code'), '呼び出し元', el('span', { class: 'rel-count', text: d.callers.length }), pending,
+      d.callers.length ? el('button', {
+        type: 'button', class: 'rel-trace', 'aria-label': '呼び出し元をさかのぼる', 'data-tip': '呼び出し元のコードを、入口までさかのぼって読む', onclick: () => switchPane('flow'),
+      }, icon('flow'), el('span', { class: 'trace-label', text: 'さかのぼる' })) : null),
+    items.length
+      ? el('ul', { class: 'rel-list' }, ...withMore(items, MAX_REL_CALLERS, (b) => el('li', { class: 'rel-node' }, b)))
+      : el('div', { class: 'rel-list' }, el('div', { class: 'rel-node' }, el('div', {
+        class: 'rel-card ghost', tabindex: '0', 'data-tip': d.callersPending ? CALLERS_PENDING : CALLERS_NONE_NOTE,
+      }, ...none))));
 }
 
 /** MyBatis-Plus の文の呼び出し元ごとに、Wrapper の条件を付けた SQL を並べる。行を押すとソースのタブでその行を表示する */
@@ -5097,14 +5263,6 @@ async function revealFile() {
     toast(e.message, true);
   }
 }
-
-// 一覧の上に出す、その一覧で何が分かり、どこを押せば何ができるかの案内
-const LIST_GUIDE = {
-  statements: '押すと SQL を表示し、ダブルクリックか Enter でファイルを開きます。右クリックで、絞り込みなどを選べます。',
-  tables: 'テーブルごとの、読み書きする文の数です。数かテーブル名を押すと、その文に絞り込みます。',
-  columns: '列を書いた句ごとの、文の数です。数か列名を押すと、その文に絞り込みます。',
-  impact: '一致した文から、呼び出し元を API などの入口までさかのぼります。「コードを読む」で、経路のコードを「呼び出しの流れ」のタブに並べます。',
-};
 
 const EXPORT_TITLE = {
   statements: '検索に一致した文を CSV ファイルに出力します',
@@ -5247,7 +5405,6 @@ function splitSentences(text) {
 function showSettings() {
   $('editor-command').value = (ui.appState && ui.appState.editorCommand) || '';
   $('trace-variables').checked = !ui.appState || ui.appState.traceVariables !== false;
-  $('show-guides').checked = !document.body.classList.contains('hide-guides');
   $('show-unread').checked = unreadShown();
   $('settings-dialog').showModal();
   $('editor-command').focus();
@@ -5255,8 +5412,7 @@ function showSettings() {
 
 async function saveSettings(ev) {
   ev.preventDefault();
-  // 案内を表示するかはこの画面（ブラウザ）に保存するので、サーバーには送らない
-  setGuidesHidden(!$('show-guides').checked);
+  // 知らせを出すかはこの画面（ブラウザ）に保存するので、サーバーには送らない
   setUnreadShown($('show-unread').checked);
   try {
     const before = !ui.appState || ui.appState.traceVariables !== false;
@@ -5442,10 +5598,9 @@ function restoreHash() {
 function setResultsWide(wide) {
   document.body.classList.toggle('results-wide', wide);
   const b = $('results-widen');
-  b.textContent = wide ? '一覧を元の幅に戻す' : '一覧を広げる';
+  b.setAttribute('aria-label', '一覧を広げる');
   b.setAttribute('aria-pressed', String(wide));
-  b.dataset.tip = wide ? '一覧の欄を広げる前の幅に戻します。'
-    : '一覧の欄を広げて、影響範囲の経路や表を折り返さずに読めるようにします。詳細の欄は狭くなります。';
+  b.dataset.tip = wide ? '一覧を元の幅に戻す' : '一覧を広げる';
 }
 
 /** ソースのタブの下の欄（語の欄）の高さを、上の縁のドラッグで変える。高さはソースのタブに対する割合で覚える */
@@ -5517,7 +5672,7 @@ function bindEvents() {
   $('settings-btn').addEventListener('click', showSettings);
   $('history-btn').addEventListener('click', () => openHistory());
   $('help-btn').addEventListener('click', () => {
-    // showModal は中の最初のボタン（下のほうの「画面の案内を表示する」）にフォーカスを置き、そこまで動かして開くので、
+    // showModal は中の最初のボタン（いちばん下の「閉じる」）にフォーカスを置き、そこまで動かして開くので、
     // 見出しにフォーカスを置き、先頭から見せる
     const dlg = $('help-dialog');
     dlg.showModal();
@@ -5566,9 +5721,9 @@ function bindEvents() {
   $('results').addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); moveSelection(-1); }
-    else if (e.key === 'Enter') { e.preventDefault(); openFile(); }
+    else if (e.key === 'Enter' && e.target === $('results')) { e.preventDefault(); openFile(); }
   });
-  $('results').addEventListener('dblclick', (e) => { if (e.target.closest('li[data-idx]')) openFile(); });
+  $('results').addEventListener('dblclick', (e) => { if (e.target.closest('li[data-idx]') && !e.target.closest('button')) openFile(); });
 
   for (const b of document.querySelectorAll('.tabs button')) {
     b.addEventListener('click', () => { ui.view = b.dataset.view; renderCode(true); });
@@ -5648,6 +5803,8 @@ function bindEvents() {
     b.addEventListener('click', () => switchPane(b.dataset.pane));
   }
   document.addEventListener('keydown', sourceKeydown);
+  $('d-more').addEventListener('click', () => openMenuUnder($('d-more'), $('d-id').actTarget));
+  new ResizeObserver(markClippedNotes).observe($('d-analysis'));
   $('copy-id').addEventListener('click', () => { if (ui.detail) copyText(ui.detail.fullId, 'namespace.id '); });
 
   document.addEventListener('keydown', (e) => {
@@ -5671,7 +5828,7 @@ async function init() {
   // 長い SQL の行を横にたどらなくてよいように、はじめは折り返す
   $('opt-wrap').checked = localStorage.getItem('wrap') !== '0';
   const savedView = localStorage.getItem('listView');
-  // 読み込む前も、タブの選択と一覧の上の案内の文を、選んでいた表に合わせる
+  // 読み込む前も、タブの選択を、選んでいた表に合わせる
   setListView(LIST_VIEWS.includes(savedView) ? savedView : 'statements');
   $('impact-tests').checked = localStorage.getItem('impactTests') === '1';
   bindEvents();
@@ -5680,7 +5837,6 @@ async function init() {
   initFilesPane();
   initTips();
   initContextMenu();
-  initGuides();
   initViewer();
   initLayout();
 
