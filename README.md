@@ -102,7 +102,7 @@ Wrapper を受け取るメソッド（`selectList`、`update` など）では、
 - 共通の mapper の `selectOne(User::getName, name)` のように、列を直接渡すメソッド
 - `apply`、`inSql`、`having`、`setSql` などに書いた SQL（文字列と定数で決まるもの）
 
-引数で受け取った Wrapper、`allEq(map)`、エンティティを渡した `new QueryWrapper<>(user)`、値の決まらない列の名前は読めません。読み切れない呼び出しがあれば、その場所を文の「注意」に表示し、「Wrapper の条件」の行に「読み切れない条件あり」と付けます。呼び出しの木で見つけた呼び出し元（影響範囲と同じ木から、読み込みのあとに足すもの）の Wrapper は読まないので、その数を「Wrapper の条件」に表示します。Map で渡す条件の列（`selectByMap` など）も文に入りません。値が null のフィールドの列を SQL から外すことも、文の「注意」に書きます。サービスから直接呼んだ `Db` のメソッド、`userMapper.lambda().eq(...).exists()` のように mapper から作る Wrapper のメソッドの呼び出し、`SqlInjector` で足したメソッド、MyBatis-Plus 以外のライブラリ（mybatis-plus-join など）が作る文は、まだ文にしません。これらは警告に出します。
+引数で受け取った Wrapper は、そのメソッドを呼んでいる所を探して、渡している Wrapper を読みます（3 つ前の呼び出しまで）。「Wrapper の条件」には、渡している所を表示します。呼んでいる所が見つからないときと、`allEq(map)`、エンティティを渡した `new QueryWrapper<>(user)`、値の決まらない列の名前は読めません。読み切れない呼び出しがあれば、その場所を文の「注意」に表示し、「Wrapper の条件」の行に「読み切れない条件あり」と付けます。呼び出しの木で見つけた呼び出し元（影響範囲と同じ木から、読み込みのあとに足すもの）の Wrapper は読まないので、その数を「Wrapper の条件」に表示します。Map で渡す条件の列（`selectByMap` など）も文に入りません。値が null のフィールドの列を SQL から外すことも、文の「注意」に書きます。サービスから直接呼んだ `Db` のメソッド、`userMapper.lambda().eq(...).exists()` のように mapper から作る Wrapper のメソッドの呼び出し、`SqlInjector` で足したメソッド、MyBatis-Plus 以外のライブラリ（mybatis-plus-join など）が作る文は、まだ文にしません。これらは警告に出します。
 
 ## 対応する JPA の書き方
 

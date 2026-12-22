@@ -22,6 +22,7 @@ class MybatisPlusWrapperTest {
         Files.writeString(dir.resolve(name + ".java"), "package m;\nimport com.baomidou.mybatisplus.annotation.*;\n"
                 + "import com.baomidou.mybatisplus.core.mapper.BaseMapper;\n"
                 + "import com.baomidou.mybatisplus.core.conditions.query.*;\n"
+                + "import com.baomidou.mybatisplus.core.conditions.Wrapper;\n"
                 + "import com.baomidou.mybatisplus.core.conditions.update.*;\n"
                 + "import com.baomidou.mybatisplus.core.toolkit.Wrappers;\n"
                 + "import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;\nimport java.util.*;\n" + text,
@@ -127,6 +128,34 @@ class MybatisPlusWrapperTest {
         has(s, "usr_name(WHERE)", "age(ORDER)");
     }
 
+    /** 引数で受け取った Wrapper は、そのメソッドを呼んでいる所で渡しているものを読む */
+    @Test
+    void wrapperPassedAsArgument() throws Exception {
+        write("Sibling", "public interface Sibling extends Common<Usr> {\n"
+                + "  default List<Usr> byWrapper(int limit, Wrapper<Usr> w) { return selectList(w); }\n}");
+        write("Q", "class Q {\n  static List<Usr> run(UsrMapper x, LambdaQueryWrapper<Usr> w) {\n"
+                + "    w.isNotNull(Usr::getMaker);\n    return x.selectList(w);\n  }\n"
+                + "  static List<Usr> outer(UsrMapper y, LambdaQueryWrapper<Usr> w) { return run(y, w); }\n}");
+        write("T", "class T { Sibling b;\n  void t(UsrMapper z) { Q.outer(z, new LambdaQueryWrapper<Usr>().eq(Usr::getCnt, 1));\n"
+                + "    Q.run(z, new LambdaQueryWrapper<Usr>().eq(Usr::getAge, 1));\n"
+                + "    b.byWrapper(1, new QueryWrapper<Usr>().eq(\"mail\", 1)); }\n}");
+        SqlStatement s = load("selectList", "LambdaQueryWrapper<Usr> w = new LambdaQueryWrapper<>(); m.selectPage(null, w);");
+        has(s, "cnt(WHERE)", "age(WHERE)", "mk_by(WHERE)");
+        assertTrue(!unread(s), s.notes()::toString);
+        assertEquals("[T.t, T.t]", s.wrappers().stream().map(w -> w.caller().method()).toList().toString());
+        // 同じ親を持つほかの mapper への呼び出しは、この文の条件にしない
+        assertTrue(!s.wrappers().toString().contains("mail"), s.wrappers().toString());
+    }
+
+    /** 名前に Wrapper の付かない、組み立て役の変数 */
+    @Test
+    void builderVariables() throws Exception {
+        SqlStatement s = load("selectList", "var x = 1; Builder<Usr> b = Builders.lambda(Usr.class).eq(Usr::getName, 1);"
+                + " b.like(Usr::getMail, 2); m.selectList(b.build());");
+        has(s, "usr_name(WHERE)", "mail(WHERE)");
+        assertTrue(!unread(s), s.notes()::toString);
+    }
+
     /** 読めない Wrapper は、呼び出しの場所を注意に出す */
     @Test
     void unreadWrappersAreNoted() throws Exception {
@@ -134,7 +163,7 @@ class MybatisPlusWrapperTest {
                 "m.selectList(new QueryWrapper<Usr>().allEq(Map.of(\"mail\", 1)));",
                 "m.selectList(new QueryWrapper<Usr>().eq(String.valueOf(n), 1));"}) {
             SqlStatement s = load("selectList", body);
-            assertTrue(s.notes().stream().anyMatch(n -> n.contains("読み切れない") && n.contains("S.java:11")),
+            assertTrue(s.notes().stream().anyMatch(n -> n.contains("読み切れない") && n.contains("S.java:12")),
                     body + s.notes());
         }
         assertTrue(!unread(load("selectList", "m.selectList(null);")));

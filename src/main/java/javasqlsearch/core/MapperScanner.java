@@ -250,7 +250,7 @@ public final class MapperScanner {
         if (!generatedCallers.isEmpty()) {
             report.accept("MyBatis-Plus の Wrapper を読み込み中");
         }
-        Map<String, WrapperColumns.Result> wrappers = new WrapperColumns(sources, library).read(generatedCallers);
+        Map<String, WrapperColumns.Result> wrappers = new WrapperColumns(sources, library).read(generatedCallers, files.java());
 
         report.accept("SQL を構文解析中: " + resolved.size() + " 件");
         List<SqlStatement> statements = resolved.parallelStream()

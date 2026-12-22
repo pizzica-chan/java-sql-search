@@ -1263,3 +1263,15 @@
   - 条件を、書いた順と逆に並べていた（`WrapperColumns`）
   - 呼び出しの木で見つけた呼び出し元の Wrapper を読んでいないことを、画面で知らせていなかった。数を表示する（`app.js`）
   - 直さないもの: 自前の `selectPage(pageReqVO, ids)` のように、`BaseMapper` と同じ名前で引数の違うメソッドの呼び出しにも「読み切れない」と出すことがある。漏れを見落とすより、余分に出すほうにした
+
+## 2026-12-22 引数で受け取った Wrapper（d5597a1 のあと）
+
+- 観点: 前の節で残した、引数で受け取った Wrapper の条件を読めるか
+- 範囲: `WrapperColumns`。芋道と RuoYi-Vue-Plus の、読み切れないとした呼び出し。画面は変えていないので対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 見つけたもの 2 件。どちらも直した（`WrapperColumns`、`MybatisPlusWrapperTest`）
+  - `selectPagePostList(page, wrapper)` のように Wrapper を引数で受け取るメソッドの条件を読んでいなかった。そのメソッドを呼んでいる所を探して読む
+  - `LambdaQueryBuilder` のような、型の名前に Wrapper の付かない変数を読んでいなかった
+  - RuoYi-Vue-Plus の読み切れない呼び出しは 12 か所から 1 か所になった。残りは、どこからも呼ばれていないメソッド。芋道は 80 か所のままで、多くは SQL の断片を自前の関数で組み立てる `apply` と、ほかのクラスの static メソッドに Wrapper を渡すもの
+  - 芋道の読み込みの時間は 95 秒前後のままだった
+  - 直さないもの: 引数を 4 つ以上さかのぼる Wrapper と、メソッドの参照（`this::run`）で渡した Wrapper

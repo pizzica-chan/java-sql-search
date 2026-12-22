@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import javasqlsearch.core.SqlText;
 import javasqlsearch.model.Caller;
 import javasqlsearch.model.WrapperUse;
 
@@ -60,11 +61,40 @@ public final class WrapperColumns {
                     new LinkedHashSet<>(), new LinkedHashSet<>(), new LinkedHashSet<>());
         }
 
+        void addAll(Parts p) {
+            select.addAll(p.select);
+            sets.addAll(p.sets);
+            where.addAll(p.where);
+            group.addAll(p.group);
+            order.addAll(p.order);
+            rawSets.addAll(p.rawSets);
+            rawWhere.addAll(p.rawWhere);
+        }
+
         boolean isEmpty() {
             return select.isEmpty() && sets.isEmpty() && where.isEmpty() && group.isEmpty() && order.isEmpty()
                     && rawSets.isEmpty() && rawWhere.isEmpty();
         }
     }
+
+    /**
+     * Wrapper を引数で受け取るメソッド。
+     *
+     * @param method  メソッドの名前
+     * @param count   引数の数
+     * @param index   Wrapper の引数の位置
+     * @param type    メソッドを書いたクラスの単純名
+     * @param parents その親の単純名（呼ぶ側の変数の型が、親のインターフェースのことがある）
+     */
+    private record Given(String method, int count, int index, String type, Set<String> parents) {
+    }
+
+    /** 引数で受け取った Wrapper で文を実行する所。parts は、その所までに読んだ条件 */
+    private record Pending(String id, Caller caller, Given given, Parts parts, boolean unread, boolean common, int round) {
+    }
+
+    /** 引数で受け取った Wrapper を、呼んだ側へさかのぼる回数 */
+    private static final int MAX_ROUNDS = 3;
 
     /** 1 つの列と値を受け取る条件のメソッドと、その条件の書き方（%s は列） */
     private static final Map<String, String> CONDITIONS = conditions();
@@ -130,9 +160,10 @@ public final class WrapperColumns {
     /**
      * 文ごとに、呼び出し元の Wrapper を読む。
      *
-     * @param callers 文（「mapper の完全な名前.メソッド」）から、その呼び出し元。Wrapper を受け取らないメソッドの文は飛ばす
+     * @param callers   文（「mapper の完全な名前.メソッド」）から、その呼び出し元。Wrapper を受け取らないメソッドの文は飛ばす
+     * @param javaFiles 読み込んだ Java のソース。引数で受け取った Wrapper を渡している所を探す
      */
-    public Map<String, Result> read(Map<String, List<Caller>> callers) {
+    public Map<String, Result> read(Map<String, List<Caller>> callers, List<Path> javaFiles) {
         // 同じファイルを何度も構文解析しないように、ファイルごとにまとめる
         Map<Path, List<Map.Entry<String, Caller>>> byFile = new LinkedHashMap<>();
         callers.forEach((id, list) -> {
@@ -148,6 +179,7 @@ public final class WrapperColumns {
                 .add(e.getKey().substring(0, e.getKey().lastIndexOf('.')))));
         Map<String, Set<String>> sqls = new LinkedHashMap<>();
         Map<String, List<WrapperUse>> uses = new LinkedHashMap<>();
+        List<Pending> pending = new ArrayList<>();
         byFile.forEach((file, list) -> {
             Map<Integer, List<MethodCallExpr>> calls = new LinkedHashMap<>();
             CompilationUnit unit;
@@ -171,18 +203,107 @@ public final class WrapperColumns {
                 } catch (RuntimeException | StackOverflowError x) {
                     reader.incomplete = true;
                 }
-                List<String> made = MybatisPlusMethods.wrapperSqls(method, entity, reader.parts);
-                sqls.computeIfAbsent(id, k -> new LinkedHashSet<>()).addAll(made);
+                sqls.computeIfAbsent(id, k -> new LinkedHashSet<>());
                 boolean unread = unit == null || reader.incomplete || !reader.understood;
-                if (unread || !made.isEmpty()) {
-                    uses.computeIfAbsent(id, k -> new ArrayList<>()).add(new WrapperUse(e.getValue(), made.stream()
-                            .map(sql -> MybatisPlusMethods.shorten(sql, entity)).toList(), unread));
-                }
+                finish(id, e.getValue(), reader, reader.parts, unread, reader.common, 0, sqls, uses, pending);
             }
         });
+        for (int round = 1; !pending.isEmpty(); round++) {
+            List<Pending> now = List.copyOf(pending);
+            pending.clear();
+            passedFrom(now, javaFiles, round, sqls, uses, pending);
+        }
         Map<String, Result> out = new LinkedHashMap<>();
         sqls.forEach((id, set) -> out.put(id, new Result(List.copyOf(set), uses.getOrDefault(id, List.of()))));
         return out;
+    }
+
+    /** 読んだ条件を SQL にする。引数で受け取った Wrapper があれば、呼んだ側を探すために pending に入れる */
+    private void finish(String id, Caller caller, Reader reader, Parts parts, boolean unread, boolean common, int round,
+                        Map<String, Set<String>> sqls, Map<String, List<WrapperUse>> uses, List<Pending> pending) {
+        if (!reader.given.isEmpty() && round < MAX_ROUNDS) {
+            for (Given g : reader.given) {
+                pending.add(new Pending(id, caller, g, parts, unread, common, round));
+            }
+            return;
+        }
+        add(id, caller, parts, unread || !reader.given.isEmpty(), sqls, uses);
+    }
+
+    private void add(String id, Caller caller, Parts parts, boolean unread, Map<String, Set<String>> sqls,
+                     Map<String, List<WrapperUse>> uses) {
+        MybatisPlusTables.Entity entity = entities.get(id.substring(0, id.lastIndexOf('.')));
+        List<String> made = MybatisPlusMethods.wrapperSqls(id.substring(id.lastIndexOf('.') + 1), entity, parts);
+        sqls.computeIfAbsent(id, k -> new LinkedHashSet<>()).addAll(made);
+        if (unread || !made.isEmpty()) {
+            WrapperUse use = new WrapperUse(caller, made.stream().map(sql -> MybatisPlusMethods.shorten(sql, entity))
+                    .toList(), unread);
+            List<WrapperUse> list = uses.computeIfAbsent(id, k -> new ArrayList<>());
+            if (!list.contains(use)) {
+                list.add(use);
+            }
+        }
+    }
+
+    /** Wrapper を引数で受け取るメソッドを呼んでいる所で、渡している Wrapper を読む。呼んでいる所が無ければ、読めないものとする */
+    private void passedFrom(List<Pending> now, List<Path> javaFiles, int round, Map<String, Set<String>> sqls,
+                            Map<String, List<WrapperUse>> uses, List<Pending> pending) {
+        Map<String, List<Pending>> byMethod = new LinkedHashMap<>();
+        now.forEach(p -> byMethod.computeIfAbsent(p.given().method(), k -> new ArrayList<>()).add(p));
+        Set<Pending> found = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Path file : javaFiles) {
+            String text = sources.textOnce(file);
+            if (byMethod.keySet().stream().noneMatch(text::contains)) {
+                continue;
+            }
+            CompilationUnit unit;
+            try {
+                unit = sources.parse(file).orElse(null);
+            } catch (RuntimeException | StackOverflowError e) {
+                unit = null;
+            }
+            if (unit == null) {
+                continue;
+            }
+            String[] lines = text.split("\\r\\n|\\n|\\r", -1);
+            for (MethodCallExpr c : unit.findAll(MethodCallExpr.class)) {
+                for (Pending p : byMethod.getOrDefault(c.getNameAsString(), List.of())) {
+                    if (c.getArguments().size() != p.given().count()) {
+                        continue;
+                    }
+                    Reader reader = new Reader(unit, entities.get(p.id().substring(0, p.id().lastIndexOf('.'))), p.common());
+                    boolean calls;
+                    try {
+                        calls = reader.calls(c, p.given());
+                        if (calls) {
+                            reader.argument(c.getArgument(p.given().index()));
+                        }
+                    } catch (RuntimeException | StackOverflowError e) {
+                        calls = true;
+                        reader.incomplete = true;
+                    }
+                    if (!calls) {
+                        continue;
+                    }
+                    found.add(p);
+                    Parts parts = new Parts();
+                    parts.addAll(reader.parts);
+                    parts.addAll(p.parts());
+                    int line = c.getBegin().map(b -> b.line).orElse(0);
+                    Caller at = new Caller(file, sources.relative(file), line, enclosing(c), SqlText.codeLine(lines, line));
+                    finish(p.id(), at, reader, parts, p.unread() || reader.incomplete, p.common(), round, sqls, uses, pending);
+                }
+            }
+        }
+        now.stream().filter(p -> !found.contains(p))
+                .forEach(p -> add(p.id(), p.caller(), p.parts(), true, sqls, uses));
+    }
+
+    /** 呼び出しを書いた所の「クラス.メソッド」 */
+    private static String enclosing(Node node) {
+        String type = node.findAncestor(TypeDeclaration.class).map(t -> t.getNameAsString()).orElse("");
+        String method = node.findAncestor(CallableDeclaration.class).map(c -> c.getNameAsString()).orElse("");
+        return type.isEmpty() || method.isEmpty() ? type + method : type + "." + method;
     }
 
     private static String place(Caller c) {
@@ -197,6 +318,8 @@ public final class WrapperColumns {
         private boolean incomplete;
         /** 呼び出し元の行に、Wrapper を渡しているかどうかの分かる呼び出しがあったか */
         private boolean understood;
+        /** 読んでいる途中で見つけた、引数で受け取った Wrapper。呼んだ側で組み立てている */
+        private final Set<Given> given = new LinkedHashSet<>();
         /** 引数で受け取る Wrapper を、呼んだ側でもう読んだメソッド */
         private final Set<Node> givenTo = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         /** いくつもの mapper の文を呼ぶ共通の処理か。文字列の列は、エンティティにある列だけを読む */
@@ -212,8 +335,7 @@ public final class WrapperColumns {
 
         /** 呼び出し元の行にある呼び出し。文を実行する呼び出しの引数か、つないだ式の Wrapper を読む */
         void call(MethodCallExpr call, String method) {
-            if (call.findAncestor(TypeDeclaration.class).filter(t -> WRAPPER_TYPE.matcher(t.getNameAsString()).matches())
-                    .isPresent()) {
+            if (inWrapperType(call)) {
                 // 自前の LambdaCrudChainWrapper の list() の中など。条件は、その list() を呼ぶ所（それも呼び出し元になる）で読む
                 understood = true;
                 return;
@@ -259,6 +381,56 @@ public final class WrapperColumns {
                     parts.where.add(string(arg) + " = ?");
                 }
             }
+        }
+
+        /** 自前の Wrapper のクラスの中か */
+        private boolean inWrapperType(Node n) {
+            return n.findAncestor(TypeDeclaration.class).filter(t -> WRAPPER_TYPE.matcher(t.getNameAsString()).matches())
+                    .isPresent();
+        }
+
+        /** メソッドに渡している Wrapper */
+        void argument(Expression e) {
+            if (wrapperLike(e)) {
+                wrapper(e, 0);
+            } else if (!strip(e).isNullLiteralExpr()) {
+                incomplete = true;
+            }
+        }
+
+        /** 呼び出し c が、g のメソッドを呼んでいるか。受け手の型が分からなければ、Wrapper を渡しているときだけ呼んでいるものとする */
+        boolean calls(MethodCallExpr c, Given g) {
+            if (inWrapperType(c)) {
+                return false;
+            }
+            Expression scope = c.getScope().map(WrapperColumns::strip).orElse(null);
+            String type;
+            if (scope == null || scope instanceof ThisExpr || scope instanceof SuperExpr) {
+                type = c.findAncestor(TypeDeclaration.class).map(t -> t.getNameAsString()).orElse(null);
+            } else if (scope instanceof NameExpr n) {
+                type = typeOf(n) != null ? typeOf(n) : typeName(n) ? n.getNameAsString() : null;
+            } else {
+                type = scope instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr
+                        ? fieldType(f, f.getNameAsString()) : null;
+            }
+            if (type == null || type.equals("var")) {
+                return wrapperLike(c.getArgument(g.index()));
+            }
+            String simple = type.replaceFirst("<.*", "");
+            return g.parents().contains(simple.substring(simple.lastIndexOf('.') + 1)) || subtype(unit, simple, g.type(), 0);
+        }
+
+        /** 型 type が、parent か、それを継承した型か */
+        private boolean subtype(CompilationUnit from, String type, String parent, int depth) {
+            String simple = type.substring(type.lastIndexOf('.') + 1);
+            if (parent.equals(simple)) {
+                return true;
+            }
+            String imported = Imports.of(from).single(simple);
+            String pkg = imported != null && imported.contains(".") ? imported.substring(0, imported.lastIndexOf('.'))
+                    : from.getPackageDeclaration().map(d -> d.getNameAsString()).orElse("");
+            JavaSources.TypeLocation loc = depth > 5 ? null : sources.findType(simple, pkg).orElse(null);
+            return loc != null && parents(loc.type()).stream().anyMatch(t -> subtype(loc.unit(), t, parent, depth + 1));
         }
 
         private boolean knownColumn(Expression e) {
@@ -336,8 +508,7 @@ public final class WrapperColumns {
                 return WRAPPER_TYPE.matcher(o.getTypeAsString()).matches();
             }
             if (e instanceof NameExpr n) {
-                String type = typeOf(n);
-                return type != null && WRAPPER_TYPE.matcher(type).matches();
+                return wrapperVariable(n);
             }
             if (e instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr) {
                 String type = fieldType(f, f.getNameAsString());
@@ -422,8 +593,7 @@ public final class WrapperColumns {
                         created(o.getArguments());
                     }
                 } else if (scope instanceof NameExpr n) {
-                    String type = typeOf(n);
-                    if (type != null && WRAPPER_TYPE.matcher(type).matches()) {
+                    if (wrapperVariable(n)) {
                         variable(n, depth);
                     } else {
                         incomplete = true;
@@ -441,7 +611,16 @@ public final class WrapperColumns {
             VariableDeclarator local = in == null ? null : Declarations.visibleLocal(in, n, name).orElse(null);
             if (local == null) {
                 // 引数かフィールドの Wrapper は、ほかの所で組み立てている
-                incomplete |= in == null || !givenTo.contains(in);
+                if (in == null || !givenTo.contains(in)) {
+                    int index = in instanceof MethodDeclaration ? parameter(in, name) : -1;
+                    TypeDeclaration<?> type = in == null ? null : in.findAncestor(TypeDeclaration.class).orElse(null);
+                    if (index >= 0 && type != null) {
+                        given.add(new Given(in.getNameAsString(), in.getParameters().size(), index,
+                                type.getNameAsString(), parents(type)));
+                    } else {
+                        incomplete = true;
+                    }
+                }
                 if (in == null || !seen.add(in)) {
                     return;
                 }
@@ -702,6 +881,18 @@ public final class WrapperColumns {
             return null;
         }
 
+        /** Wrapper の型の変数か、Wrapper を組み立てる式を入れた変数（LambdaQueryBuilder b = QueryBuilder.lambda(User.class).eq(...)）か */
+        private boolean wrapperVariable(NameExpr n) {
+            String type = typeOf(n);
+            if (type == null || WRAPPER_TYPE.matcher(type).matches()) {
+                return type != null;
+            }
+            return n.findAncestor(CallableDeclaration.class).flatMap(in -> Declarations.visibleLocal(in, n,
+                    n.getNameAsString())).flatMap(VariableDeclarator::getInitializer).map(WrapperColumns::strip)
+                    .filter(i -> i instanceof MethodCallExpr && !n.getNameAsString().equals(rootName(i))
+                            && building(i) && wrapperLike(i)).isPresent();
+        }
+
         /** 変数の宣言の型。var なら、初期値が Wrapper なら Wrapper とする。見つからなければ null */
         private String typeOf(NameExpr n) {
             String name = n.getNameAsString();
@@ -741,6 +932,26 @@ public final class WrapperColumns {
         List<MethodCallExpr> out = new ArrayList<>(node.findAll(MethodCallExpr.class));
         out.sort(java.util.Comparator.comparing(c -> c.getName().getBegin()
                 .orElse(com.github.javaparser.Position.HOME)));
+        return out;
+    }
+
+    /** 引数の名前の位置。無ければ -1 */
+    private static int parameter(CallableDeclaration<?> in, String name) {
+        for (int i = 0; i < in.getParameters().size(); i++) {
+            if (in.getParameter(i).getNameAsString().equals(name)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** 継承したクラスと、実装したインターフェースの名前 */
+    private static Set<String> parents(TypeDeclaration<?> t) {
+        Set<String> out = new HashSet<>();
+        if (t instanceof com.github.javaparser.ast.body.ClassOrInterfaceDeclaration c) {
+            c.getExtendedTypes().forEach(x -> out.add(x.getNameAsString()));
+            c.getImplementedTypes().forEach(x -> out.add(x.getNameAsString()));
+        }
         return out;
     }
 
