@@ -124,6 +124,19 @@ public final class JpaEntities {
     private final Map<Field, String> fieldTables = new java.util.IdentityHashMap<>();
     /** フィールドを書いたクラス（JOINED の継承で、どのエンティティのテーブルに入るかを決めるのに使う） */
     private final Map<Field, TypeDeclaration<?>> declaredIn = new java.util.IdentityHashMap<>();
+    /** 埋め込みのフィールドに @AttributeOverride で書いた、埋め込みのクラスのフィールド（a.b の形も）の列の名前 */
+    private final Map<Field, Map<String, String>> embeddedOverrides = new java.util.IdentityHashMap<>();
+    /** @Id を付けたフィールド（@IdClass の複合の主キーでは 2 つ以上になる） */
+    private final Set<Field> idFields = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    /** @Column か @JoinColumn に insertable = false、updatable = false を書いたフィールド */
+    private final Set<Field> notInserted = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private final Set<Field> notUpdated = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    /** Hibernate の @Formula の SQL を値にするフィールド。列は無い */
+    private final Map<Field, String> formulas = new java.util.IdentityHashMap<>();
+    /** @ElementCollection の値のテーブルを、エンティティと同じに扱うためのもの */
+    private final Map<String, Entity> elementEntities = new HashMap<>();
+    /** 親のエンティティ（完全な名前）から、継承した子のエンティティ（孫を含む。継承の方式を問わない） */
+    private final Map<String, Set<String>> allChildren = new HashMap<>();
     /** 継承の JOINED の子のエンティティ（完全な名前）から、親のエンティティのテーブル */
     private final Map<String, Set<String>> joinedParents = new HashMap<>();
     /** 継承の JOINED と TABLE_PER_CLASS の親のエンティティ（完全な名前）から、子のエンティティ（孫を含む） */
@@ -371,6 +384,9 @@ public final class JpaEntities {
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(loc.unit(), loc.type(), null);
         if (loc.type() instanceof com.github.javaparser.ast.body.RecordDeclaration r) {
             for (com.github.javaparser.ast.body.Parameter p : r.getParameters()) {
+                if (annotation(p.getAnnotations(), "Transient").isPresent()) {
+                    continue;
+                }
                 relationalProperty(p.getNameAsString(), p.getType(), p.getAnnotations(), loc, ctx, table, out, children,
                         childTypes);
             }
@@ -435,6 +451,10 @@ public final class JpaEntities {
                     if (!f.getKey().equals(ID_KEY) && f.getValue().column() != null) {
                         out.putIfAbsent(f.getKey(), new Field(f.getKey(), prefix + f.getValue().column(), null, false,
                                 false, null, null, null, null, null));
+                        // メソッドの名前から作るクエリ（findByDimWidth）は、外側のフィールドの名前を付けて書く
+                        String path = name + Character.toUpperCase(f.getKey().charAt(0)) + f.getKey().substring(1);
+                        out.putIfAbsent(path, new Field(path, prefix + f.getValue().column(), null, false, false, null,
+                                null, null, null, null));
                         columns.add(prefix + f.getValue().column());
                     }
                 }
@@ -541,6 +561,12 @@ public final class JpaEntities {
                 cur = parent(cur).orElse(null)) {
             chain.add(cur);
         }
+        for (JavaSources.TypeLocation p : chain.subList(1, chain.size())) {
+            if (annotation(p.type().getAnnotations(), "Entity").isPresent()) {
+                allChildren.computeIfAbsent(JavaMapperReader.namespace(p.unit(), p.type()).replace('$', '.'),
+                        k -> new java.util.LinkedHashSet<>()).add(className);
+            }
+        }
         boolean joined = strategy(chain, "JOINED");
         if (joined || strategy(chain, "TABLE_PER_CLASS")) {
             for (JavaSources.TypeLocation p : chain.subList(1, chain.size())) {
@@ -604,6 +630,26 @@ public final class JpaEntities {
         return List.copyOf(out);
     }
 
+    /** 親のエンティティに無いフィールドを持つ子のエンティティ（TREAT(a AS Savings).rate の Savings）。無ければ null */
+    public Entity childWithField(Entity e, String name) {
+        for (String child : allChildren.getOrDefault(e.className(), Set.of())) {
+            Entity c = byClass.get(child);
+            if (c != null && c.field(name) != null) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    /** 副問い合わせを書いた @Formula のフィールドがあることを知らせる注意。無ければ null */
+    public String formulaNote(Entity e) {
+        List<String> names = e.fields().values().stream()
+                .filter(f -> formulas.getOrDefault(f, "").toLowerCase(Locale.ROOT).contains("select"))
+                .map(Field::name).distinct().toList();
+        return names.isEmpty() ? null : "エンティティ " + e.entityName() + " の @Formula のフィールド（"
+                + String.join("、", names) + "）は、読むときに副問い合わせを実行します。そのテーブルと列は入っていません。";
+    }
+
     /** 継承の TABLE_PER_CLASS の親のエンティティで、入っていない子のテーブルを知らせる注意。子が無ければ null */
     public String unionNote(Entity e) {
         List<String> tables = unionChildren.getOrDefault(e.className(), Set.of()).stream().map(byClass::get)
@@ -664,6 +710,18 @@ public final class JpaEntities {
         }
         parent(loc).ifPresent(p -> collectFields(p, out, seen, propertyAccess));
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(loc.unit(), loc.type(), null);
+        // クラスに書いた @AttributeOverride は、親クラスから受け継いだフィールドの列の名前を変える
+        override(out, overrides(loc.type().getAnnotations(), ctx));
+        if (loc.type() instanceof com.github.javaparser.ast.body.RecordDeclaration record) {
+            // レコードで書いた @Embeddable
+            for (com.github.javaparser.ast.body.Parameter p : record.getParameters()) {
+                if (annotation(p.getAnnotations(), "Transient").isEmpty()) {
+                    Field f = field(p.getAnnotations(), p.getNameAsString(), p.getType(), loc.unit(), ctx);
+                    declaredIn.put(f, loc.type());
+                    put(out, f, p.getAnnotations());
+                }
+            }
+        }
         Boolean declared = declaredAccess(loc.type());
         if (declared != null ? declared : propertyAccess) {
             for (MethodDeclaration m : loc.type().getMethods()) {
@@ -689,8 +747,79 @@ public final class JpaEntities {
         }
     }
 
-    private static void put(Map<String, Field> out, Field f, List<AnnotationExpr> anns) {
+    /** @AttributeOverride と @AttributeOverrides に書いた、フィールドの名前と列の名前 */
+    private Map<String, String> overrides(List<AnnotationExpr> anns, ExprEvaluator.Ctx ctx) {
+        List<AnnotationExpr> list = new ArrayList<>();
+        annotation(anns, "AttributeOverrides").flatMap(a -> JavaMapperReader.member(a, "value")).ifPresent(v -> {
+            if (v instanceof ArrayInitializerExpr arr) {
+                arr.getValues().stream().filter(x -> x instanceof AnnotationExpr).forEach(x -> list.add((AnnotationExpr) x));
+            } else if (v instanceof AnnotationExpr one) {
+                list.add(one);
+            }
+        });
+        anns.stream().filter(a -> a.getName().getIdentifier().equals("AttributeOverride")).forEach(list::add);
+        Map<String, String> out = new LinkedHashMap<>();
+        for (AnnotationExpr a : list) {
+            String name = JavaMapperReader.member(a, "name").map(e -> evaluator.eval(e, ctx)).orElse("");
+            JavaMapperReader.member(a, "column").filter(c -> c instanceof AnnotationExpr)
+                    .flatMap(c -> JavaMapperReader.member((AnnotationExpr) c, "name"))
+                    .map(e -> unquote(evaluator.eval(e, ctx))).filter(c -> !c.isBlank() && !name.isBlank())
+                    .ifPresent(c -> out.put(name, c));
+        }
+        return out;
+    }
+
+    /** フィールドの列の名前を、@AttributeOverride に書いたものに変える。a.b は、埋め込みのフィールド a の中の b を変える */
+    private void override(Map<String, Field> fields, Map<String, String> columns) {
+        columns.forEach((path, column) -> {
+            int dot = path.indexOf('.');
+            Field f = fields.get(dot < 0 ? path : path.substring(0, dot));
+            if (f == null) {
+                return;
+            }
+            if (dot >= 0) {
+                if (f.embedded()) {
+                    Map<String, String> inner = new LinkedHashMap<>(embeddedOverrides.getOrDefault(f, Map.of()));
+                    inner.put(path.substring(dot + 1), column);
+                    embeddedOverrides.put(f, inner);
+                }
+                return;
+            }
+            if (f.column() == null) {
+                return;
+            }
+            Field changed = new Field(f.name(), column, f.target(), f.collection(), f.embedded(), f.mappedBy(),
+                    f.joinTable(), f.joinColumn(), f.inverseJoinColumn(), f.targetColumn());
+            for (Set<Field> marks : List.of(idFields, notInserted, notUpdated)) {
+                if (marks.contains(f)) {
+                    marks.add(changed);
+                }
+            }
+            if (declaredIn.containsKey(f)) {
+                declaredIn.put(changed, declaredIn.get(f));
+            }
+            if (fieldTables.containsKey(f)) {
+                fieldTables.put(changed, fieldTables.get(f));
+            }
+            fields.replaceAll((k, v) -> v == f ? changed : v);
+        });
+    }
+
+    private void put(Map<String, Field> out, Field f, List<AnnotationExpr> anns) {
         out.put(f.name(), f);
+        if (annotation(anns, "Id").isPresent()) {
+            idFields.add(f);
+        }
+        for (String name : List.of("Column", "JoinColumn")) {
+            annotation(anns, name).ifPresent(a -> {
+                if (JavaMapperReader.member(a, "insertable").map(e -> e.toString().equals("false")).orElse(false)) {
+                    notInserted.add(f);
+                }
+                if (JavaMapperReader.member(a, "updatable").map(e -> e.toString().equals("false")).orElse(false)) {
+                    notUpdated.add(f);
+                }
+            });
+        }
         if (annotation(anns, "Id").isPresent() || annotation(anns, "EmbeddedId").isPresent()) {
             out.put(ID_KEY, f);
         }
@@ -775,13 +904,25 @@ public final class JpaEntities {
         String elementType = elementType(type);
         boolean collection = elementType != null;
         String typeName = collection ? elementType : stripGenerics(type.asString());
-        if (!embedded && relation == null && parts.containsKey(qualify(typeName, unit, parts.keySet()))) {
+        if (!embedded && relation == null && annotation(anns, "ElementCollection").isEmpty()
+                && parts.containsKey(qualify(typeName, unit, parts.keySet()))) {
             // @Embedded を付けなくても、@Embeddable のクラスの型のフィールドは埋め込みになる
             embedded = true;
         }
         if (embedded) {
-            return new Field(name, null, qualify(typeName, unit, parts.keySet()), false, true, null, null, null, null,
-                    null);
+            Field f = new Field(name, null, qualify(typeName, unit, parts.keySet()), false, true, null, null, null,
+                    null, null);
+            Map<String, String> overrides = overrides(anns, ctx);
+            if (!overrides.isEmpty()) {
+                embeddedOverrides.put(f, overrides);
+            }
+            return f;
+        }
+        Optional<AnnotationExpr> formula = annotation(anns, "Formula");
+        if (formula.isPresent()) {
+            Field f = new Field(name, null, null, false, false, null, null, null, null, null);
+            formulas.put(f, JavaMapperReader.member(formula.get(), "value").map(e -> evaluator.eval(e, ctx)).orElse(""));
+            return f;
         }
         if (relation == null && collection && annotation(anns, "ElementCollection").isPresent()) {
             // 要素のコレクションは、@CollectionTable のテーブル（書かなければ「エンティティ名_フィールド名」）に入る
@@ -899,16 +1040,39 @@ public final class JpaEntities {
                 f.joinColumn() != null));
     }
 
-    /** 主キーの列。主キーが分からないときと、@EmbeddedId のときは id にする */
-    public static String idColumn(Entity e) {
-        if (e == null || e.idField() == null) {
-            return "id";
+    /**
+     * @ElementCollection の値のテーブルを、エンティティと同じに JPQL で結合するためのもの。値の列（@Embeddable なら
+     * その列）をフィールドにし、基本の型の値の列は、値そのものを表す主キーにする。@ElementCollection でなければ null
+     */
+    public Entity elementEntity(Entity owning, Field f) {
+        JoinTable t = elementCollectionTable(owning, f).orElse(null);
+        if (t == null) {
+            return null;
         }
-        Field id = e.idField();
-        return id.column() != null ? id.column() : "id";
+        return elementEntities.computeIfAbsent(owning.className() + "#" + f.name(), k -> {
+            Map<String, Field> fields = new LinkedHashMap<>();
+            if (t.otherColumn() != null) {
+                fields.put(ID_KEY, new Field(f.name(), t.otherColumn(), null, false, false, null, null, null, null, null));
+            } else {
+                fields.putAll(embeddedFields(new Field(f.name(), null, f.target(), false, true, null, null, null, null,
+                        null)));
+            }
+            return new Entity(k, f.name(), t.table(), true, fields, owning.file(), false, List.of());
+        });
     }
 
-    /** 主キーの列のすべて。@EmbeddedId では埋め込みのクラスの列を並べる */
+    /** @ElementCollection の値のテーブルを結合するための関連。値のテーブルの持ち主を指す列で結ぶ */
+    public Field elementRelation(Entity owning, Field f) {
+        return new Field(f.name(), null, f.target(), true, false, null, null, null, null,
+                elementCollectionTable(owning, f).map(JoinTable::owningColumn).orElse(null));
+    }
+
+    /** 主キーの列。複合の主キーでは 1 つめの列。主キーが分からないときは id にする */
+    public String idColumn(Entity e) {
+        return e == null ? "id" : idColumns(e).get(0);
+    }
+
+    /** 主キーの列のすべて。@EmbeddedId では埋め込みのクラスの列を、@IdClass では @Id を付けたフィールドの列を並べる */
     public List<String> idColumns(Entity e) {
         Field id = e.idField();
         if (id != null && e.relational() && compositeIds.containsKey(id.target())) {
@@ -920,7 +1084,32 @@ public final class JpaEntities {
                 return out;
             }
         }
-        return List.of(idColumn(e));
+        List<String> several = new ArrayList<>();
+        for (Map.Entry<String, Field> f : e.fields().entrySet()) {
+            if (!f.getKey().equals(ID_KEY) && idFields.contains(f.getValue()) && f.getValue().column() != null
+                    && !several.contains(f.getValue().column())) {
+                several.add(f.getValue().column());
+            }
+        }
+        if (several.size() > 1) {
+            return several;
+        }
+        return List.of(id != null && id.column() != null ? id.column() : "id");
+    }
+
+    /**
+     * save の INSERT か UPDATE で書かない列。@Column か @JoinColumn に insertable = false か updatable = false を書いた
+     * フィールドだけが使う列
+     */
+    public Set<String> readOnlyColumns(Entity e, boolean insert) {
+        Set<Field> marks = insert ? notInserted : notUpdated;
+        Set<String> out = new java.util.HashSet<>();
+        Set<String> written = new java.util.HashSet<>();
+        for (Field f : e.fields().values()) {
+            (marks.contains(f) ? out : written).addAll(columns(Map.of(f.name(), f)));
+        }
+        out.removeAll(written);
+        return out;
     }
 
     /**
@@ -991,6 +1180,7 @@ public final class JpaEntities {
         Map<String, Field> out = new LinkedHashMap<>();
         collectFields(loc, out, new java.util.HashSet<>());
         out.remove(ID_KEY);
+        override(out, embeddedOverrides.getOrDefault(f, Map.of()));
         return out;
     }
 

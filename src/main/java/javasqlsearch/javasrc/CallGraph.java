@@ -362,11 +362,16 @@ public final class CallGraph {
                 }
             }
         }
+        // 木を作り終えたら、ファイルを読む部品を手放す
+        g.memberTypes = null;
         g.resolve(raw);
         return g;
     }
 
     // ---- ファイルを読む ----
+
+    /** ほかのファイルに書いた型のメンバーの型。木を作るあいだだけ使う */
+    private MemberTypes memberTypes;
 
     private void read(JavaSources sources, Path file, CompilationUnit unit, Set<String> projectNames,
                       List<RawCall> raw) {
@@ -482,6 +487,10 @@ public final class CallGraph {
         Declarations declarations = new Declarations(true);
         declarations.classTypedMethods(classTyped);
         declarations.valueTypedMethods(valueTyped);
+        if (memberTypes == null) {
+            memberTypes = new MemberTypes(sources);
+        }
+        declarations.members(memberTypes);
         for (MethodCallExpr call : unit.findAll(MethodCallExpr.class)) {
             // (admin ? adminMapper : userMapper).find() と switch 式は、値になりうるすべての式の型のメソッドを呼ぶものとする
             List<Expression> scopes = call.getScope().map(Declarations::alternatives)

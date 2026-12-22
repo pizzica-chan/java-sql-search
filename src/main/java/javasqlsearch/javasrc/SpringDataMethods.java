@@ -151,9 +151,11 @@ public final class SpringDataMethods {
                         cols.add(0, id);
                     }
                 }
-                List<String> sets = cols.stream().filter(c -> !ids.contains(c)).map(c -> c + " = ?").toList();
-                sqls.add("INSERT INTO " + t + " (" + String.join(", ", cols) + ") VALUES ("
-                        + String.join(", ", cols.stream().map(c -> "?").toList()) + ")");
+                Set<String> fixed = entities.readOnlyColumns(e, false);
+                List<String> sets = cols.stream().filter(c -> !ids.contains(c) && !fixed.contains(c))
+                        .map(c -> c + " = ?").toList();
+                Set<String> skipped = entities.readOnlyColumns(e, true);
+                sqls.add(insert(t, cols.stream().filter(c -> ids.contains(c) || !skipped.contains(c)).toList()));
                 if (!sets.isEmpty()) {
                     sqls.add("UPDATE " + t + " SET " + String.join(", ", sets) + " WHERE " + byId);
                 }
@@ -251,7 +253,7 @@ public final class SpringDataMethods {
                 return null;
             }
         }
-        for (String note : new String[] {entities.tableNote(e), entities.unionNote(e)}) {
+        for (String note : new String[] {entities.tableNote(e), entities.unionNote(e), entities.formulaNote(e)}) {
             if (note != null) {
                 notes.add(note);
             }
@@ -378,6 +380,14 @@ public final class SpringDataMethods {
                 + String.join(", ", cols.stream().map(c -> "?").toList()) + ")";
     }
 
+    /** エンティティを 1 件ずつ削除するときに、結合のテーブルと要素のコレクションのテーブルでも実行する SQL */
+    static Query deletesWithEntity(JpaEntities.Entity e, JpaEntities entities) {
+        List<String> sqls = new ArrayList<>();
+        List<String> notes = new ArrayList<>();
+        joinTables(e, entities, sqls, notes, false);
+        return new Query(sqls, notes);
+    }
+
     /** 多対多の関連を持つ側のエンティティで、結合のテーブルにも行を作るか削除する */
     /** @ElementCollection の値のテーブルを読む SQL。Hibernate は、要素のコレクションを初めて使うときに読む */
     private static void elementSelects(JpaEntities.Entity e, JpaEntities entities, List<String> sqls, List<String> notes) {
@@ -423,7 +433,7 @@ public final class SpringDataMethods {
                 // 片方向の OneToMany に @JoinColumn を書くと、関連先のテーブルの外部キーの列を書き換える
                 String table = other.table();
                 String col = field.targetColumn();
-                sqls.add(save ? "UPDATE " + table + " SET " + col + " = ? WHERE " + JpaEntities.idColumn(other) + " = ?"
+                sqls.add(save ? "UPDATE " + table + " SET " + col + " = ? WHERE " + entities.idColumn(other) + " = ?"
                         : "UPDATE " + table + " SET " + col + " = NULL WHERE " + col + " = ?");
                 notes.add("関連 " + field.name() + " の関連先のテーブル " + table + " の外部キーの列 " + col + " も"
                         + (save ? "書き換えます。" : "空にします。"));

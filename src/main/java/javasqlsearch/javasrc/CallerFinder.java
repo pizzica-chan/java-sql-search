@@ -781,6 +781,7 @@ public final class CallerFinder {
         }
         declarations.classTypedMethods(classTyped);
         declarations.valueTypedMethods(valueTyped);
+        declarations.members(new MemberTypes(sources));
         int count = 0;
         // mapper の名前が出てこないが、親クラスのフィールドの mapper を使うかもしれないファイル
         List<Path> subclassCandidates = new ArrayList<>();

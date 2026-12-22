@@ -729,14 +729,28 @@ public final class JpaQueryReader {
         List<String> notes = new ArrayList<>();
         notes.add("メソッドの名前から " + store.label() + " が作るクエリを、JPQL（" + jpql + "）にしてから SQL に置き換えました。"
                 + store.label() + " が実際に作る SQL とは、書き方が違うことがあります。");
+        List<String> more = List.of();
         if (store == SpringDataStores.Store.JPA && (id.startsWith("delete") || id.startsWith("remove"))) {
-            notes.add("Spring Data JPA は、条件に合うエンティティを読んでから 1 件ずつ削除します。");
+            notes.add("Spring Data JPA は、条件に合うエンティティを読んでから 1 件ずつ削除します。"
+                    + "cascade を書いた関連のエンティティの削除は入っていません。");
+            SpringDataMethods.Query deletes = SpringDataMethods.deletesWithEntity(entity, entities);
+            more = deletes.sqls();
+            notes.addAll(deletes.notes());
         }
         if (jpql.contains(DerivedQuery.VECTOR_DISTANCE + "(")) {
             notes.add("Near と Within のベクトル検索の条件は、" + DerivedQuery.VECTOR_DISTANCE + " という関数で書きました。"
                     + "実際の関数（cosine_distance など）は、Score の型とデータベースで決まります。");
         }
-        return statement(file, namespace, id, jpql, false, null, entity, start, end, raw, notes, true);
+        ResolvedStatement s = statement(file, namespace, id, jpql, false, null, entity, start, end, raw, notes, true);
+        if (more.isEmpty()) {
+            return s;
+        }
+        List<String> variants = new ArrayList<>(s.resolved().variants());
+        variants.addAll(more);
+        String display = SqlText.format(String.join(";\n\n", variants));
+        return new ResolvedStatement(s.file(), s.relativePath(), s.namespace(), s.id(), s.type(), s.databaseId(),
+                s.source(), s.startLine(), s.endLine(), new SqlResolver.Resolved(display, display, variants), s.raw(),
+                s.notes());
     }
 
     /** 同じ名前のメソッドの文を 1 つにまとめる。SQL が違えば、両方の SQL を文の SQL にする */

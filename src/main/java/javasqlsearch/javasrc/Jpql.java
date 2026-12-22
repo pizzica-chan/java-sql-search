@@ -32,6 +32,12 @@ public final class Jpql {
             "EXISTS", "ALL", "ANY", "SOME", "CASE", "WHEN", "THEN", "ELSE", "END", "ASC", "DESC", "UNION", "LIMIT",
             "OFFSET", "INTERSECT", "EXCEPT", "INSERT", "INTO", "VALUES", "FULL", "TRUE", "FALSE");
 
+    private static final java.util.regex.Pattern TREAT = java.util.regex.Pattern.compile(
+            "(?i)\\bTREAT\\s*\\(\\s*([\\w$.]+)\\s+AS\\s+[\\w$.]+\\s*\\)");
+    /** パッケージから書いた enum の定数（com.example.Status.OPEN） */
+    private static final java.util.regex.Pattern ENUM_CONSTANT = java.util.regex.Pattern.compile(
+            "(?:[a-z_][\\w$]*\\.)+(?:[A-Z][\\w$]*\\.)+([A-Z][A-Z0-9_$]*)");
+
     /** 置き換えた結果 */
     public record Result(String sql, List<String> notes) {
     }
@@ -117,6 +123,8 @@ public final class Jpql {
     public static Result toSql(JpaEntities entities, String jpql, JpaEntities.Entity preferred,
                                java.nio.file.Path near, boolean outerImplicitJoins) {
         String text = jpql.replaceAll("[:?]#\\{(?:[^{}]|\\{[^{}]*\\})*\\}", "?");
+        // TREAT(a AS Savings).rate は a.rate にし、子のエンティティのフィールドは path で探す
+        text = TREAT.matcher(text).replaceAll("$1");
         // 埋め込みのフィールドの結合（JOIN c.billing cb）は、別名を元のパスに戻してから置き換える
         for (int round = 0; round < 5; round++) {
             String inlined = new Jpql(entities, text, preferred, near, outerImplicitJoins).inlineEmbeddedJoin();
@@ -380,8 +388,8 @@ public final class Jpql {
                 + " WHERE " + jt + "." + ownerColumn + " = " + ownerAlias + "." + idColumn(owner) + ")";
     }
 
-    private static String idColumn(JpaEntities.Entity e) {
-        return JpaEntities.idColumn(e);
+    private String idColumn(JpaEntities.Entity e) {
+        return entities.idColumn(e);
     }
 
     /** 語（別名.フィールド、別名だけ、別名の無いエンティティのフィールド）を置き換える */
@@ -401,6 +409,11 @@ public final class Jpql {
                 return bareSelect ? allColumns(item) : item.alias + "." + idColumn(item.entity);
             }
             return path(item.alias, item, item.entity, parts, 1);
+        }
+        java.util.regex.Matcher constant = ENUM_CONSTANT.matcher(text);
+        if (constant.matches() && !followedBy(index, "(")) {
+            // テーブルの列と読まないように、値の文字列にする
+            return "'" + constant.group(1) + "'";
         }
         if (!KEYWORDS.contains(t.upper()) && !followedBy(index, "(") && !precededByDot(index)) {
             Item bare = unaliasedItem(index, parts);
@@ -446,6 +459,13 @@ public final class Jpql {
             boolean last = i == parts.length - 1;
             JpaEntities.Field f = embedded != null ? embedded.get(name) : cur.field(name);
             String table = f == null || entities.tableOf(f) == null ? embeddedTable : entities.tableOf(f);
+            JpaEntities.Entity child = f == null && embedded == null ? entities.childWithField(cur, name) : null;
+            if (child != null) {
+                // 子のエンティティのフィールド。JOINED なら、子のテーブルを結合してその列にする
+                f = child.field(name);
+                table = entities.tableOf(f) != null ? entities.tableOf(f) : child.table();
+                table = table.equals(cur.table()) ? null : table;
+            }
             if (f == null) {
                 JpaEntities.Field id = embedded == null ? cur.idField() : null;
                 String column = id != null && id.name().equals(name) && id.column() != null ? id.column()
@@ -478,11 +498,31 @@ public final class Jpql {
             embedded = null;
             embeddedTable = null;
             if (!f.relation()) {
+                if (f.column() == null && !f.collection()) {
+                    notes.add("@Formula のフィールド " + name + " は SQL の式なので、その式のテーブルと列は入っていません。");
+                    return curAlias + "." + idColumn(cur);
+                }
                 if (f.column() == null) {
                     notes.add("要素のコレクション " + name + " は別のテーブルに入るので、そのテーブルと列は入っていません。");
                     return curAlias + "." + idColumn(cur);
                 }
                 return join(tableAlias(owner, curAlias, cur, table), f.column(), parts, i + 1);
+            }
+            JpaEntities.Entity elements = entities.elementEntity(cur, f);
+            if (elements != null) {
+                if (!select && owner == items.get(0)) {
+                    notes.add("UPDATE と DELETE で使う要素のコレクション " + name + " のテーブル " + elements.table()
+                            + " は入っていません。");
+                    return curAlias + "." + idColumn(cur);
+                }
+                // 要素のコレクションの値のテーブルを結合する
+                curAlias = implicitJoin(owner, curAlias, cur, entities.elementRelation(cur, f), table, elements);
+                cur = elements;
+                if (last) {
+                    return curAlias + "." + (cur.idField() != null ? idColumn(cur)
+                            : entities.elementRelation(entity, f).targetColumn());
+                }
+                continue;
             }
             JpaEntities.Entity target = entities.byClass(f.target());
             if (last) {
@@ -723,6 +763,15 @@ public final class Jpql {
                     cur = f.relation() ? entities.byClass(f.target()) : null;
                 }
             }
+            JpaEntities.Entity elements = f != null && direct ? entities.elementEntity(owner.entity, f) : null;
+            if (elements != null) {
+                item.owner = owner.entity;
+                item.ownerAlias = owner.alias;
+                item.relation = entities.elementRelation(owner.entity, f);
+                item.relationTable = table;
+                item.entity = elements;
+                return;
+            }
             if (f != null && f.relation() && entities.byClass(f.target()) != null && direct) {
                 item.owner = owner.entity;
                 item.ownerAlias = owner.alias;
@@ -752,9 +801,11 @@ public final class Jpql {
         if (note != null) {
             notes.add(note);
         }
-        String union = e == null ? null : entities.unionNote(e);
-        if (union != null) {
-            notes.add(union);
+        for (String extra : e == null ? new String[0]
+                : new String[] {entities.unionNote(e), entities.formulaNote(e)}) {
+            if (extra != null) {
+                notes.add(extra);
+            }
         }
         return e;
     }

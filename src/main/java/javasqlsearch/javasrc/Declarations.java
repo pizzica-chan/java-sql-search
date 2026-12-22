@@ -1,6 +1,7 @@
 package javasqlsearch.javasrc;
 
 import com.github.javaparser.Position;
+import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.CallableDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
@@ -66,6 +67,13 @@ final class Declarations {
 
     Declarations() {
         this(false);
+    }
+
+    /** ほかのファイルに書いた型のメンバーの型。渡さなければ、同じファイルの型だけから決める */
+    private MemberTypes members;
+
+    void members(MemberTypes members) {
+        this.members = members;
     }
 
     Declarations(boolean preferCreatedType) {
@@ -374,7 +382,9 @@ final class Declarations {
                 return typeName(r.getParameter(index).getType());
             }
         }
-        return null;
+        Type t = members == null ? null
+                : p.findCompilationUnit().map(u -> members.component(u, c, index)).orElse(null);
+        return t == null ? null : typeName(t);
     }
 
     /**
@@ -751,6 +761,28 @@ final class Declarations {
         return types.getOrDefault(name, List.of());
     }
 
+    /** 長くつないだ呼び出し（a.b().c().d()...）は、内側から順に型を決めて覚える。深さの上限に掛からず、たどり直しもしない */
+    private void innerFirst(Expression e) {
+        List<Expression> chain = new ArrayList<>();
+        for (Expression x = e instanceof MethodCallExpr m ? m.getScope().orElse(null) : null;
+                x instanceof MethodCallExpr m && !exprTypes.containsKey(x); x = m.getScope().orElse(null)) {
+            chain.add(x);
+        }
+        if (chain.size() < MAX_EXPR_DEPTH / 2) {
+            return;
+        }
+        exprDepth++;
+        try {
+            for (int i = chain.size() - 1; i >= 0; i--) {
+                exprCut = false;
+                exprType(chain.get(i));
+            }
+        } finally {
+            exprDepth--;
+        }
+        exprCut = false;
+    }
+
     /** 覚えた型があればそれを返し、無ければ深さの上限を確かめてから決める */
     private Type remember(Expression e, Map<Expression, Optional<Type>> known,
                           java.util.function.Function<Expression, Type> decide) {
@@ -764,6 +796,7 @@ final class Declarations {
         }
         if (exprDepth == 0) {
             exprCut = false;
+            innerFirst(e);
         }
         exprDepth++;
         try {
@@ -802,6 +835,12 @@ final class Declarations {
             Type held = heldType(m);
             return held != null ? held : memberType(m);
         }
+        if (e instanceof FieldAccessExpr f && !(f.getScope() instanceof ThisExpr)) {
+            // ほかのオブジェクトのフィールド（holder.mappers）
+            ClassOrInterfaceType owner = members == null ? null : ownerType(f.getScope());
+            return owner == null ? null : f.findCompilationUnit()
+                    .map(u -> members.field(u, owner, f.getNameAsString())).orElse(null);
+        }
         return declaredTypeNode(e);
     }
 
@@ -837,9 +876,19 @@ final class Declarations {
         return name.equals("getOrDefault") || !ELEMENT_GETTERS.contains(name) ? null : elementType(scope);
     }
 
-    /** 同じファイルに書いたクラスのメソッドの戻り値か、レコードの成分の型。分からなければ null */
+    /** メソッドかフィールドを持つ側の式の型。宣言の無い大文字で始まる名前は、クラスの名前（Holder.of() の Holder）とする */
+    private ClassOrInterfaceType ownerType(Expression scope) {
+        Type t = exprType(scope);
+        if (t == null && scope instanceof NameExpr n && Character.isUpperCase(n.getNameAsString().charAt(0))) {
+            return new ClassOrInterfaceType(null, n.getNameAsString());
+        }
+        return t instanceof ClassOrInterfaceType c ? c : null;
+    }
+
+    /** メソッドの戻り値か、レコードの成分の型。同じファイルに無ければ、ほかのファイルの型から探す。分からなければ null */
     private Type memberType(MethodCallExpr m) {
         List<TypeDeclaration<?>> owners = new ArrayList<>();
+        ClassOrInterfaceType called = null;
         Expression scope = m.getScope().orElse(null);
         if (scope == null || scope instanceof ThisExpr) {
             for (Node n = m; n != null; n = n.getParentNode().orElse(null)) {
@@ -847,8 +896,11 @@ final class Declarations {
                     owners.add(t);
                 }
             }
-        } else if (exprType(scope) instanceof ClassOrInterfaceType c) {
-            owners.addAll(typesInFile(m, c.getNameAsString()));
+        } else {
+            called = ownerType(scope);
+            if (called != null && called.getNameWithScope().indexOf('.') < 0) {
+                owners.addAll(typesInFile(m, called.getNameAsString()));
+            }
         }
         for (TypeDeclaration<?> t : owners) {
             for (com.github.javaparser.ast.body.MethodDeclaration d : t.getMethodsByName(m.getNameAsString())) {
@@ -865,6 +917,28 @@ final class Declarations {
                 for (Parameter p : r.getParameters()) {
                     if (p.getNameAsString().equals(m.getNameAsString())) {
                         return p.getType();
+                    }
+                }
+            }
+        }
+        if (members == null || called == null && owners.isEmpty()) {
+            return null;
+        }
+        CompilationUnit unit = m.findCompilationUnit().orElse(null);
+        if (unit == null) {
+            return null;
+        }
+        if (called != null && owners.isEmpty()) {
+            return members.method(unit, called, m.getNameAsString(), m.getArguments().size());
+        }
+        // 継承した型のメソッド
+        for (TypeDeclaration<?> t : owners) {
+            if (t instanceof com.github.javaparser.ast.body.ClassOrInterfaceDeclaration c) {
+                for (ClassOrInterfaceType s : java.util.stream.Stream.concat(c.getExtendedTypes().stream(),
+                        c.getImplementedTypes().stream()).toList()) {
+                    Type found = members.method(unit, s, m.getNameAsString(), m.getArguments().size());
+                    if (found != null) {
+                        return found;
                     }
                 }
             }
@@ -898,8 +972,18 @@ final class Declarations {
                     return first instanceof LambdaExpr l ? bodyType(l) : null;
                 }
             }
-            if (SAME_ELEMENT.contains(name)) {
+            if (SAME_ELEMENT.contains(name) || name.equals("collect") && first != null
+                    && first.toString().matches("(?:Collectors\\.)?to(?:Unmodifiable)?(?:List|Set)\\(\\)")) {
                 return elementType(scope);
+            }
+            if (name.equals("flatMap") || name.equals("thenCompose")) {
+                // flatMap(h -> h.getAll().stream()) と flatMap(List::stream)
+                if (first instanceof LambdaExpr l) {
+                    return l.getExpressionBody().map(this::elementType).orElse(null);
+                }
+                List<Type> inner = typeArguments(elementType(scope));
+                return first instanceof com.github.javaparser.ast.expr.MethodReferenceExpr ref
+                        && ref.getIdentifier().equals("stream") && inner.size() == 1 ? inner.get(0) : null;
             }
             if (name.equals("values") || name.equals("keySet") || name.equals("entrySet")) {
                 List<Type> args = typeArguments(exprType(scope));
@@ -953,7 +1037,7 @@ final class Declarations {
                 }
             }
         }
-        return null;
+        return members == null ? null : ref.findCompilationUnit().map(u -> members.method(u, c, name, 0)).orElse(null);
     }
 
     /**
@@ -1022,7 +1106,7 @@ final class Declarations {
     }
 
     /** 型引数。? extends X は X にする */
-    private static List<Type> typeArguments(Type t) {
+    static List<Type> typeArguments(Type t) {
         if (!(t instanceof ClassOrInterfaceType c) || c.getTypeArguments().isEmpty()) {
             return List.of();
         }

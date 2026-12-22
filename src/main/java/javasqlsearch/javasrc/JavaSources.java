@@ -190,6 +190,11 @@ public final class JavaSources {
      * パッケージの無いファイルでは、読み込んだフォルダの直下のファイルだけを見る
      */
     public boolean hasTypeFile(String pkg, String simpleName) {
+        return typeFile(pkg, simpleName) != null;
+    }
+
+    /** パッケージのフォルダにある、その単純名のファイル。{@link #hasTypeFile} と同じ決まりで探す。無ければ null */
+    Path typeFile(String pkg, String simpleName) {
         String dir = pkg.replace('.', '/');
         for (Path f : bySimpleName.getOrDefault(simpleName, List.of())) {
             Path parent = f.getParent();
@@ -197,10 +202,10 @@ public final class JavaSources {
             // javac はフォルダの名前を確かめないので、「example.app/model」のように「.」を含むフォルダも同じに扱う
             rel = rel.replace('.', '/');
             if (pkg.isEmpty() ? rel.isEmpty() : rel.equals(dir) || rel.endsWith("/" + dir)) {
-                return true;
+                return f;
             }
         }
-        return false;
+        return null;
     }
 
     /** 単純名でクラスを探す。同じ名前のクラスが複数あるときは、パッケージ名が近いものを優先する。 */

@@ -1029,3 +1029,20 @@
   - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道の文と呼び出し元は、直す前と同じだった。芋道の読み込みの時間も変わらなかった
   - 直さないもの:
     - `(m = userMapper).find()`、`new Holder<>(userMapper).get().find()`、`holder.value.find()` で `value` の型が型変数のもの、`this.<UserMapper>bean().find()`。まれな書き方なので対応しない。後ろの 3 つは警告にも出ない
+
+## 2026-12-22 続きのセルフレビューとデバッグ（8a605c2）
+
+- 観点: ファイルをまたぐ呼び出しの漏れ、JPA と Spring Data JDBC の列の対応、画面の操作
+- 範囲: ほかのファイルのクラスから取り出した mapper の呼び出し（22 とおり）、JPA のクエリとエンティティの書き方（約 35 とおり）、Spring Data JDBC の埋め込み。画面は Edge で、条件を組み立てる画面との往復（16 とおり）、ソースの表示、2 つのタブでの読み込み直しを試した。影響範囲の入口の種類、CSV の中身、文字コードは対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 指摘 9 件。すべて直した。画面では誤りは見つからなかった
+  - `holder.getAll().get(0).find()` のように、ほかのファイルのメソッドが返す `List`、`Map`、`Optional` などから取り出した mapper の呼び出しを、警告なしに落としていた。22 とおりのうち 15 とおりで漏れていた。継承したメソッドと、Lombok が作る getter からも決める（`MemberTypes`、`Declarations`、`HeldValueCallsTest`）
+  - `@AttributeOverride` を読まず、埋め込みのフィールドと親クラスから受け継いだフィールドの列を、書き換える前の名前にしていた（`JpaEntities`、`JpaMappingVariantsTest`）
+  - `@ElementCollection` の要素が `@Embeddable` のクラスのとき、その列を持ち主のテーブルの列にしていた。`JOIN i.tags t` は、値のテーブルではなく `i.tags` というテーブルにしていた（`JpaEntities`、`Jpql`、`JpaMappingVariantsTest`）
+  - `deleteByName` のようなメソッドで、多対多の結合のテーブルと要素のコレクションのテーブルの削除が出ていなかった（`JpaQueryReader`、`SpringDataMethods`、`JpaMappingVariantsTest`）
+  - `@IdClass` の複合の主キーを、最後の 1 列だけにしていた（`JpaEntities`、`JpaMappingVariantsTest`）
+  - `@Formula` のフィールドを列として数え、`updatable = false` の列を UPDATE に入れていた（`JpaEntities`、`SpringDataMethods`、`JpaMappingVariantsTest`）
+  - `TREAT(p AS Card).brand` の列が出ず、`com.example.Status.OPEN` のような enum の定数を列にしていた（`Jpql`、`JpaMappingVariantsTest`）
+  - レコードで書いた `@Embeddable` の列を読んでいなかった（`JpaEntities`、`JpaMappingVariantsTest`）
+  - Spring Data JDBC で、埋め込みのフィールドを使う `findByDimWidth` の列に prefix が付かず、レコードの `@Transient` の成分を列にしていた（`JpaEntities`、`JpaMappingVariantsTest`）
+  - サンプル、RuoYi-Vue-Plus、芋道の結果と、spring-data-examples の文、テーブル、列、呼び出し元は、直す前と同じだった（2 件の注意の文だけが変わった）。芋道の読み込みは 95 秒から 91 秒で、変わらなかった

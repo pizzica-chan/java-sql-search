@@ -150,7 +150,8 @@ class JpaQueryTest {
         assertEquals("SELECT x.* FROM users x WHERE UPPER(x.city) = UPPER(?1) LIMIT 5",
                 sql(r, "findTop5ByAddressCityIgnoreCase"));
         assertEquals("users(R), departments(R)", tables(r, "countByDepartmentName"));
-        assertEquals("users(D)", tables(r, "deleteByDisplayNameIn"));
+        // 1 件ずつ削除するので、多対多の結合のテーブルの行も削除する
+        assertEquals("users(D), user_roles(D)", tables(r, "deleteByDisplayNameIn"));
         assertEquals("DELETE", statement(r, "r.UserRepository.deleteByDisplayNameIn").type());
         assertEquals("users(R)", tables(r, "existsByEmail"));
         assertTrue(r.statements().stream().noneMatch(s -> s.id().equals("helper")));

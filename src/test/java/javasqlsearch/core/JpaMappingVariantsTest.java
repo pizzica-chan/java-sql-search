@@ -1,0 +1,153 @@
+package javasqlsearch.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import javasqlsearch.model.LoadResult;
+import javasqlsearch.model.SqlStatement;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** エンティティの列の対応を変えるアノテーションと、要素のコレクション、複合の主キーを、実行する SQL と同じに読むことを確かめる */
+class JpaMappingVariantsTest {
+
+    @TempDir
+    Path dir;
+
+    private void write(String name, String text) throws Exception {
+        Path p = dir.resolve("d/" + name + ".java");
+        Files.createDirectories(p.getParent());
+        Files.writeString(p, "package d; import jakarta.persistence.*; import java.util.*;\n" + text,
+                StandardCharsets.UTF_8);
+    }
+
+    private static SqlStatement statement(LoadResult r, String id) {
+        return r.statements().stream().filter(s -> s.id().equals(id)).findFirst().orElseThrow();
+    }
+
+    private static void contains(LoadResult r, String id, String sql) {
+        assertTrue(statement(r, id).plainSql().replaceAll("\\s+", " ").contains(sql), statement(r, id).plainSql());
+    }
+
+    @Test
+    void attributeOverrides() throws Exception {
+        write("Base", "@MappedSuperclass public class Base { @Id protected Long id; protected String note; }");
+        write("Addr", "@Embeddable public record Addr(String city, @Column(name = \"zip_code\") String zip) { }");
+        write("Shop", """
+                @Entity @Table(name = "shops")
+                @AttributeOverrides({@AttributeOverride(name = "id", column = @Column(name = "shop_id")),
+                    @AttributeOverride(name = "note", column = @Column(name = "shop_note"))})
+                public class Shop extends Base {
+                    @Embedded @AttributeOverride(name = "city", column = @Column(name = "bill_city")) private Addr bill;
+                    @Embedded private Addr ship;
+                }
+                """);
+        write("R", """
+                public interface R extends org.springframework.data.jpa.repository.JpaRepository<Shop, Long> {
+                    List<Shop> findByBillCityAndShipCityAndNote(String a, String b, String c);
+                }
+                """);
+        write("S", "class S { R r; void f() { r.save(null); r.findById(1L); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        contains(r, "findByBillCityAndShipCityAndNote",
+                "WHERE x.bill_city = ?1 AND x.city = ?2 AND x.shop_note = ?3");
+        contains(r, "findById", "WHERE x.shop_id = ?");
+        contains(r, "save", "INSERT INTO shops (shop_id, shop_note, bill_city, zip_code, city)");
+    }
+
+    @Test
+    void elementCollectionsAreJoined() throws Exception {
+        write("Dim", "@Embeddable public class Dim { private int width; }");
+        write("Item", """
+                @Entity @Table(name = "items") public class Item { @Id private Long id; private String name;
+                    @ElementCollection @CollectionTable(name = "item_tags", joinColumns = @JoinColumn(name = "item_no"))
+                    @Column(name = "tag") private Set<String> tags;
+                    @ElementCollection @CollectionTable(name = "item_dims", joinColumns = @JoinColumn(name = "item_no"))
+                    private List<Dim> dims;
+                    @ManyToMany @JoinTable(name = "item_rel", joinColumns = @JoinColumn(name = "a"),
+                        inverseJoinColumns = @JoinColumn(name = "b")) private List<Item> related; }
+                """);
+        write("R", """
+                public interface R extends org.springframework.data.jpa.repository.JpaRepository<Item, Long> {
+                    @org.springframework.data.jpa.repository.Query("select i from Item i join i.tags t join i.dims d where t = ?1 and d.width > 1")
+                    List<Item> joined(String t);
+                    List<Item> findByTagsIn(List<String> t);
+                    List<Item> findByDimsWidth(int w);
+                    void deleteByName(String n);
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("items(R), item_tags(R), item_dims(R)", statement(r, "joined").tables());
+        contains(r, "joined", "join item_tags t ON t.item_no = i.id join item_dims d ON d.item_no = i.id "
+                + "where t.tag = ?1 and d.width > 1");
+        contains(r, "findByTagsIn", "LEFT JOIN item_tags x_tags ON x_tags.item_no = x.id WHERE x_tags.tag IN (?1)");
+        contains(r, "findByDimsWidth", "WHERE x_dims.width = ?1");
+        // 1 件ずつ削除するときは、要素のコレクションと結合のテーブルの行も消える
+        assertEquals("items(D), item_tags(D), item_dims(D), item_rel(D)", statement(r, "deleteByName").tables());
+    }
+
+    @Test
+    void compositeIdsAndReadOnlyColumns() throws Exception {
+        write("Line", """
+                @Entity @Table(name = "lines") @IdClass(LineId.class) public class Line { @Id private Long orderNo;
+                    @Id private int seq; private String memo; @Column(updatable = false) private String createdBy;
+                    @Column(name = "dept", insertable = false, updatable = false) private Long deptNo;
+                    @org.hibernate.annotations.Formula("(select count(*) from hist h)") private int histories;
+                    @Column(name = "viewed", insertable = false, updatable = false) private Long viewed;
+                    @ManyToOne @JoinColumn(name = "dept") private Line parent; }
+                """);
+        write("R", "public interface R extends org.springframework.data.repository.CrudRepository<Line, LineId> { }");
+        write("S", "class S { R r; void f() { r.save(null); r.findById(null); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        contains(r, "findById", "WHERE x.orderNo = ? AND x.seq = ?");
+        contains(r, "save", "INSERT INTO lines (orderNo, seq, memo, createdBy, dept) VALUES");
+        contains(r, "save", "UPDATE lines SET memo = ?, dept = ? WHERE orderNo = ? AND seq = ?");
+        assertTrue(statement(r, "findById").notes().stream().anyMatch(n -> n.contains("histories")),
+                statement(r, "findById").notes()::toString);
+    }
+
+    @Test
+    void treatAndEnumConstants() throws Exception {
+        write("Pay", "@Entity @Table(name = \"pays\") @Inheritance(strategy = InheritanceType.JOINED) "
+                + "public class Pay { @Id private Long id; private String state; }");
+        write("Card", "@Entity @Table(name = \"cards\") public class Card extends Pay { private String brand; }");
+        write("R", """
+                public interface R extends org.springframework.data.jpa.repository.JpaRepository<Pay, Long> {
+                    @org.springframework.data.jpa.repository.Query("select p.id from Pay p where treat(p as Card).brand = ?1 and p.state = d.State.OPEN")
+                    List<Long> cards(String b);
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("pays(R), cards(R)", statement(r, "cards").tables());
+        String columns = statement(r, "cards").analysis().columnsLabel();
+        assertTrue(columns.contains("cards.brand(WHERE)"), columns);
+        assertFalse(columns.contains("OPEN"), columns);
+    }
+
+    @Test
+    void springDataJdbcEmbeddedPrefix() throws Exception {
+        Files.createDirectories(dir.resolve("d"));
+        Files.writeString(dir.resolve("d/Bk.java"), """
+                package d;
+                import org.springframework.data.annotation.*;
+                import org.springframework.data.relational.core.mapping.*;
+                @Table("bk") public record Bk(@Id Long id, @Embedded.Nullable(prefix = "d_") Dim dim, @Transient int t) { }
+                """);
+        Files.writeString(dir.resolve("d/Dim.java"), "package d; public record Dim(int width) { }");
+        Files.writeString(dir.resolve("d/R.java"), """
+                package d;
+                public interface R extends org.springframework.data.repository.CrudRepository<Bk, Long> {
+                    @org.springframework.data.jdbc.repository.query.Query("select 1 from bk") int one();
+                    java.util.List<Bk> findByDimWidth(int w);
+                }
+                """);
+        write("S", "class S { R r; void f() { r.save(null); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        contains(r, "findByDimWidth", "WHERE x.d_width = ?1");
+        contains(r, "save", "INSERT INTO bk (id, d_width) VALUES");
+    }
+}

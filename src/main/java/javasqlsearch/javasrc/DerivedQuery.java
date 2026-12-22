@@ -210,6 +210,9 @@ final class DerivedQuery {
                 next = entities.embeddedFields(f);
             } else if (f.relation() && entities.byClass(f.target()) != null) {
                 next = entities.byClass(f.target()).fields();
+            } else if (f.collection() && !entities.embeddedFields(f).isEmpty()) {
+                // @ElementCollection の要素の、@Embeddable のクラスのフィールド
+                next = entities.embeddedFields(f);
             } else {
                 continue;
             }

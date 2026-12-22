@@ -101,4 +101,57 @@ class HeldValueCallsTest {
         assertEquals(1, warned.size(), r.warnings()::toString);
         assertTrue(warned.get(0).contains("1 か所") && warned.get(0).contains("A.java:5"), warned.get(0));
     }
+
+    /** ほかのファイルに書いたクラスのメソッド、フィールド、レコードの成分から取り出す書き方 */
+    private static final List<String> OTHER_FILES = List.of(
+            "hold.getAll().get(0).?;", "hold.byKey().get(\"x\").?;", "hold.opt().get().?;", "hold.pub.?;",
+            "for (var m : hold.getAll()) m.?;", "hold.opt().ifPresent(m -> m.?);",
+            "recs.stream().map(Rec::held).forEach(m -> m.?);", "recs.stream().map(r -> r.held()).forEach(m -> m.?);",
+            "if (o instanceof Rec(var m, var n)) m.?;", "for (var e : hold.byKey().entrySet()) e.getValue().?;",
+            "var l = hold.getAll(); l.get(0).?;", "Hold.of().getAll().get(0).?;",
+            "holds.stream().flatMap(h -> h.getAll().stream()).forEach(m -> m.?);",
+            "holds.stream().map(Hold::getAll).flatMap(List::stream).forEach(m -> m.?);",
+            "hold.getLombok().get(0).?;", "sub.inherited().get(0).?;", "result.getData().get(0).?;",
+            "hold.getAll().stream().filter(Objects::nonNull).collect(Collectors.toList()).get(0).?;");
+
+    @Test
+    void valuesHeldByOtherFiles() throws Exception {
+        int n = OTHER_FILES.size();
+        write("M.xml", "<mapper namespace=\"a.UserMapper\">" + IntStream.range(0, n).mapToObj(i -> "<select id=\"q" + i
+                + "\">SELECT 1 FROM t" + i + "</select>").collect(Collectors.joining()) + "</mapper>");
+        write("a/UserMapper.java", "package a; public interface UserMapper { " + IntStream.range(0, n)
+                .mapToObj(i -> "int q" + i + "(); ").collect(Collectors.joining()) + "}");
+        write("a/Svc.java", "package a; public class Svc { " + IntStream.range(0, n)
+                .mapToObj(i -> "int s" + i + "() { return 1; } ").collect(Collectors.joining()) + "}");
+        write("b/Result.java", "package b; public class Result<T> { private T data; public T getData() { return data; } }");
+        for (String[] v : new String[][] {{"m", "UserMapper", "q"}, {"s", "Svc", "s"}}) {
+            // 取り出す型は、入れ物を書いたファイルだけが import する
+            String pkg = "b." + v[0];
+            write("b/" + v[0] + "/Rec.java", "package " + pkg + "; import a.*; public record Rec(" + v[1] + " held, int n) { }");
+            write("b/" + v[0] + "/Base.java", "package " + pkg + "; import java.util.*; public class Base<T> { "
+                    + "public List<T> inherited() { return null; } }");
+            write("b/" + v[0] + "/Sub.java", "package " + pkg + "; import a." + v[1] + "; public class Sub extends Base<"
+                    + v[1] + "> { }");
+            write("b/" + v[0] + "/Hold.java", ("package " + pkg + "; import a.X; import java.util.*;\n"
+                    + "@lombok.Getter public class Hold { public X pub; private List<X> lombok;\n"
+                    + "  public List<X> getAll() { return null; } public Map<String, X> byKey() { return null; }\n"
+                    + "  public Optional<X> opt() { return null; } public static Hold of() { return null; } }")
+                    .replace("X", v[1]));
+            String cls = "User" + v[1];
+            write("c/" + cls + ".java", "package c; import " + pkg + ".*; import java.util.*; import java.util.stream.*;\n"
+                    + "class " + cls + " { Hold hold; List<Rec> recs; List<Hold> holds; Sub sub; b.Result<List<a." + v[1]
+                    + ">> result;\n" + IntStream.range(0, n).mapToObj(i -> "  void c" + i + "(Object o) { "
+                            + OTHER_FILES.get(i).replace("?", v[2] + i + "()") + " }\n").collect(Collectors.joining())
+                    + "}\n");
+        }
+        LoadResult r = MapperScanner.load(dir, null, true);
+        CallGraph graph = CallGraph.build(new JavaSources(dir, r.sourceFiles(), w -> { }), r.sourceFiles(), x -> { });
+        for (int i = 0; i < n; i++) {
+            String id = "q" + i;
+            assertEquals(List.of("UserUserMapper.c" + i), r.statements().stream().filter(s -> s.id().equals(id))
+                    .flatMap(s -> s.callers().stream()).map(c -> c.method()).toList(), OTHER_FILES.get(i));
+            assertEquals(List.of("UserSvc.c" + i), graph.callsTo("a.Svc", "s" + i).stream()
+                    .map(c -> graph.method(c.from()).displayName()).toList(), OTHER_FILES.get(i));
+        }
+    }
 }
