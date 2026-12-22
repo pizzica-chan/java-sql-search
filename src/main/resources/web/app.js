@@ -463,7 +463,9 @@ function scheduleSearch(delay = 150) {
 async function runSearch(record = false) {
   clearTimeout(searchTimer);
   clearTimeout(historyTimer);
+  showSide('list');
   saveHash();
+  renderOptionsSummary();
   renderActiveFilters();
   if (!ui.generation) {
     renderEmpty();
@@ -1899,7 +1901,7 @@ function renderResults(r) {
     loadDetail(ui.selectedIdx); // 検索語が変わったので、色を付け直す
     scrollSelectedIntoView();
   } else if (hits.length > 0) {
-    select(hits[0].idx);
+    select(hits[0].idx, false, false);
   } else {
     ui.selectedIdx = null;
     showDetail(null);
@@ -2152,6 +2154,7 @@ function revealVariable(idx, name) {
     select(idx);
     return;
   }
+  showSide('detail');
   scrollToVariable(name);
 }
 
@@ -2337,10 +2340,12 @@ function renderEmpty() {
 
 /**
  * 文を選んで、詳細の欄に表示する。toSql なら「SQL」のタブに切り替える。
- * toSql でなく「呼び出しの流れ」のタブを開いているときは、そのタブのまま、選んだ文に合わせて表示し直す
+ * toSql でなく「呼び出しの流れ」のタブを開いているときは、そのタブのまま、選んだ文に合わせて表示し直す。
+ * 一覧と詳細を 1 つずつ表示しているときは、詳細に切り替える。reveal が false なら一覧のままにする
  */
-function select(idx, toSql = false) {
+function select(idx, toSql = false, reveal = true) {
   ui.selectedIdx = idx;
+  if (reveal) showSide('detail');
   switchPane(ui.pane === 'flow' && !toSql ? 'flow' : 'sql');
   for (const li of $('results').children) {
     li.classList.toggle('selected', Number(li.dataset.idx) === idx);
@@ -2368,7 +2373,7 @@ function moveSelection(delta) {
   if (!items.length) return;
   let i = items.findIndex((li) => Number(li.dataset.idx) === ui.selectedIdx);
   i = Math.max(0, Math.min(items.length - 1, (i < 0 ? 0 : i + delta)));
-  select(Number(items[i].dataset.idx));
+  select(Number(items[i].dataset.idx), false, false);
 }
 
 // ---------------------------------------------------------------- 詳細
@@ -2924,6 +2929,29 @@ async function showFile(path) {
   select(s.idx, true);
 }
 
+/**
+ * ファイルの一覧を表示するか。狭い画面では手前に重ねて出し、ファイルを開くと閉じるので、
+ * 表示しているかを次に開いたときのために残さない
+ */
+function setFilesShown(shown) {
+  if (NARROW.matches) ui.filesDrawer = shown;
+  else localStorage.setItem('filesShown', shown ? '1' : '0');
+  renderFilesShown();
+}
+
+function renderFilesShown() {
+  const narrow = NARROW.matches;
+  const shown = narrow ? !!ui.filesDrawer : localStorage.getItem('filesShown') !== '0';
+  const wasHidden = $('files-pane').hidden;
+  $('files-pane').hidden = !shown;
+  $('files-splitter').hidden = !shown || narrow;
+  $('files-backdrop').hidden = !shown || !narrow;
+  $('files-toggle').hidden = shown && !narrow;
+  $('lm-files').checked = shown;
+  // 隠しているあいだは取っていないので、表示したときに取る。画面を広げて表示に戻ったときも同じ
+  if (shown && wasHidden) loadFiles();
+}
+
 function initFilesPane() {
   ui.files = [];
   try {
@@ -2931,18 +2959,10 @@ function initFilesPane() {
   } catch (e) {
     ui.closedFolders = new Set();
   }
-  const setShown = (shown) => {
-    $('files-pane').hidden = !shown;
-    $('files-splitter').hidden = !shown;
-    $('files-toggle').hidden = shown;
-    localStorage.setItem('filesShown', shown ? '1' : '0');
-  };
-  setShown(localStorage.getItem('filesShown') !== '0');
-  $('files-toggle').addEventListener('click', () => {
-    setShown(true);
-    loadFiles();
-  });
-  $('files-hide').addEventListener('click', () => setShown(false));
+  renderFilesShown();
+  $('files-toggle').addEventListener('click', () => setFilesShown(true));
+  $('files-hide').addEventListener('click', () => setFilesShown(false));
+  $('files-backdrop').addEventListener('click', () => setFilesShown(false));
   $('files-filter').addEventListener('input', renderFileTree);
   $('file-tree').addEventListener('keydown', fileTreeKeydown);
   $('files-hits-only').addEventListener('change', renderFileTree);
@@ -2989,6 +3009,7 @@ function initFilesPane() {
     splitter.addEventListener('pointermove', move);
     splitter.addEventListener('pointerup', up, { once: true });
   });
+  splitter.addEventListener('dblclick', () => resetSize('filesWidth', '--files-w'));
   renderFileTree();
 }
 
@@ -3452,6 +3473,7 @@ function renderSource(r, h) {
   // ソースのタブは、選んだ文とは別のファイルを表示することがあるので、タブにファイル名を出す
   $('source-tab-name').textContent = r.path.slice(r.path.lastIndexOf('/') + 1);
   switchPane('source');
+  showSide('detail');
   const slash = r.path.lastIndexOf('/') + 1;
   $('source-title').replaceChildren(
     el('span', { class: 'source-dir', text: r.path.slice(0, slash) }),
@@ -3992,9 +4014,9 @@ function sourceKeydown(e) {
       renderDefinitions(h, true);
     }
   } else if (e.key === 'Escape') {
-    // 大きく表示しているときは、語に色を付けていれば色付けだけをやめ、付けていなければ大きな表示を閉じる
+    // 大きく表示しているときと 1 つずつ表示しているときは、語に色を付けていれば色付けだけをやめ、付けていなければ一覧に戻る
     const h = ui.srcHist[ui.srcPos];
-    if (open && h && h.word) e.preventDefault();
+    if ((open || document.body.classList.contains('layout-one')) && h && h.word) e.preventDefault();
     clearWord();
   }
 }
@@ -4005,6 +4027,11 @@ function sourceKeydown(e) {
 function openViewer() {
   const d = $('viewer-dialog');
   if (d.open) return;
+  // 1 つずつ表示しているときは、詳細がすでに画面いっぱいに出る
+  if (document.body.classList.contains('layout-one')) {
+    showSide('detail');
+    return;
+  }
   hideTip();
   closeMenu();
   $('viewer-host').append($('detail-pane'));
@@ -4022,22 +4049,150 @@ function renderViewerToggle() {
   b.dataset.tip = open ? '大きな表示を閉じる（Esc）' : '詳細を大きく表示';
 }
 
+/** 大きな表示を閉じて、一覧が見えるようにする */
 function closeViewer() {
   const d = $('viewer-dialog');
   if (d.open) d.close();
+  showSide('list');
 }
 
-/** SQL の一覧と詳細を、左右に並べるか上下に並べるか */
-function setLayout(vertical) {
-  document.body.classList.toggle('layout-v', vertical);
-  localStorage.setItem('layout', vertical ? 'v' : 'h');
-  $('layout-btn').textContent = vertical ? '一覧と詳細を左右に並べる' : '一覧と詳細を上下に並べる';
-  $('splitter').setAttribute('aria-orientation', vertical ? 'horizontal' : 'vertical');
+// ---------------------------------------------------------------- 画面の並べ方
+
+const LAYOUT_LABEL = { h: '左右', v: '上下', one: '1 つずつ' };
+// ファイルの一覧を手前に重ねて出す幅。app.css の狭い画面の指定と同じ幅にする
+const NARROW = window.matchMedia('(max-width: 900px)');
+
+/** 選んだ並べ方: auto（画面の大きさに合わせる） | h（左右） | v（上下） | one（1 つずつ） */
+function layoutMode() {
+  const saved = localStorage.getItem('layoutMode');
+  if (saved === 'auto' || LAYOUT_LABEL[saved]) return saved;
+  // 前の版は選んでいなくても「左右」を保存していたので、「上下」だけを選んだものとして引き継ぐ
+  return localStorage.getItem('layout') === 'v' ? 'v' : 'auto';
+}
+
+/** 画面の大きさに合う並べ方。幅が足りれば左右、足りなければ上下にし、高さも足りなければ 1 つずつ表示する */
+function autoLayout() {
+  if (window.innerWidth >= 1000) return 'h';
+  return window.innerHeight >= 760 ? 'v' : 'one';
+}
+
+function applyLayout() {
+  const mode = layoutMode();
+  const layout = mode === 'auto' ? autoLayout() : mode;
+  // 1 つずつの表示では「大きく表示」を使わないので、開いたまま切り替わったら閉じて、詳細を表示したままにする
+  const viewing = layout === 'one' && $('viewer-dialog').open;
+  if (viewing) $('viewer-dialog').close();
+  document.body.classList.toggle('layout-v', layout === 'v');
+  document.body.classList.toggle('layout-one', layout === 'one');
+  if (viewing) showSide('detail');
+  $('splitter').setAttribute('aria-orientation', layout === 'v' ? 'horizontal' : 'vertical');
+  for (const b of $('layout-modes').querySelectorAll('button')) {
+    b.setAttribute('aria-checked', String(b.dataset.layout === mode));
+  }
+  $('layout-now').textContent = mode === 'auto' ? `画面の大きさに合わせます（いまは「${LAYOUT_LABEL[layout]}」）` : '';
+  if (!NARROW.matches) ui.filesDrawer = false;
+  renderFilesShown();
+  renderOptionsShown();
+}
+
+/** 1 つずつ表示しているときに、一覧（list）と詳細（detail）のどちらを表示するか。両方が見えているときは何も変わらない */
+function showSide(side) {
+  if (side === 'detail' && ui.filesDrawer) setFilesShown(false);
+  const body = document.body.classList;
+  if (body.contains('side-detail') === (side === 'detail')) return;
+  const focused = document.activeElement;
+  body.toggle('side-detail', side === 'detail');
+  if (!body.contains('layout-one')) return;
+  hideTip();
+  if (side === 'list') scrollSelectedIntoView();
+  // 隠した側にあったフォーカスを、表示した側に移す
+  const hidden = side === 'detail' ? $('results-pane') : $('detail-pane');
+  if (hidden.contains(focused)) (side === 'detail' ? $('back-to-list') : $('results')).focus({ preventScroll: true });
+}
+
+/** 検索の指定の行（探し方、種類、書き方）を表示するか。選んでいなければ、狭い画面か低い画面でだけ隠す */
+function optionsShown() {
+  const saved = localStorage.getItem('optionsShown');
+  return saved === null ? !NARROW.matches && window.innerHeight >= 600 : saved === '1';
+}
+
+function setOptionsShown(shown) {
+  localStorage.setItem('optionsShown', shown ? '1' : '0');
+  renderOptionsShown();
+}
+
+function renderOptionsShown() {
+  const shown = optionsShown();
+  $('options').hidden = !shown;
+  $('options-btn').setAttribute('aria-expanded', String(shown));
+  $('lm-options').checked = shown;
+  renderOptionsSummary();
+}
+
+/** 検索の指定の行を隠しているあいだ、既定から変えた指定を書く。書かないと、絞り込んでいることに気づけない */
+function renderOptionsSummary() {
+  const b = $('options-summary');
+  const text = historyDetail(new URLSearchParams(searchHash()), NaN);
+  b.textContent = text;
+  b.title = `検索の指定: ${text}\n押すと、指定の行を表示します。`;
+  b.hidden = !text || optionsShown();
+}
+
+function openLayoutMenu() {
+  const menu = $('layout-menu');
+  hideTip();
+  menu.hidden = false;
+  $('layout-btn').setAttribute('aria-expanded', 'true');
+  const r = $('layout-btn').getBoundingClientRect();
+  menu.style.top = `${r.bottom + 4}px`;
+  menu.style.left = `${Math.max(4, Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 4))}px`;
+  menu.querySelector('[aria-checked="true"]').focus();
+}
+
+function closeLayoutMenu() {
+  const menu = $('layout-menu');
+  if (menu.hidden) return;
+  const focused = menu.contains(document.activeElement);
+  menu.hidden = true;
+  $('layout-btn').setAttribute('aria-expanded', 'false');
+  if (focused) $('layout-btn').focus();
 }
 
 function initLayout() {
-  setLayout(localStorage.getItem('layout') === 'v');
-  $('layout-btn').addEventListener('click', () => setLayout(!document.body.classList.contains('layout-v')));
+  applyLayout();
+  window.addEventListener('resize', () => { closeLayoutMenu(); applyLayout(); });
+  $('layout-btn').addEventListener('click', () => ($('layout-menu').hidden ? openLayoutMenu() : closeLayoutMenu()));
+  document.addEventListener('pointerdown', (e) => {
+    if (!$('layout-menu').contains(e.target) && !$('layout-btn').contains(e.target)) closeLayoutMenu();
+  }, true);
+  for (const b of $('layout-modes').querySelectorAll('button')) {
+    b.addEventListener('click', () => { localStorage.setItem('layoutMode', b.dataset.layout); applyLayout(); });
+  }
+  $('lm-files').addEventListener('change', (e) => setFilesShown(e.target.checked));
+  $('lm-options').addEventListener('change', (e) => setOptionsShown(e.target.checked));
+  $('layout-reset').addEventListener('click', () => {
+    resetSize('filesWidth', '--files-w');
+    resetSize('resultsWidth', '--results-w');
+    resetSize('resultsHeight', '--results-h');
+    localStorage.removeItem('wordPanelHeight');
+    $('source-pane').style.removeProperty('--word-h');
+    setResultsWide(false);
+  });
+  $('options-btn').addEventListener('click', () => setOptionsShown(!optionsShown()));
+  $('options-summary').addEventListener('click', () => { setOptionsShown(true); $('options-btn').focus(); });
+  $('back-to-list').addEventListener('click', () => showSide('list'));
+  document.addEventListener('keydown', escapeLayout);
+}
+
+/** Esc で、手前に出ているものから順に、並べ方を選ぶ欄、重ねて出したファイルの一覧、1 つずつの表示の詳細を閉じる */
+function escapeLayout(e) {
+  if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+  if (!$('layout-menu').hidden) closeLayoutMenu();
+  else if (ui.filesDrawer) setFilesShown(false);
+  else if (document.body.classList.contains('layout-one') && document.body.classList.contains('side-detail')
+    && !e.target.closest('input, textarea, select')) showSide('list');
+  else return;
+  e.preventDefault();
 }
 
 function initViewer() {
@@ -5743,6 +5898,16 @@ function initSplitter() {
     splitter.addEventListener('pointermove', move);
     splitter.addEventListener('pointerup', up, { once: true });
   });
+  splitter.addEventListener('dblclick', () => {
+    if (document.body.classList.contains('layout-v')) resetSize('resultsHeight', '--results-h');
+    else resetSize('resultsWidth', '--results-w');
+  });
+}
+
+/** ドラッグで決めた欄の大きさをやめて、はじめの大きさに戻す */
+function resetSize(key, property) {
+  localStorage.removeItem(key);
+  document.documentElement.style.removeProperty(property);
 }
 
 // ---------------------------------------------------------------- 初期化
@@ -5794,7 +5959,12 @@ function bindEvents() {
   $('results').addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); moveSelection(1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); moveSelection(-1); }
-    else if (e.key === 'Enter' && e.target === $('results')) { e.preventDefault(); openFile(); }
+    else if (e.key === 'Enter' && e.target === $('results')) {
+      e.preventDefault();
+      // 1 つずつ表示しているときは、選んだ文の詳細を表示する
+      if (document.body.classList.contains('layout-one') && ui.selectedIdx !== null) select(ui.selectedIdx);
+      else openFile();
+    }
   });
   $('results').addEventListener('dblclick', (e) => { if (e.target.closest('li[data-idx]') && !e.target.closest('button')) openFile(); });
 

@@ -31,6 +31,9 @@
   <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2 1.5 13.5h13zM8 6.5v3.2M8 11.4v.4"/></symbol>
   <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.3"/><path d="M8 7.3v3.8M8 4.7v.4"/></symbol>
   <symbol id="i-more" viewBox="0 0 16 16"><path d="M3.2 8h.1M8 8h.1M12.8 8h.1" stroke-width="2.4"/></symbol>
+  <symbol id="i-layout" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M6.5 2.5v11M6.5 8h8"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 16 16"><path d="M1.5 4.5h6M11.5 4.5h3M1.5 11.5h3M8.5 11.5h6"/><circle cx="9.5" cy="4.5" r="2"/><circle cx="6.5" cy="11.5" r="2"/></symbol>
+  <symbol id="i-back" viewBox="0 0 16 16"><path d="M9.5 3.5 5 8l4.5 4.5"/></symbol>
   <symbol id="i-caret" viewBox="0 0 16 16"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></symbol>
 </svg>
 <header class="topbar">
@@ -45,7 +48,7 @@
   <div class="top-actions">
     <button type="button" id="warnings-btn" class="ghost warn" hidden data-tip="読み込んだときに見つかった、解析できなかったファイル、MyBatis で実行するとエラーになる書き方、このツールが読まないソースや SQL の見つからない mapper の呼び出しの一覧を表示します。">警告 <span id="warnings-count"></span></button>
     <button type="button" id="notes-btn" class="ghost" hidden data-tip="読み込んだときのお知らせ（ソースに無い SQL を推定して一覧に入れたことの説明など）の一覧を表示します。対応は要りません。">お知らせ <span id="notes-count"></span></button>
-    <button type="button" id="layout-btn" class="ghost" data-tip="SQL の一覧と詳細（右の欄のタブ）を、左右に並べるか、上下に並べるかを切り替えます。">一覧と詳細を上下に並べる</button>
+    <button type="button" id="layout-btn" class="icon-only" aria-label="画面の並べ方" aria-haspopup="true" aria-expanded="false" data-tip="一覧と詳細の並べ方と、表示する欄を選びます。"><svg class="icon" aria-hidden="true"><use href="#i-layout"/></svg></button>
     <button type="button" id="settings-btn" class="ghost" data-tip="「ファイルを開く」で使うエディタのコマンドと、画面に出す知らせを選びます。">設定</button>
     <button type="button" id="quit-btn" class="ghost" data-tip="このアプリを終了します。">終了</button>
   </div>
@@ -62,9 +65,11 @@
              placeholder="SQL の内容で検索（例: users email　&quot;order by u.id&quot;　-delete　update:users　cond:users.email）">
       <kbd class="hint">Ctrl+K</kbd>
     </div>
+    <button type="button" id="options-btn" class="icon-only" aria-label="検索の指定" aria-expanded="true" aria-controls="options" data-tip="検索語の探し方と、文の種類と書き方の指定を、表示するか隠すかを切り替えます。隠しても、指定した内容はそのまま使います。"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg></button>
   </div>
+  <button type="button" id="options-summary" class="options-summary" hidden></button>
   <div id="active-filters" class="active-filters" hidden></div>
-  <div class="options">
+  <div class="options" id="options">
     <span class="opt-label">検索語</span>
     <div class="segmented" id="mode" role="radiogroup" aria-label="検索の方法">
       <button type="button" data-mode="all" role="radio" data-tip-title="すべての語" data-tip="空白で区切った語を、すべて含む文を探します。" data-tip-ex="users email" data-tip-result="users と email の両方を含む文が見つかります。">すべての語</button>
@@ -94,6 +99,7 @@
 </section>
 
 <main class="main" id="main">
+  <div id="files-backdrop" class="files-backdrop" hidden></div>
   <aside class="files" id="files-pane" aria-label="ファイル">
     <div class="pane-head files-head">
       <span class="pane-title">ファイル</span>
@@ -116,7 +122,7 @@
     <ul id="file-tree" class="file-tree" role="tree" aria-label="読み込んだファイル"></ul>
   </aside>
 
-  <div class="splitter" id="files-splitter" role="separator" aria-orientation="vertical" title="ドラッグで幅を変える"></div>
+  <div class="splitter" id="files-splitter" role="separator" aria-orientation="vertical" title="ドラッグで幅を変える。ダブルクリックで元の幅に戻す"></div>
 
   <div class="work" id="work">
   <section class="results" id="results-pane">
@@ -215,6 +221,7 @@
 
   <section class="detail" id="detail-pane">
     <div class="view-tabs pane-tabs" id="pane-tabs" role="tablist">
+      <button type="button" id="back-to-list" class="back-to-list" title="一覧に戻る（Esc）"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg>一覧</button>
       <button type="button" role="tab" data-pane="sql" aria-selected="true" data-tip="一覧で選んだ文の SQL と、文が使うテーブルや列、呼び出し元を表示します。"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>SQL</button>
       <button type="button" role="tab" data-pane="flow" id="flow-tab" aria-selected="false" disabled data-tip="一覧で選んだ文を呼び出しているメソッドのコードを、呼び出し元をさかのぼりながら、上から順に並べます。"><svg class="icon" aria-hidden="true"><use href="#i-flow"/></svg>呼び出しの流れ</button>
       <span class="pane-sep" aria-hidden="true"></span>
@@ -330,6 +337,21 @@
     <button type="button" class="primary" data-close>閉じる</button>
   </div>
 </dialog>
+
+<div id="layout-menu" class="layout-menu" role="dialog" aria-label="画面の並べ方" hidden>
+  <div class="lm-title">一覧と詳細の並べ方</div>
+  <div class="lm-modes" id="layout-modes" role="radiogroup" aria-label="一覧と詳細の並べ方">
+    <button type="button" role="radio" data-layout="auto"><svg viewBox="0 0 44 30" aria-hidden="true"><rect class="lm-frame" x="1" y="1" width="42" height="28" rx="3"/><text x="22" y="19.5">A</text></svg>自動</button>
+    <button type="button" role="radio" data-layout="h"><svg viewBox="0 0 44 30" aria-hidden="true"><rect class="lm-frame" x="1" y="1" width="42" height="28" rx="3"/><rect class="lm-list" x="4" y="4" width="15" height="22" rx="1.5"/><rect class="lm-detail" x="21" y="4" width="19" height="22" rx="1.5"/></svg>左右</button>
+    <button type="button" role="radio" data-layout="v"><svg viewBox="0 0 44 30" aria-hidden="true"><rect class="lm-frame" x="1" y="1" width="42" height="28" rx="3"/><rect class="lm-list" x="4" y="4" width="36" height="9" rx="1.5"/><rect class="lm-detail" x="4" y="15" width="36" height="11" rx="1.5"/></svg>上下</button>
+    <button type="button" role="radio" data-layout="one"><svg viewBox="0 0 44 30" aria-hidden="true"><rect class="lm-list" x="1" y="1" width="28" height="20" rx="3"/><rect class="lm-frame lm-front" x="12" y="8" width="31" height="21" rx="3"/><rect class="lm-detail" x="15" y="11" width="25" height="15" rx="1.5"/></svg>1 つずつ</button>
+  </div>
+  <div class="note" id="layout-now"></div>
+  <div class="lm-title">表示する欄</div>
+  <label class="check"><input type="checkbox" id="lm-files">ファイルの一覧</label>
+  <label class="check"><input type="checkbox" id="lm-options">検索の指定</label>
+  <button type="button" id="layout-reset" class="small">欄の大きさを元に戻す</button>
+</div>
 
 <dialog id="settings-dialog" class="dialog">
   <h2>設定</h2>
