@@ -25,9 +25,10 @@ if exist target\dist\mybatis-sql-search.jar (
 
 rem The running app locks target\dist\java-sql-search.jar, and "mvn clean" fails on it.
 rem Build the jar first without cleaning, and quit the app with it (--stop), whatever version target\dist has.
+rem --quiet prints nothing when the app is not running.
 if exist target\dist\java-sql-search.jar (
   call mvn -q package -DskipTests || exit /b 1
-  "%JAVA_HOME%\bin\java.exe" -jar target\java-sql-search.jar --stop || exit /b 1
+  "%JAVA_HOME%\bin\java.exe" -jar target\java-sql-search.jar --stop --quiet || exit /b 1
 )
 
 call mvn -q clean package || exit /b 1

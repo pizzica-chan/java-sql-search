@@ -87,6 +87,10 @@
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
         <version>3.7.0</version>
+        <!-- テストの中で出る警告やログを、ビルドの画面に出さずに target/surefire-reports の *-output.txt に書く。失敗したテストは画面にも出る -->
+        <configuration>
+          <redirectTestOutputToFile>true</redirectTestOutputToFile>
+        </configuration>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>

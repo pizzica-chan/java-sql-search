@@ -153,17 +153,20 @@ public final class Launcher {
     }
 
     /**
-     * 起動しているアプリを、画面の「終了」と同じ手順で終了する（stop.bat から使う）。
+     * 起動しているアプリを、画面の「終了」と同じ手順で終了する（stop.bat と build.bat から使う）。
      * アプリのプロセスが終わるまで待つので、戻ったあとは jar を上書きできる。
      *
+     * @param quiet 起動していなかったときに、そのことを表示しない
      * @return 0: 終了した、または起動していなかった。1: 終了できなかった
      */
-    public static int stop() {
+    public static int stop(boolean quiet) {
         Path instanceFile = dataDir().resolve("instance.port");
         Integer port = readPort(instanceFile);
         Long pid = port == null ? null : ping(port);
         if (pid == null) {
-            System.out.println("Java SQL Search は起動していません。");
+            if (!quiet) {
+                System.out.println("Java SQL Search は起動していません。");
+            }
             return 0;
         }
         String base = "http://127.0.0.1:" + port;

@@ -14,7 +14,7 @@ public final class App {
             return;
         }
         if (args.length > 0 && args[0].equals("--stop")) {
-            System.exit(Launcher.stop());
+            System.exit(Launcher.stop(args.length > 1 && args[1].equals("--quiet")));
             return;
         }
         Launcher.start(args);
