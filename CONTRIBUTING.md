@@ -23,6 +23,8 @@
 | MyBatis-Plus がエンティティから作るテーブル名と列の名前（`@TableId`、`@TableField`、`@TableLogic`、`@Version`） | 規則は `javasrc.MybatisPlusTables`、設定ファイルの読み取りは `core.MybatisPlusConfig` |
 | MyBatis-Plus の BaseMapper が作るメソッドと、その SQL | `javasrc.MybatisPlusMethods`。`javasrc.Library` の MyBatis-Plus の行も、ここのメソッドの名前を使う。サービス（`IService`、`ServiceImpl`）と `Db` のメソッドが使う mapper のメソッドも `SERVICE_METHODS` に、Wrapper を組み立てて実行するメソッド（`list`、`one` など）が使う mapper のメソッドは `CHAIN_ENDS` に書く |
 | JPA のエンティティのクラスとフィールドを、テーブルと列の名前にする（`@Table`、`@Column`、Spring Boot の命名の規則） | `javasrc.JpaEntities`。JPQL の書き換えと、メソッド名から作るクエリの両方から使う。Spring Data JDBC と R2DBC のエンティティ（Spring Data Relational の規則、集約の中のエンティティ）も `JpaEntities.relational` で読む |
+| Hibernate がエンティティのテーブルにいつも付ける条件（`@SQLRestriction`、`@SoftDelete`、継承の子を見分ける列） | `javasrc.JpaEntities.condition`。JPQL の書き換えと、受け継ぐメソッドの SQL の両方から使う |
+| 関連の外部キーの列と、その参照先の列（`@JoinColumn`、`@JoinColumns`、`referencedColumnName`、`@JoinTable`） | `javasrc.JpaEntities.foreignKey` と `JoinTable`。複合の外部キーでは 2 つ以上になるので、`Field.column` の 1 列だけで結合の条件を作らない |
 | Spring Data のリポジトリがどのストア（JPA、JDBC、R2DBC、MongoDB など）のものか | `javasrc.SpringDataStores`。ストアのパッケージやインターフェースを足すときは、ここに足す |
 | Spring Data のリポジトリが受け継ぐメソッド（`save`、`findById` など）と、その SQL | `javasrc.SpringDataMethods`。インターフェースを足すときは 1 行足す |
 | JPQL を SQL に書き換える | `javasrc.Jpql`。メソッド名から作るクエリ（`javasrc.DerivedQuery`）も、JPQL にしてからここで書き換える |

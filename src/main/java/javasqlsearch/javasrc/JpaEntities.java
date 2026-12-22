@@ -137,6 +137,7 @@ public final class JpaEntities {
     private final Map<Field, String> formulas = new java.util.IdentityHashMap<>();
     /** @ElementCollection の値のテーブルを、エンティティと同じに扱うためのもの */
     private final Map<String, Entity> elementEntities = new HashMap<>();
+    private final Map<String, Field> elementRelations = new HashMap<>();
     /** 親のエンティティ（完全な名前）から、継承した子のエンティティ（孫を含む。継承の方式を問わない） */
     private final Map<String, Set<String>> allChildren = new HashMap<>();
     /** 継承の JOINED の子のエンティティ（完全な名前）から、親のエンティティのテーブル */
@@ -144,6 +145,41 @@ public final class JpaEntities {
     /** 継承の JOINED と TABLE_PER_CLASS の親のエンティティ（完全な名前）から、子のエンティティ（孫を含む） */
     private final Map<String, Set<String>> joinedChildren = new HashMap<>();
     private final Map<String, Set<String>> unionChildren = new HashMap<>();
+    /** 継承の SINGLE_TABLE のエンティティ（完全な名前）から、行がどのエンティティのものかを見分ける列と値 */
+    private final Map<String, Discriminator> discriminators = new HashMap<>();
+    /** 継承の JOINED の親に @DiscriminatorColumn を書いたエンティティ（完全な名前）から、その列。値は使わない */
+    private final Map<String, Discriminator> joinedDiscriminators = new HashMap<>();
+    /** @SQLRestriction か @Where に書いた、いつも付く条件（完全な名前から。継承の親に書いたものを含む） */
+    private final Map<String, String> restrictions = new HashMap<>();
+    /** @SQLDelete に書いた、1 件ずつの削除で DELETE の代わりに実行する SQL（完全な名前から） */
+    private final Map<String, String> sqlDeletes = new HashMap<>();
+    /** @SoftDelete のエンティティ（完全な名前）から、削除したかを入れる列と、削除していない行の値 */
+    private final Map<String, Discriminator> softDeletes = new HashMap<>();
+    /** 読まないアノテーション（@Filter など）を書いたエンティティ（完全な名前）から、注意 */
+    private final Map<String, String> customNotes = new HashMap<>();
+    /** 関連の外部キーの列（@JoinColumn、@JoinColumns）と、その参照先の列 */
+    private final Map<Field, List<JoinPair>> foreignKeys = new java.util.IdentityHashMap<>();
+    /** 外部キーの列の名前を書いていない関連。列の名前は、関連先の主キーの列の名前から作る */
+    private final Set<Field> unnamedKeys = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    /** @JoinTable（@CollectionTable）の joinColumns と inverseJoinColumns に書いた列 */
+    private final Map<Field, List<JoinPair>> linkOwners = new java.util.IdentityHashMap<>();
+    private final Map<Field, List<JoinPair>> linkOthers = new java.util.IdentityHashMap<>();
+    /** 自分の主キーを外部キーにする関連（@PrimaryKeyJoinColumn）と、@MapsId の関連（値は、@MapsId に書いた名前か空） */
+    private final Set<Field> primaryKeyJoins = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private final Map<Field, String> mapsIds = new java.util.IdentityHashMap<>();
+    /** 関連と、その結合のテーブルに書いた、いつも付く条件（@SQLRestriction、@SQLJoinTableRestriction など） */
+    private final Map<Field, String> fieldRestrictions = new java.util.IdentityHashMap<>();
+    private final Map<Field, String> linkRestrictions = new java.util.IdentityHashMap<>();
+    /** 継承の JOINED の子のエンティティ（完全な名前）に @PrimaryKeyJoinColumn で書いた、子のテーブルの主キーの列 */
+    private final Map<String, String> childKeys = new HashMap<>();
+    /** 子のエンティティ（完全な名前）から、親のエンティティ（近いものから順に） */
+    private final Map<String, List<String>> parentEntities = new HashMap<>();
+    /** 「エンティティの完全な名前|@SecondaryTable のテーブル」から、そのテーブルの主キーの列 */
+    private final Map<String, String> secondaryKeys = new HashMap<>();
+    /** すべてのエンティティを読み終えて、外部キーの列の名前を決められるか */
+    private boolean allRead;
+    /** Map のキーか List の順番を入れる列 */
+    private final Map<Field, String> keyColumns = new java.util.IdentityHashMap<>();
 
     /**
      * @param snakeCase 名前を書いていないテーブルと列を、userName から user_name のように作るか
@@ -189,6 +225,149 @@ public final class JpaEntities {
             sameName.computeIfAbsent(e.entityName(), k -> new ArrayList<>()).add(e);
             files.put(e.className(), loc.file());
         }
+        allRead = true;
+        // 主キーの列の名前は、関連の外部キーの列の名前で決まることもある（@MapsId など）ので、2 回に分けて決める
+        for (int round = 0; round < 2; round++) {
+            for (Entity e : byClass.values()) {
+                childKey(e);
+                resolveKeys(e.fields(), e);
+            }
+        }
+    }
+
+    /**
+     * 結合の条件の、1 組の列。
+     *
+     * @param column     外部キーの列
+     * @param referenced 参照先の列。referencedColumnName を書いていなければ null（主キーの列にする）
+     */
+    public record JoinPair(String column, String referenced) {
+    }
+
+    /** 継承の JOINED の子のテーブルの主キーの列を、@PrimaryKeyJoinColumn に書いた名前にする。書いていなければ親と同じ名前 */
+    private void childKey(Entity e) {
+        String key = childKeys.get(e.className());
+        for (String parent : joinedParents.containsKey(e.className())
+                ? parentEntities.getOrDefault(e.className(), List.of()) : List.<String>of()) {
+            key = key != null ? key : childKeys.get(parent);
+        }
+        Field id = e.idField();
+        if (key != null && id != null && id.column() != null && idColumns(e).size() == 1) {
+            rename(e.fields(), id, key);
+        }
+    }
+
+    /** 名前を書いていない外部キーの列と、関連の外部キーを主キーにする @MapsId の列の名前を決める */
+    private void resolveKeys(Map<String, Field> fields, Entity owner) {
+        for (Field f : List.copyOf(fields.values())) {
+            Entity target = f.collection() || f.column() == null || f.target() == null ? null : byClass(f.target());
+            if (target == null) {
+                continue;
+            }
+            Field now = f;
+            if (primaryKeyJoins.contains(f) && owner != null) {
+                now = rename(fields, f, idColumn(owner));
+            } else if (unnamedKeys.contains(f)) {
+                List<JoinPair> keys = idColumns(target).stream().map(c -> new JoinPair(physical(f.name()) + "_" + c, c))
+                        .toList();
+                now = rename(fields, f, keys.get(0).column());
+                foreignKeys.put(now, keys);
+            }
+            Field id = owner == null ? null : owner.idField();
+            String mapped = mapsIds.get(f);
+            if (mapped != null && id != null && mapped.isEmpty() && id.column() != null && id != now) {
+                rename(fields, id, now.column());
+            } else if (mapped != null && id != null && !mapped.isEmpty() && id.embedded()) {
+                Map<String, String> inner = new LinkedHashMap<>(embeddedOverrides.getOrDefault(id, Map.of()));
+                inner.put(mapped, now.column());
+                embeddedOverrides.put(id, inner);
+            }
+        }
+    }
+
+    /** フィールドの列の名前を変える。変えたあとのフィールドを返す */
+    private Field rename(Map<String, Field> fields, Field f, String column) {
+        if (column.equals(f.column())) {
+            return f;
+        }
+        Field changed = new Field(f.name(), column, f.target(), f.collection(), f.embedded(), f.mappedBy(),
+                f.joinTable(), f.joinColumn(), f.inverseJoinColumn(), f.targetColumn());
+        for (Set<Field> marks : List.of(idFields, notInserted, notUpdated, eagerFields, unnamedKeys, primaryKeyJoins)) {
+            if (marks.contains(f)) {
+                marks.add(changed);
+            }
+        }
+        if (mapsIds.containsKey(f)) {
+            mapsIds.put(changed, mapsIds.get(f));
+        }
+        if (declaredIn.containsKey(f)) {
+            declaredIn.put(changed, declaredIn.get(f));
+        }
+        if (fieldTables.containsKey(f)) {
+            fieldTables.put(changed, fieldTables.get(f));
+        }
+        fields.replaceAll((k, v) -> v == f ? changed : v);
+        return changed;
+    }
+
+    /** 書いた列の組。参照先を書いていない列は referenced の主キーの列にし、列を 1 つも書いていなければ first を 1 つめの列にする */
+    private List<JoinPair> pairs(List<JoinPair> written, String first, Entity referenced) {
+        List<String> ids = referenced == null ? List.of("id") : idColumns(referenced);
+        if (written == null || written.isEmpty()) {
+            return List.of(new JoinPair(first, ids.get(0)));
+        }
+        List<JoinPair> out = new ArrayList<>();
+        for (JoinPair p : written) {
+            out.add(p.referenced() != null ? p : new JoinPair(p.column(), ids.get(Math.min(out.size(), ids.size() - 1))));
+        }
+        return out;
+    }
+
+    /** 関連の外部キーの列と参照先の列。複合の外部キーなら 2 つ以上。referenced は、外部キーが指すエンティティ */
+    public List<JoinPair> foreignKey(Field f, Entity referenced) {
+        return pairs(foreignKeys.get(f), f.column() != null ? f.column() : f.targetColumn(), referenced);
+    }
+
+    /** 列の組を「外部キーのある表.列 = 参照先の表.列」にして AND でつなぐ */
+    public static String on(String alias, String referencedAlias, List<JoinPair> pairs) {
+        return String.join(" AND ", pairs.stream()
+                .map(p -> alias + "." + p.column() + " = " + referencedAlias + "." + p.referenced()).toList());
+    }
+
+    /** 関連のフィールドに書いた @SQLRestriction（@Where）の条件に、関連先のテーブルの別名を付けたもの。無ければ null */
+    public String restriction(Field f, Entity target, String alias) {
+        String sql = fieldRestrictions.get(f);
+        return sql == null ? null : "(" + (target == null ? sql : qualify(sql, target, table -> alias)) + ")";
+    }
+
+    /** 結合のテーブルに付く @SQLJoinTableRestriction（@WhereJoinTable）の条件。alias が null なら別名を付けない。無ければ null */
+    public String linkRestriction(Field f, String alias) {
+        String sql = linkRestrictions.get(f);
+        return sql == null ? null : "(" + (alias == null ? sql : SQL_WORD.matcher(sql).replaceAll(m ->
+                java.util.regex.Matcher.quoteReplacement(m.group().startsWith("'")
+                        || SQL_KEYWORDS.contains(m.group().toUpperCase(Locale.ROOT)) ? m.group()
+                        : alias + "." + m.group()))) + ")";
+    }
+
+    private static final Set<String> SQL_KEYWORDS = Set.of("AND", "OR", "NOT", "IS", "NULL", "IN", "LIKE", "BETWEEN",
+            "TRUE", "FALSE", "EXISTS", "CASE", "WHEN", "THEN", "ELSE", "END");
+
+    /** エンティティ e の行を table で見分ける主キーの列。JOINED の継承の親子と @SecondaryTable では、テーブルごとに違うことがある */
+    public String idColumnIn(Entity e, String table) {
+        if (table == null || table.equals(e.table())) {
+            return idColumn(e);
+        }
+        List<Entity> family = new ArrayList<>(List.of(e));
+        parentEntities.getOrDefault(e.className(), List.of()).stream().map(byClass::get)
+                .filter(java.util.Objects::nonNull).forEach(family::add);
+        family.addAll(descendants(e));
+        for (Entity x : family) {
+            String key = secondaryKeys.get(x.className() + "|" + table);
+            if (key != null || table.equals(x.table())) {
+                return key != null ? key : idColumn(x);
+            }
+        }
+        return idColumn(e);
     }
 
     /** 名前を書いていないテーブルと列の名前の作り方の説明 */
@@ -549,7 +728,224 @@ public final class JpaEntities {
         Map<String, Field> fields = new LinkedHashMap<>();
         collectFields(loc, fields, new java.util.HashSet<>());
         joinedTables(loc, className, fields);
+        hibernateSettings(loc, className, entityName, table, ctx);
         return new Entity(className, entityName, table, named, fields, loc.file(), false, List.of());
+    }
+
+    /**
+     * 列と、その値。
+     *
+     * @param table  列のあるテーブル
+     * @param column 列の名前
+     * @param value  SQL に書く値
+     * @param parent 継承のいちばん上のエンティティか
+     */
+    public record Discriminator(String table, String column, String value, boolean parent) {
+    }
+
+    /** 継承の SINGLE_TABLE で子を見分ける列と、Hibernate が SQL に足す条件（@SQLRestriction、@SoftDelete など）を読む */
+    private void hibernateSettings(JavaSources.TypeLocation loc, String className, String entityName, String table,
+                                   ExprEvaluator.Ctx ctx) {
+        List<JavaSources.TypeLocation> chain = new ArrayList<>();
+        Set<TypeDeclaration<?>> seen = new java.util.HashSet<>();
+        for (JavaSources.TypeLocation cur = loc; cur != null && seen.add(cur.type()) && chain.size() < 10;
+                cur = parent(cur).orElse(null)) {
+            if (annotation(cur.type().getAnnotations(), "Entity").isPresent()) {
+                chain.add(cur);
+            }
+        }
+        JavaSources.TypeLocation root = chain.isEmpty() ? loc : chain.get(chain.size() - 1);
+        List<AnnotationExpr> top = root.type().getAnnotations();
+        List<AnnotationExpr> own = loc.type().getAnnotations();
+        boolean joined = strategy(chain, "JOINED");
+        Optional<AnnotationExpr> column = annotation(top, "DiscriminatorColumn");
+        if (!strategy(chain, "TABLE_PER_CLASS") && annotation(top, "DiscriminatorFormula").isEmpty()
+                && (column.isPresent() || !joined)) {
+            String value = text(own, "DiscriminatorValue", "value", ctx);
+            String quote = column.isPresent() && column.get().toString().contains("INTEGER") ? "" : "'";
+            Discriminator d = new Discriminator(joined && root != loc ? read(root).table() : table,
+                    Optional.ofNullable(text(top, "DiscriminatorColumn", "name", ctx)).orElse(physical("DTYPE")),
+                    quote + (value != null ? value : entityName) + quote, root == loc);
+            (joined ? joinedDiscriminators : discriminators).put(className, d);
+        }
+        String key = text(own, "PrimaryKeyJoinColumn", "name", ctx);
+        if (key != null && joined) {
+            childKeys.put(className, key);
+        }
+        parentEntities.put(className, chain.stream().filter(c -> c != loc)
+                .map(c -> JavaMapperReader.namespace(c.unit(), c.type()).replace('$', '.')).toList());
+        List<AnnotationExpr> secondary = new ArrayList<>(own.stream()
+                .filter(a -> a.getName().getIdentifier().equals("SecondaryTable")).toList());
+        annotation(own, "SecondaryTables").ifPresent(a -> secondary.addAll(annotations(a, "value")));
+        for (AnnotationExpr a : secondary) {
+            String name = text(List.of(a), "SecondaryTable", "name", ctx);
+            for (AnnotationExpr c : annotations(a, "pkJoinColumns")) {
+                String pk = text(List.of(c), "PrimaryKeyJoinColumn", "name", ctx);
+                if (pk != null) {
+                    secondaryKeys.putIfAbsent(className + "|" + name, pk);
+                }
+            }
+        }
+        // Hibernate は、@MappedSuperclass に書いた条件を使わない
+        for (JavaSources.TypeLocation c : chain) {
+            List<AnnotationExpr> anns = c.type().getAnnotations();
+            String restriction = Optional.ofNullable(text(anns, "SQLRestriction", "value", ctx))
+                    .orElse(text(anns, "Where", "clause", ctx));
+            if (restriction != null) {
+                restrictions.putIfAbsent(className, restriction);
+            }
+            annotation(anns, "SoftDelete").ifPresent(a -> {
+                boolean active = a.toString().contains("ACTIVE");
+                String name = text(anns, "SoftDelete", "columnName", ctx);
+                // JOINED の継承では、いちばん上の親のテーブルに列がある
+                softDeletes.putIfAbsent(className, new Discriminator(joined && c != loc ? read(c).table() : table, name != null ? name
+                        : active ? "active" : "deleted", active ? "true" : "false", true));
+            });
+        }
+        String delete = text(own, "SQLDelete", "sql", ctx);
+        if (delete != null) {
+            sqlDeletes.put(className, delete);
+        }
+        List<AnnotationExpr> written = new ArrayList<>(own);
+        loc.type().getFields().forEach(f -> written.addAll(f.getAnnotations()));
+        loc.type().getMethods().forEach(m -> written.addAll(m.getAnnotations()));
+        List<String> unread = List.of("Filter", "Filters", "FilterJoinTable", "SQLInsert", "SQLUpdate", "SQLSelect",
+                        "SQLDeleteAll", "JoinFormula", "JoinColumnOrFormula", "JoinColumnsOrFormulas", "AssociationOverride",
+                        "AssociationOverrides", "Any", "ManyToAny").stream()
+                .filter(n -> annotation(written, n).isPresent()).map(n -> "@" + n).toList();
+        if (!unread.isEmpty()) {
+            customNotes.put(className, "エンティティ " + entityName + " に書いた " + String.join("、", unread)
+                    + " は読んでいません。その条件と列は入っていないか、違う名前になっています。");
+        }
+    }
+
+    /** アノテーションの member に書いたアノテーション。1 つでも配列でもよい */
+    private static List<AnnotationExpr> annotations(AnnotationExpr a, String member) {
+        com.github.javaparser.ast.expr.Expression value = JavaMapperReader.member(a, member).orElse(null);
+        List<com.github.javaparser.ast.expr.Expression> list = new ArrayList<>();
+        if (value instanceof ArrayInitializerExpr arr) {
+            list.addAll(arr.getValues());
+        } else if (value != null) {
+            list.add(value);
+        }
+        return list.stream().filter(e -> e instanceof AnnotationExpr).map(e -> (AnnotationExpr) e).toList();
+    }
+
+    /** @JoinColumn の並びの、列の名前と参照先の列。名前を書いていないものがあれば空 */
+    private List<JoinPair> joinPairs(List<AnnotationExpr> columns, ExprEvaluator.Ctx ctx) {
+        List<JoinPair> out = new ArrayList<>();
+        for (AnnotationExpr c : columns) {
+            String name = text(List.of(c), "JoinColumn", "name", ctx);
+            if (name == null) {
+                return List.of();
+            }
+            out.add(new JoinPair(name, text(List.of(c), "JoinColumn", "referencedColumnName", ctx)));
+        }
+        return out;
+    }
+
+    /** アノテーションに書いた文字列。書いていないか空なら null */
+    private String text(List<AnnotationExpr> anns, String annotation, String member, ExprEvaluator.Ctx ctx) {
+        return annotation(anns, annotation).flatMap(a -> JavaMapperReader.member(a, member))
+                .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank()).orElse(null);
+    }
+
+    /** 継承の SINGLE_TABLE で、行がどのエンティティのものかを見分ける列と、このエンティティの値。継承が無ければ null */
+    public Discriminator discriminator(Entity e) {
+        Discriminator d = discriminators.get(e.className());
+        return d == null || d.parent() && descendants(e).isEmpty() ? null : d;
+    }
+
+    /** エンティティの行を作るときに、フィールドの無い列にも値を入れる列（見分ける列と、@SoftDelete の列） */
+    public List<Discriminator> extraColumns(Entity e) {
+        List<Discriminator> out = new ArrayList<>();
+        for (Discriminator d : new Discriminator[] {discriminator(e), joinedDiscriminators.get(e.className()),
+                softDeletes.get(e.className())}) {
+            if (d != null) {
+                out.add(d);
+            }
+        }
+        return out;
+    }
+
+    /** 継承の子を見分ける列。JOINED の継承では、親に @DiscriminatorColumn を書いたときだけある。無ければ null */
+    public Discriminator kind(Entity e) {
+        Discriminator d = discriminator(e);
+        return d != null ? d : joinedDiscriminators.get(e.className());
+    }
+
+    /** @SoftDelete のエンティティの、削除したことを書く列（table は、その列のあるテーブル）と値。@SoftDelete でなければ null */
+    public Discriminator softDelete(Entity e) {
+        Discriminator d = softDeletes.get(e.className());
+        return d == null ? null : new Discriminator(d.table(), d.column(), d.value().equals("true") ? "false" : "true",
+                true);
+    }
+
+    /** 1 件ずつの削除で、DELETE の代わりに実行する UPDATE（@SQLDelete か @SoftDelete）。無ければ null */
+    public String deleteSql(Entity e) {
+        Discriminator soft = softDelete(e);
+        return sqlDeletes.containsKey(e.className()) ? sqlDeletes.get(e.className()) : soft == null ? null
+                : "UPDATE " + soft.table() + " SET " + soft.column() + " = " + soft.value() + " WHERE "
+                        + String.join(" AND ", (idColumns(e).size() == 1 ? List.of(idColumnIn(e, soft.table()))
+                                : idColumns(e)).stream().map(c -> c + " = ?").toList());
+    }
+
+    /**
+     * Hibernate がエンティティのテーブルにいつも付ける条件。継承の SINGLE_TABLE の子を見分ける列、@SQLRestriction（@Where）、
+     * @SoftDelete の条件を AND でつなぐ。無ければ null
+     *
+     * @param alias テーブルの別名を返す。引数は、主なテーブルとは別のテーブル（主なテーブルなら null）。別名を付けない
+     *              ときは null を返す
+     */
+    public String condition(Entity e, java.util.function.UnaryOperator<String> alias) {
+        List<String> out = new ArrayList<>();
+        String main = alias.apply(null);
+        String prefix = main == null ? "" : main + ".";
+        Discriminator d = discriminator(e);
+        if (d != null && !d.parent()) {
+            List<String> values = new ArrayList<>(List.of(d.value()));
+            descendants(e).stream().map(this::discriminator).filter(java.util.Objects::nonNull)
+                    .map(Discriminator::value).forEach(values::add);
+            out.add(prefix + d.column() + (values.size() == 1 ? " = " + values.get(0)
+                    : " IN (" + String.join(", ", values) + ")"));
+        }
+        String restriction = restrictions.get(e.className());
+        if (restriction != null) {
+            out.add(main == null ? "(" + restriction + ")" : "(" + qualify(restriction, e, alias) + ")");
+        }
+        Discriminator soft = softDeletes.get(e.className());
+        if (soft != null) {
+            String at = main == null || soft.table().equals(e.table()) ? prefix : alias.apply(soft.table()) + ".";
+            out.add(at + soft.column() + " = " + soft.value());
+        }
+        return out.isEmpty() ? null : String.join(" AND ", out);
+    }
+
+    private static final java.util.regex.Pattern SQL_WORD = java.util.regex.Pattern.compile(
+            "'(?:[^']|'')*'|(?<![\\w.])[A-Za-z_]\\w*(?![\\w.]|\\s*\\()");
+
+    /** SQL の条件に書いたエンティティの列に、テーブルの別名を付ける */
+    private String qualify(String sql, Entity e, java.util.function.UnaryOperator<String> alias) {
+        Set<String> columns = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        columns.addAll(columns(e));
+        Map<String, List<String>> others = otherTables(e);
+        return SQL_WORD.matcher(sql).replaceAll(m -> {
+            String word = m.group();
+            String table = columns.contains(word) ? null : others.entrySet().stream().filter(o -> o.getValue().stream()
+                    .anyMatch(word::equalsIgnoreCase)).map(Map.Entry::getKey).findFirst().orElse("");
+            return java.util.regex.Matcher.quoteReplacement(word.startsWith("'") || "".equals(table) ? word
+                    : alias.apply(table) + "." + word);
+        });
+    }
+
+    /** 読まないアノテーション（@Filter、@SQLInsert など）があることを知らせる注意。無ければ null */
+    public String customNote(Entity e) {
+        return customNotes.get(e.className());
+    }
+
+    /** Map のキーか List の順番を入れる列（@MapKeyColumn、@OrderColumn）。分からなければ null */
+    public String keyColumn(Field f) {
+        return f == null ? null : keyColumns.get(f);
     }
 
     /**
@@ -694,7 +1090,7 @@ public final class JpaEntities {
 
     /**
      * エンティティの行をまとめて削除するときに、一緒に行を削除するテーブル（結合のテーブルと @ElementCollection のテーブル）と、
-     * エンティティを指す列。相手の側に @JoinTable を書いた多対多の関連と、子のエンティティの関連も入れる
+     * その DELETE。相手の側に @JoinTable を書いた多対多の関連と、子のエンティティの関連も入れる
      */
     public Map<String, String> collectionTables(Entity e) {
         Map<String, String> out = new LinkedHashMap<>();
@@ -703,8 +1099,12 @@ public final class JpaEntities {
         for (Entity x : all) {
             x.fields().forEach((name, f) -> {
                 CollectionSource c = name.equals(ID_KEY) ? null : collection(x, f);
-                if (c != null && c.link()) {
-                    out.putIfAbsent(c.table(), c.ownerColumn());
+                if (c != null && c.link() != null) {
+                    String restriction = linkRestriction(c.link(), null);
+                    out.putIfAbsent(c.table(), "DELETE FROM " + c.table() + " WHERE " + (c.owner().size() == 1
+                            ? c.owner().get(0).column() + " IN (?)" : String.join(" AND ", c.owner().stream()
+                                    .map(p -> p.column() + " = ?").toList()))
+                            + (restriction == null ? "" : " AND " + restriction));
                 }
             });
         }
@@ -715,11 +1115,14 @@ public final class JpaEntities {
      * コレクションの行のあるテーブル。
      *
      * @param table       結合のテーブル、要素のコレクションのテーブルか、関連先のエンティティのテーブル
-     * @param ownerColumn コレクションを持つエンティティを指す列
+     * @param owner       コレクションを持つエンティティを指す列と、その参照先の列
      * @param valueColumn 要素の値か、関連先のエンティティの主キーの列
-     * @param link        結合のテーブルか要素のコレクションのテーブルか（関連先のエンティティのテーブルなら false）
+     * @param link        結合のテーブルか要素のコレクションのテーブルのときの、それを書いたフィールド。関連先のエンティティの
+     *                    テーブルなら null
+     * @param target      関連先のエンティティのテーブルのときの、そのエンティティ。それ以外は null
      */
-    public record CollectionSource(String table, String ownerColumn, String valueColumn, boolean link) {
+    public record CollectionSource(String table, List<JoinPair> owner, String valueColumn, Field link,
+                                   Entity target) {
     }
 
     /** エンティティ e のコレクションのフィールド f の行のあるテーブル。コレクションでないか、分からなければ null */
@@ -729,33 +1132,33 @@ public final class JpaEntities {
         }
         JoinTable elements = elementCollectionTable(e, f).orElse(null);
         if (elements != null) {
-            return new CollectionSource(elements.table(), elements.owningColumn(),
-                    elements.otherColumn() != null ? elements.otherColumn() : elements.owningColumn(), true);
+            return new CollectionSource(elements.table(), elements.owners(),
+                    elements.otherColumn() != null ? elements.otherColumn() : elements.owningColumn(), f, null);
         }
         Entity target = f.relation() ? byClass(f.target()) : null;
         if (target == null) {
             return null;
         }
         if (f.targetColumn() != null) {
-            return new CollectionSource(target.table(), f.targetColumn(), idColumn(target), false);
+            return new CollectionSource(target.table(), foreignKey(f, e), idColumn(target), null, target);
         }
         if (f.mappedBy() == null) {
             JoinTable t = joinTable(e, f, target);
-            return new CollectionSource(t.table(), t.owningColumn(), t.otherColumn(), true);
+            return new CollectionSource(t.table(), t.owners(), t.otherColumn(), f, null);
         }
         Field back = target.field(f.mappedBy());
         if (back == null) {
             return null;
         }
         if (back.column() != null) {
-            return new CollectionSource(tableOf(back) != null ? tableOf(back) : target.table(), back.column(),
-                    idColumn(target), false);
+            return new CollectionSource(tableOf(back) != null ? tableOf(back) : target.table(),
+                    foreignKey(back, e), idColumn(target), null, target);
         }
         if (!back.collection()) {
             return null;
         }
         JoinTable t = joinTable(target, back, e);
-        return new CollectionSource(t.table(), t.otherColumn(), t.owningColumn(), true);
+        return new CollectionSource(t.table(), t.others(), t.owningColumn(), back, null);
     }
 
     /** フィールドが入る、エンティティの主なテーブルとは別のテーブル。主なテーブルに入るなら null */
@@ -820,7 +1223,7 @@ public final class JpaEntities {
                 if (annotation(p.getAnnotations(), "Transient").isEmpty()) {
                     Field f = field(p.getAnnotations(), p.getNameAsString(), p.getType(), loc.unit(), ctx);
                     declaredIn.put(f, loc.type());
-                    put(out, f, p.getAnnotations());
+                    put(out, f, p.getAnnotations(), p.getType(), ctx);
                 }
             }
         }
@@ -833,7 +1236,7 @@ public final class JpaEntities {
                 }
                 Field f = field(m.getAnnotations(), name, m.getType(), loc.unit(), ctx);
                 declaredIn.put(f, loc.type());
-                put(out, f, m.getAnnotations());
+                put(out, f, m.getAnnotations(), m.getType(), ctx);
             }
             return;
         }
@@ -844,7 +1247,7 @@ public final class JpaEntities {
             for (VariableDeclarator v : fd.getVariables()) {
                 Field f = field(fd.getAnnotations(), v.getNameAsString(), v.getType(), loc.unit(), ctx);
                 declaredIn.put(f, loc.type());
-                put(out, f, fd.getAnnotations());
+                put(out, f, fd.getAnnotations(), v.getType(), ctx);
             }
         }
     }
@@ -890,24 +1293,12 @@ public final class JpaEntities {
             if (f.column() == null) {
                 return;
             }
-            Field changed = new Field(f.name(), column, f.target(), f.collection(), f.embedded(), f.mappedBy(),
-                    f.joinTable(), f.joinColumn(), f.inverseJoinColumn(), f.targetColumn());
-            for (Set<Field> marks : List.of(idFields, notInserted, notUpdated, eagerFields)) {
-                if (marks.contains(f)) {
-                    marks.add(changed);
-                }
-            }
-            if (declaredIn.containsKey(f)) {
-                declaredIn.put(changed, declaredIn.get(f));
-            }
-            if (fieldTables.containsKey(f)) {
-                fieldTables.put(changed, fieldTables.get(f));
-            }
-            fields.replaceAll((k, v) -> v == f ? changed : v);
+            rename(fields, f, column);
         });
     }
 
-    private void put(Map<String, Field> out, Field f, List<AnnotationExpr> anns) {
+    private void put(Map<String, Field> out, Field f, List<AnnotationExpr> anns, Type type,
+                     ExprEvaluator.Ctx ctx) {
         out.put(f.name(), f);
         if (annotation(anns, "Id").isPresent()) {
             idFields.add(f);
@@ -920,6 +1311,28 @@ public final class JpaEntities {
                     eagerFields.add(f);
                 }
             });
+        }
+        boolean map = type instanceof ClassOrInterfaceType c && c.getNameAsString().equals("Map");
+        String key = null;
+        if (annotation(anns, "OrderColumn").isPresent()) {
+            key = Optional.ofNullable(text(anns, "OrderColumn", "name", ctx)).orElse(physical(f.name() + "_ORDER"));
+        } else if (map && f.collection() && annotation(anns, "MapKey").isEmpty()) {
+            key = Optional.ofNullable(text(anns, "MapKeyColumn", "name", ctx)).orElse(physical(f.name() + "_KEY"));
+        }
+        if (key != null) {
+            keyColumns.put(f, key);
+        }
+        if (f.collection()) {
+            String restriction = Optional.ofNullable(text(anns, "SQLRestriction", "value", ctx))
+                    .orElse(text(anns, "Where", "clause", ctx));
+            if (restriction != null) {
+                fieldRestrictions.put(f, restriction);
+            }
+            String link = Optional.ofNullable(text(anns, "SQLJoinTableRestriction", "value", ctx))
+                    .orElse(text(anns, "WhereJoinTable", "clause", ctx));
+            if (link != null) {
+                linkRestrictions.put(f, link);
+            }
         }
         for (String name : List.of("Column", "JoinColumn")) {
             annotation(anns, name).ifPresent(a -> {
@@ -1047,6 +1460,7 @@ public final class JpaEntities {
                     : annotation(anns, "Column").flatMap(a -> JavaMapperReader.member(a, "name"))
                             .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank()).orElse(physical(name));
             elementCollections.put(f, valueColumn);
+            linkOwners.put(f, table.map(a -> joinPairs(annotations(a, "joinColumns"), ctx)).orElse(List.of()));
             return f;
         }
         if (relation != null) {
@@ -1059,20 +1473,33 @@ public final class JpaEntities {
                     .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank()).orElse(null);
             String joinColumn = joinTableAnn.map(a -> joinColumnName(a, "joinColumns", ctx)).orElse(null);
             String inverseJoinColumn = joinTableAnn.map(a -> joinColumnName(a, "inverseJoinColumns", ctx)).orElse(null);
-            String joinColumnName = annotation(anns, "JoinColumn").flatMap(a -> JavaMapperReader.member(a, "name"))
-                    .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank()).orElse(null);
+            List<AnnotationExpr> joinColumns = new ArrayList<>(anns.stream()
+                    .filter(a -> a.getName().getIdentifier().equals("JoinColumn")).toList());
+            annotation(anns, "JoinColumns").ifPresent(a -> joinColumns.addAll(annotations(a, "value")));
+            List<JoinPair> keys = joinPairs(joinColumns, ctx);
+            String joinColumnName = keys.isEmpty() ? null : keys.get(0).column();
             String column = null;
             String targetColumn = null;
             if (mappedBy == null && !relation.endsWith("ToMany")) {
                 column = joinColumnName != null ? joinColumnName : physical(name) + "_id";
             } else if (mappedBy == null && relation.equals("OneToMany") && joinTableAnn.isEmpty()
-                    && annotation(anns, "JoinColumn").isPresent()) {
+                    && !joinColumns.isEmpty()) {
                 // 片方向の OneToMany に @JoinColumn を書くと、関連先のテーブルの外部キーの列で結ぶ
                 targetColumn = joinColumnName != null ? joinColumnName : physical(name) + "_id";
             }
             String targetClass = qualifyEntity(target, unit);
-            return new Field(name, column, targetClass, relation.endsWith("ToMany"), false, mappedBy, joinTable,
+            Field f = new Field(name, column, targetClass, relation.endsWith("ToMany"), false, mappedBy, joinTable,
                     joinColumn, inverseJoinColumn, targetColumn);
+            foreignKeys.put(f, keys);
+            linkOwners.put(f, joinTableAnn.map(a -> joinPairs(annotations(a, "joinColumns"), ctx)).orElse(List.of()));
+            linkOthers.put(f, joinTableAnn.map(a -> joinPairs(annotations(a, "inverseJoinColumns"), ctx))
+                    .orElse(List.of()));
+            if (column != null && joinColumnName == null) {
+                (annotation(anns, "PrimaryKeyJoinColumn").isPresent() ? primaryKeyJoins : unnamedKeys).add(f);
+            }
+            annotation(anns, "MapsId").ifPresent(a -> mapsIds.put(f, Optional.ofNullable(
+                    text(anns, "MapsId", "value", ctx)).orElse("")));
+            return f;
         }
         String column = annotation(anns, "Column").flatMap(a -> JavaMapperReader.member(a, "name"))
                 .map(e -> unquote(evaluator.eval(e, ctx))).filter(s -> !s.isBlank()).orElse(physical(name));
@@ -1102,9 +1529,11 @@ public final class JpaEntities {
      * @param otherColumn  関連先のエンティティを指す列
      * @param named        @JoinTable でテーブルの名前を書いたか
      * @param columnsNamed @JoinTable の joinColumns と inverseJoinColumns で、両方の列の名前を書いたか
+     * @param owners       owningColumn を含む、関連を持つ側を指すすべての列（複合の主キーでは 2 つ以上）と、その参照先
+     * @param others       otherColumn を含む、関連先を指すすべての列と、その参照先
      */
     public record JoinTable(String table, String owningColumn, String otherColumn, boolean named,
-                            boolean columnsNamed) {
+                            boolean columnsNamed, List<JoinPair> owners, List<JoinPair> others) {
 
         /** 名前を推定したところを「注意」に書く文。すべて書いてあれば空 */
         public String guessNote() {
@@ -1132,7 +1561,14 @@ public final class JpaEntities {
         String otherColumn = f.inverseJoinColumn() != null ? f.inverseJoinColumn()
                 : physical(f.name()) + "_" + idColumn(other);
         return new JoinTable(table, owningColumn, otherColumn, f.joinTable() != null,
-                f.joinColumn() != null && f.inverseJoinColumn() != null);
+                f.joinColumn() != null && f.inverseJoinColumn() != null,
+                linkPairs(linkOwners.get(f), physical(back), owning), linkPairs(linkOthers.get(f), physical(f.name()), other));
+    }
+
+    /** 結合のテーブルの列の組。列の名前を書いていなければ「名前_主キーの列」にする */
+    private List<JoinPair> linkPairs(List<JoinPair> written, String name, Entity referenced) {
+        return written != null && !written.isEmpty() ? pairs(written, null, referenced)
+                : idColumns(referenced).stream().map(c -> new JoinPair(name + "_" + c, c)).toList();
     }
 
     /**
@@ -1148,7 +1584,7 @@ public final class JpaEntities {
         String owningColumn = f.joinColumn() != null ? f.joinColumn()
                 : physical(owning.entityName()) + "_" + idColumn(owning);
         return Optional.of(new JoinTable(table, owningColumn, elementCollections.get(f), f.joinTable() != null,
-                f.joinColumn() != null));
+                f.joinColumn() != null, linkPairs(linkOwners.get(f), physical(owning.entityName()), owning), List.of()));
     }
 
     /**
@@ -1174,8 +1610,16 @@ public final class JpaEntities {
 
     /** @ElementCollection の値のテーブルを結合するための関連。値のテーブルの持ち主を指す列で結ぶ */
     public Field elementRelation(Entity owning, Field f) {
-        return new Field(f.name(), null, f.target(), true, false, null, null, null, null,
-                elementCollectionTable(owning, f).map(JoinTable::owningColumn).orElse(null));
+        return elementRelations.computeIfAbsent(owning.className() + "#" + f.name(), k -> {
+            JoinTable t = elementCollectionTable(owning, f).orElse(null);
+            Field relation = new Field(f.name(), null, f.target(), true, false, null, null, null, null,
+                    t == null ? null : t.owningColumn());
+            foreignKeys.put(relation, t == null ? List.of() : t.owners());
+            if (fieldRestrictions.containsKey(f)) {
+                fieldRestrictions.put(relation, fieldRestrictions.get(f));
+            }
+            return relation;
+        });
     }
 
     /** 主キーの列。複合の主キーでは 1 つめの列。主キーが分からないときは id にする */
@@ -1268,8 +1712,13 @@ public final class JpaEntities {
                         out.add(c);
                     }
                 }
-            } else if (f.column() != null && !out.contains(f.column())) {
-                out.add(f.column());
+            } else if (f.column() != null) {
+                List<JoinPair> keys = foreignKeys.getOrDefault(f, List.of());
+                for (String c : keys.isEmpty() ? List.of(f.column()) : keys.stream().map(JoinPair::column).toList()) {
+                    if (!out.contains(c)) {
+                        out.add(c);
+                    }
+                }
             }
         }
         return out;
@@ -1291,6 +1740,9 @@ public final class JpaEntities {
         Map<String, Field> out = new LinkedHashMap<>();
         collectFields(loc, out, new java.util.HashSet<>());
         out.remove(ID_KEY);
+        if (allRead) {
+            resolveKeys(out, null);
+        }
         override(out, embeddedOverrides.getOrDefault(f, Map.of()));
         return out;
     }

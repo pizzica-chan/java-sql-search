@@ -753,11 +753,20 @@ public final class JpaQueryReader {
             return s;
         }
         List<String> variants = new ArrayList<>(s.resolved().variants());
+        String type = s.type();
+        String instead = entities.deleteSql(entity);
+        if (instead != null) {
+            // @SQLDelete か @SoftDelete のエンティティは、1 件ずつの DELETE の代わりに、その SQL を実行する
+            variants.set(0, SqlText.format(instead));
+            type = statementType(instead);
+        }
         variants.addAll(more);
         String display = SqlText.format(String.join(";\n\n", variants));
-        return new ResolvedStatement(s.file(), s.relativePath(), s.namespace(), s.id(), s.type(), s.databaseId(),
+        return new ResolvedStatement(s.file(), s.relativePath(), s.namespace(), s.id(), type, s.databaseId(),
                 s.source(), s.startLine(), s.endLine(), new SqlResolver.Resolved(display, display, variants), s.raw(),
-                s.notes());
+                instead == null ? s.notes() : java.util.stream.Stream.concat(s.notes().stream(),
+                        java.util.stream.Stream.of("@SQLDelete か @SoftDelete があるので、DELETE の代わりに UPDATE などの SQL を実行します。"))
+                        .toList());
     }
 
     /** 同じ名前のメソッドの文を 1 つにまとめる。SQL が違えば、両方の SQL を文の SQL にする */

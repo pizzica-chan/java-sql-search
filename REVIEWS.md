@@ -1164,3 +1164,46 @@
     - `save` の前の SELECT。前から注意に出している
     - `UPDATE` と `DELETE` で、Hibernate が対象の行を一時テーブルに集めるための SELECT。データベースによって使わないこともあり、書き込むテーブルは文に入っている
     - `@SecondaryTable` の列がすべて null のときに、`save` がその行を削除すること
+
+## 2026-12-22 Hibernate と比べるセルフレビューの 2 回目（6fc4e73 のあと）
+
+- 観点: 1 回目に直したコードが、直すときに使わなかったエンティティと書き方でも合っているか。Hibernate が自動で足す条件が入っているか
+- 範囲: `Jpql`、`JpaEntities`、`SpringDataMethods`、`JpaQueryReader`。1 回目と同じ環境（Hibernate 6.6.4、Spring Data JPA 3.4.1、H2）で、新しく作った 2 組のエンティティのクエリ 314 とおりを実行し、テーブルと操作の種類、列を比べた。Spring Data JDBC、R2DBC、MyBatis、画面は対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 指摘 9 件。すべて直した。はじめの 3 件は、よく使う書き方なのに注意も出ていなかった
+  - `@SQLRestriction`、`@Where`、`@SoftDelete` の条件の列が出ず、`@SQLDelete` と `@SoftDelete` の論理削除を DELETE としていた（`JpaEntities`、`Jpql`、`SpringDataMethods`、`JpaQueryReader`）
+  - 別名の無い `from Item where parent.iname = 'x'` や `from Party where made is empty` で、関連先のテーブルと列が欠けていた（`Jpql`）
+  - 1 つのテーブルにまとめる継承で、子を見分ける列（`dtype` など）が出ていなかった（`JpaEntities`、`Jpql`、`SpringDataMethods`）
+  - `exists (select k from i.kids k where k.price > 1)` のように副問い合わせの FROM にコレクションを書くと、構文の正しくない SQL になり、WHERE の列が欠けていた（`Jpql`）
+  - 相手の側に外部キーのある `@OneToOne` を `a.prof is null` と書くと、相手のテーブルが欠けていた（`Jpql`）
+  - `m.job.shop.items is empty` のように、埋め込みのクラスを通るコレクションのテーブルを、注意に出すだけだった（`Jpql`）
+  - `SELECT a.branch.accts` のように SELECT に書いたコレクションの、`JOINED` の子のテーブルが欠けていた（`Jpql`）
+  - `TYPE(i.maker) = Firm` のように、関連をたどる `TYPE` の関連先のテーブルが欠けていた（`Jpql`）
+  - `KEY(a)` を Map の値の列にしていた。`@MapKeyColumn` と `@OrderColumn` の列は、`save` の INSERT にも入れる（`JpaEntities`、`Jpql`、`SpringDataMethods`）
+  - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道を 6fc4e73 と比べた。差は spring-data-examples の 1 件で、子のエンティティのある `User` の `save` に `dtype` の列が付いた
+  - 見つけた書き方のテストは `JpaMappingVariantsTest` に入れた
+  - 直さないもの:
+    - 1 回目に「直さないもの」とした、EAGER の関連と、一時テーブルに集めるための SELECT
+    - `u.roles is not empty` の関連先が `@SoftDelete` のときに、Hibernate が関連先のテーブルも外部結合で読むこと。結果に影響しない結合で、中間のテーブルは文に入っている
+    - `TABLE_PER_CLASS` の子のエンティティの UPDATE と DELETE で、Hibernate 6.6.4 が親のテーブルにも書き込むこと。UPDATE は、親のテーブルに無い列を書いてエラーになった
+
+## 2026-12-22 Hibernate と比べるセルフレビューの 3 回目（2 回目の未コミットの変更を含む）
+
+- 観点: 2 回目に足した条件の処理が、継承と組み合わせても合っているか。まだ試していない外部キーの書き方で、結合の列が合っているか
+- 範囲: `JpaEntities`、`Jpql`、`SpringDataMethods`。1 回目と同じ環境で、新しく作った 1 組のエンティティのクエリ 156 とおりを実行し、テーブルと操作の種類、列を比べた。`JOINED` と `TABLE_PER_CLASS` の継承と論理削除の組み合わせ、複合の外部キー、`@MapsId`、`@IdClass`、WHERE に OR、CASE、窓関数、WITH、UNION のある JPQL を含む。Spring Data JDBC、R2DBC、MyBatis、画面は対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 指摘 8 件。すべて直した。漏れの無い文は、156 のうち 97 から 132 に増えた。はじめの 2 件は 2 回目に入れたもの、残りは前からあったもので、注意も出ていなかった
+  - `JOINED` の継承の親に `@SoftDelete` を書くと、親のテーブルの列を子のテーブルの列とし、論理削除なのに親のテーブルの行を DELETE していた（`JpaEntities`、`Jpql`、`SpringDataMethods`）
+  - `existsById` と `deleteAllInBatch` に足した条件が、結合していないテーブルの列を使っていた（`SpringDataMethods`）
+  - 複合の外部キー（`@JoinColumns`）を、実際には無い 1 つの列（`ord_id` など）にしていた。`@JoinTable` の複合の列も、1 つめだけを使っていた（`JpaEntities`、`Jpql`、`SpringDataMethods`）
+  - `referencedColumnName` で主キーでない列を参照する関連を、主キーと結合していた（`Jpql`）
+  - `@PrimaryKeyJoinColumn` に書いた子のテーブルの主キーの名前と、`@MapsId` で外部キーと共有する主キーの名前を読んでいなかった（`JpaEntities`）
+  - 外部キーの列の名前を書いていないとき、関連先の主キーの列の名前にかかわらず `_id` を付けていた（`JpaEntities`）
+  - 関連のフィールドに書いた `@SQLRestriction`、`@Where`、`@SQLJoinTableRestriction` の条件が出ていなかった（`JpaEntities`、`Jpql`）
+  - `JOINED` の継承の親に `@DiscriminatorColumn` を書いたとき、`TYPE` と INSERT にその列が出ていなかった（`JpaEntities`、`Jpql`）
+  - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道の結果は、直す前と同じだった
+  - 見つけた書き方のテストは `JpaMappingVariantsTest` に入れた
+  - 直さないもの:
+    - 1 回目と 2 回目に「直さないもの」とした、一時テーブルに集めるための SELECT と、`save` の前の SELECT
+    - `@OrderBy` を書いたコレクションを `JOIN FETCH` したときに、Hibernate が足す ORDER BY の列
+    - 複合の外部キーを `SET l.ord = ?1` のように更新するときの、2 つめからの列。注意に出す

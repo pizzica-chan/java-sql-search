@@ -124,8 +124,8 @@ public final class SpringDataMethods {
         for (String other : others.keySet()) {
             String a = "x" + (++n);
             all.append(", ").append(a).append(".*");
-            from.append(" JOIN ").append(other).append(' ').append(a).append(" ON ").append(String.join(" AND ",
-                    ids.stream().map(c -> a + "." + c + " = x." + c).toList()));
+            from.append(" JOIN ").append(other).append(' ').append(a).append(" ON ")
+                    .append(sameRow(a, other, e, entities));
         }
         // 継承の JOINED の子のテーブルは、外部結合で読む
         List<String> children = entities.childTables(e);
@@ -133,11 +133,15 @@ public final class SpringDataMethods {
         for (String child : children) {
             String a = "x" + (++n);
             all.append(", ").append(a).append(".*");
-            readFrom.append(" LEFT JOIN ").append(child).append(' ').append(a).append(" ON ").append(String.join(" AND ",
-                    ids.stream().map(c -> a + "." + c + " = x." + c).toList()));
+            readFrom.append(" LEFT JOIN ").append(child).append(' ').append(a).append(" ON ")
+                    .append(sameRow(a, child, e, entities));
         }
         List<String> deleted = new ArrayList<>(others.keySet());
         deleted.addAll(children);
+        if (entities.softDelete(e) != null) {
+            // @SoftDelete では、削除したことを書く UPDATE だけで、どのテーブルの行も消さない
+            deleted.clear();
+        }
         String select = all.append(" FROM ").append(readFrom).toString();
         List<String> sqls = new ArrayList<>();
         List<String> notes = new ArrayList<>();
@@ -155,17 +159,26 @@ public final class SpringDataMethods {
                 List<String> sets = cols.stream().filter(c -> !ids.contains(c) && !fixed.contains(c))
                         .map(c -> c + " = ?").toList();
                 Set<String> skipped = entities.readOnlyColumns(e, true);
-                sqls.add(insert(t, cols.stream().filter(c -> ids.contains(c) || !skipped.contains(c)).toList()));
+                // 継承の子を見分ける列と @SoftDelete の列は、フィールドが無くても値を入れる
+                List<String> inserted = new ArrayList<>(cols.stream()
+                        .filter(c -> ids.contains(c) || !skipped.contains(c)).toList());
+                entities.extraColumns(e).stream().filter(d -> d.table().equals(t) && !inserted.contains(d.column()))
+                        .forEach(d -> inserted.add(d.column()));
+                sqls.add(insert(t, inserted));
                 if (!sets.isEmpty()) {
                     sqls.add("UPDATE " + t + " SET " + String.join(", ", sets) + " WHERE " + byId);
                 }
                 others.forEach((other, c) -> {
-                    List<String> row = new ArrayList<>(ids);
+                    List<String> ownIds = idsIn(e, other, entities);
+                    List<String> row = new ArrayList<>(ownIds);
                     c.stream().filter(col -> !ids.contains(col)).forEach(row::add);
-                    sqls.add(insert(other, row));
+                    List<String> added = new ArrayList<>(row);
+                    entities.extraColumns(e).stream().filter(d -> d.table().equals(other) && !added.contains(d.column()))
+                            .forEach(d -> added.add(d.column()));
+                    sqls.add(insert(other, added));
                     if (row.size() > ids.size()) {
                         sqls.add("UPDATE " + other + " SET " + String.join(", ", row.subList(ids.size(), row.size())
-                                .stream().map(col -> col + " = ?").toList()) + " WHERE " + byId);
+                                .stream().map(col -> col + " = ?").toList()) + " WHERE " + equal(ownIds));
                     }
                 });
                 joinTables(e, entities, sqls, notes, true);
@@ -202,8 +215,13 @@ public final class SpringDataMethods {
                 }
             }
             case "deleteById", "delete", "deleteAllById", "deleteAll" -> {
-                sqls.add("DELETE FROM " + t + " WHERE " + byId);
-                deleted.forEach(other -> sqls.add("DELETE FROM " + other + " WHERE " + byId));
+                String instead = entities.deleteSql(e);
+                sqls.add(instead != null ? instead : "DELETE FROM " + t + " WHERE " + byId);
+                if (instead != null) {
+                    notes.add("@SQLDelete か @SoftDelete があるので、DELETE の代わりに UPDATE などの SQL を実行します。");
+                }
+                deleted.forEach(other -> sqls.add("DELETE FROM " + other + " WHERE "
+                        + equal(idsIn(e, other, entities))));
                 sqls.add(select + " WHERE " + byIdAliased);
                 Query links = deletesWithEntity(e, entities);
                 sqls.addAll(links.sqls());
@@ -243,15 +261,18 @@ public final class SpringDataMethods {
                         + "既定の「テーブル_AUD」と REVINFO にしました（Spring Boot では小文字）。@AuditTable や設定で変えた名前は読みません。");
             }
             case "deleteInBatch", "deleteAllInBatch", "deleteAllByIdInBatch" -> {
-                sqls.add("DELETE FROM " + t + " WHERE " + (ids.size() == 1 ? ids.get(0) + " IN (?)" : byId));
+                JpaEntities.Discriminator soft = entities.softDelete(e);
+                String verb = soft != null ? "UPDATE " + soft.table() + " SET " + soft.column() + " = " + soft.value()
+                        : "DELETE FROM " + t;
+                sqls.add(verb + " WHERE " + anyOf(soft != null ? idsIn(e, soft.table(), entities) : ids));
                 deleted.forEach(other -> sqls.add("DELETE FROM " + other + " WHERE "
-                        + (ids.size() == 1 ? ids.get(0) + " IN (?)" : byId)));
-                entities.collectionTables(e).forEach((table, column) -> {
-                    sqls.add("DELETE FROM " + table + " WHERE " + column + " IN (?)");
+                        + anyOf(idsIn(e, other, entities))));
+                entities.collectionTables(e).forEach((table, sql) -> {
+                    sqls.add(sql);
                     notes.add("結合のテーブルか要素のコレクションのテーブル " + table + " の行も削除します。");
                 });
                 if (method.equals("deleteAllInBatch")) {
-                    sqls.add("DELETE FROM " + t);
+                    sqls.add(verb);
                     notes.add("引数を渡さない deleteAllInBatch は、テーブルのすべての行を 1 つの DELETE で削除します。");
                 }
             }
@@ -259,6 +280,7 @@ public final class SpringDataMethods {
                 return null;
             }
         }
+        addConditions(e, entities, sqls, List.copyOf(others.keySet()), from.toString());
         if (!method.startsWith("save")) {
             // 継承の TABLE_PER_CLASS の親のエンティティは、子のテーブルでも同じことをする
             for (JpaEntities.Entity child : entities.unionEntities(e)) {
@@ -270,7 +292,7 @@ public final class SpringDataMethods {
             }
         }
         boolean reads = sqls.stream().anyMatch(q -> q.startsWith("SELECT x.*")) || method.startsWith("save");
-        for (String note : new String[] {entities.tableNote(e), entities.formulaNote(e),
+        for (String note : new String[] {entities.tableNote(e), entities.formulaNote(e), entities.customNote(e),
                 reads ? entities.eagerNote(e, String.join("; ", sqls)) : null}) {
             if (note != null && !notes.contains(note)) {
                 notes.add(note);
@@ -398,6 +420,69 @@ public final class SpringDataMethods {
                 + String.join(", ", cols.stream().map(c -> "?").toList()) + ")";
     }
 
+    /** Hibernate がいつも付ける条件（継承の子を見分ける列、@SQLRestriction、@SoftDelete）を、エンティティを読む SQL などに足す */
+    private static void addConditions(JpaEntities.Entity e, JpaEntities entities, List<String> sqls, List<String> others,
+                                      String from) {
+        String aliased = entities.condition(e, table -> table == null ? "x" : "x" + (others.indexOf(table) + 1));
+        if (aliased == null) {
+            return;
+        }
+        // 条件の列が JOINED の親のテーブルなどにあるときは、そのテーブルを結合して絞る
+        boolean joined = java.util.regex.Pattern.compile("\\bx\\d+\\.").matcher(aliased).find();
+        String target = entities.softDelete(e) != null ? entities.softDelete(e).table() : e.table();
+        String bare = joined ? entities.idColumnIn(e, target) + " IN (SELECT x." + entities.idColumn(e) + " FROM " + from
+                + " WHERE " + aliased + ")" : entities.condition(e, table -> null);
+        // 1 件ずつの UPDATE と DELETE は主キーで絞るだけなので、条件を足さない
+        sqls.replaceAll(sql -> {
+            boolean read = sql.startsWith("SELECT ") && sql.contains(" FROM " + e.table() + " x");
+            boolean bulk = (sql.startsWith("DELETE FROM " + target) || sql.startsWith("UPDATE " + target + " "))
+                    && (sql.contains(" IN (?)") || !sql.contains(" WHERE "));
+            if (!read && !bulk) {
+                return sql;
+            }
+            String condition = read ? aliased : bare;
+            String joins = read && joined && !sql.contains(" JOIN ")
+                    ? sql.replace(" FROM " + e.table() + " x", " FROM " + from) : sql;
+            return joins + (joins.contains(" WHERE ") ? " AND " : " WHERE ") + condition;
+        });
+    }
+
+    /** エンティティの行を table で見分ける主キーの列 */
+    private static List<String> idsIn(JpaEntities.Entity e, String table, JpaEntities entities) {
+        List<String> ids = entities.idColumns(e);
+        return ids.size() == 1 ? List.of(entities.idColumnIn(e, table)) : ids;
+    }
+
+    /** 別名 x のエンティティのテーブルと、別名 alias の table の同じ行を結ぶ条件 */
+    private static String sameRow(String alias, String table, JpaEntities.Entity e, JpaEntities entities) {
+        List<String> ids = entities.idColumns(e);
+        List<String> others = idsIn(e, table, entities);
+        return String.join(" AND ", java.util.stream.IntStream.range(0, ids.size())
+                .mapToObj(i -> alias + "." + others.get(i) + " = x." + ids.get(i)).toList());
+    }
+
+    /** 「a = ? AND b = ?」 */
+    private static String equal(List<String> columns) {
+        return String.join(" AND ", columns.stream().map(c -> c + " = ?").toList());
+    }
+
+    /** いくつもの行を主キーで選ぶ条件 */
+    private static String anyOf(List<String> ids) {
+        return ids.size() == 1 ? ids.get(0) + " IN (?)" : equal(ids);
+    }
+
+    /** 結合のテーブルの、列の組の外部キーの列 */
+    private static List<String> columns(List<JpaEntities.JoinPair> pairs) {
+        return pairs.stream().map(JpaEntities.JoinPair::column).toList();
+    }
+
+    /** 結合のテーブルの行を、関連を持つエンティティで選んで削除する SQL */
+    private static String deleteRows(JpaEntities.JoinTable t, JpaEntities.Field f, JpaEntities entities) {
+        String written = entities.linkRestriction(f, null);
+        return "DELETE FROM " + t.table() + " WHERE " + equal(columns(t.owners()))
+                + (written == null ? "" : " AND " + written);
+    }
+
     /** エンティティを 1 件ずつ削除するときに、結合のテーブルと要素のコレクションのテーブルでも実行する SQL */
     static Query deletesWithEntity(JpaEntities.Entity e, JpaEntities entities) {
         List<String> sqls = new ArrayList<>();
@@ -417,7 +502,8 @@ public final class SpringDataMethods {
             Optional<JpaEntities.JoinTable> elements = entities.elementCollectionTable(e, f.getValue());
             if (elements.isPresent()) {
                 JpaEntities.JoinTable jt = elements.get();
-                sqls.add("SELECT c.* FROM " + jt.table() + " c WHERE c." + jt.owningColumn() + " = ?");
+                sqls.add("SELECT c.* FROM " + jt.table() + " c WHERE " + String.join(" AND ",
+                        columns(jt.owners()).stream().map(c -> "c." + c + " = ?").toList()));
                 notes.add("要素のコレクション " + f.getValue().name() + " のテーブル " + jt.table()
                         + " は、初めて使うときに読みます。" + jt.guessNote());
             }
@@ -435,11 +521,15 @@ public final class SpringDataMethods {
                 // @ElementCollection の値のテーブル。エンティティを保存すると行を作り直し、削除すると行を削除する
                 JpaEntities.JoinTable jt = elements.get();
                 if (save) {
-                    sqls.add("INSERT INTO " + jt.table() + " (" + jt.owningColumn()
-                            + (jt.otherColumn() == null ? "" : ", " + jt.otherColumn()) + ") VALUES (?"
-                            + (jt.otherColumn() == null ? "" : ", ?") + ")");
+                    List<String> row = new ArrayList<>(columns(jt.owners()));
+                    for (String c : new String[] {entities.keyColumn(field), jt.otherColumn()}) {
+                        if (c != null) {
+                            row.add(c);
+                        }
+                    }
+                    sqls.add(insert(jt.table(), row));
                 }
-                sqls.add("DELETE FROM " + jt.table() + " WHERE " + jt.owningColumn() + " = ?");
+                sqls.add(deleteRows(jt, field, entities));
                 notes.add("要素のコレクション " + field.name() + " のテーブル " + jt.table() + " の行も"
                         + (save ? "作り直します。" : "削除します。") + jt.guessNote()
                         + (jt.otherColumn() == null ? "埋め込みのクラスの列は入っていません。" : ""));
@@ -462,10 +552,11 @@ public final class SpringDataMethods {
             // OneToMany も mappedBy を書かなければ、結合のテーブルを使う
             JpaEntities.JoinTable jt = entities.joinTable(e, field, other);
             if (save) {
-                sqls.add("INSERT INTO " + jt.table() + " (" + jt.owningColumn() + ", " + jt.otherColumn()
-                        + ") VALUES (?, ?)");
+                List<String> row = new ArrayList<>(columns(jt.owners()));
+                row.addAll(columns(jt.others()));
+                sqls.add(insert(jt.table(), row));
             }
-            sqls.add("DELETE FROM " + jt.table() + " WHERE " + jt.owningColumn() + " = ?");
+            sqls.add(deleteRows(jt, field, entities));
             notes.add("関連 " + field.name() + " の結合のテーブル " + jt.table() + " の行も"
                     + (save ? "作り直します。" : "削除します。") + jt.guessNote());
         }
