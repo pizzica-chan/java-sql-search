@@ -669,6 +669,28 @@ final class Declarations {
     }
 
     /**
+     * 変数のメソッドの参照（em::persist）の、変数の名前。構文の上では変数の名前も型の名前として読まれる。
+     * 大文字で始まる名前は型（User::getName）とする。変数の参照でなければ null
+     */
+    static String referredVariable(Expression scope) {
+        return scope instanceof com.github.javaparser.ast.expr.TypeExpr t && t.getType() instanceof ClassOrInterfaceType c
+                && c.getScope().isEmpty() && !Character.isUpperCase(c.getNameAsString().charAt(0))
+                ? c.getNameAsString() : null;
+    }
+
+    /**
+     * 要素に使うメソッド参照（users.forEach(em::persist)）が受け取る値の型の名前。List&lt;User&gt; の users なら User とする。
+     * 分からなければ null
+     */
+    String referenceArgumentType(com.github.javaparser.ast.expr.MethodReferenceExpr ref) {
+        Node parent = ref.getParentNode().orElse(null);
+        Type t = parent instanceof VariableDeclarator v ? functionalParameter(v.getType(), 0)
+                : parent instanceof MethodCallExpr call && call.getScope().isPresent() && call.getArguments().contains(ref)
+                && ELEMENT_METHODS.contains(call.getNameAsString()) ? elementType(call.getScope().get()) : null;
+        return t == null ? null : typeName(t);
+    }
+
+    /**
      * ほかのクラスのメソッドに、型の .class とラムダを渡す呼び出し（executor.run(UserMapper.class, m -> ...)）の、
      * ラムダの引数の型。引数が 1 つのラムダで、.class の引数が 1 つだけのときに、その型とする。それ以外は null
      */
@@ -1263,6 +1285,16 @@ final class Declarations {
     String expressionTypeName(Expression e) {
         Type t = exprType(e);
         return t == null ? null : t instanceof ClassOrInterfaceType ? typeName(t) : t.asString();
+    }
+
+    /** Class&lt;User&gt; と Class&lt;? extends User&gt; の型の式なら User。型引数から決まらなければ null */
+    String classArgumentName(Expression e) {
+        List<Type> args = typeArguments(exprType(e));
+        Type t = args.size() == 1 ? args.get(0) : null;
+        if (t instanceof com.github.javaparser.ast.type.WildcardType w) {
+            t = w.getExtendedType().orElse(null);
+        }
+        return t instanceof ClassOrInterfaceType ? typeName(t) : null;
     }
 
     /** 式の要素の型。分からなければ null */

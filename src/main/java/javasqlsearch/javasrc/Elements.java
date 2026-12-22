@@ -98,6 +98,10 @@ final class Elements {
             if (m.getNameAsString().equals("addAll") && m.getArguments().getLast().orElse(null) == e) {
                 return false;
             }
+            // SimpleJdbcInsert に渡す列の名前
+            if (Set.of("usingColumns", "usingGeneratedKeyColumns").contains(m.getNameAsString())) {
+                return false;
+            }
             // String.join(", ", COLUMNS) や Arrays.stream(COLUMNS) に渡すだけなら変わらない
             String target = m.getScope().map(Node::toString).orElse("");
             return !Set.of("String", "Arrays", "List", "Set", "Stream").contains(target)

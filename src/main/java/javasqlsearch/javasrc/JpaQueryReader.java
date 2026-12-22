@@ -169,6 +169,7 @@ public final class JpaQueryReader {
         java.util.Set<Path> files = new java.util.HashSet<>();
         java.util.Set<Named> used = new java.util.HashSet<>();
         noEntity.clear();
+        noQuery.clear();
         for (JavaSources.TypeLocation repo : repositories) {
             int before = out.size();
             readRepository(repo, named, used, out);
@@ -181,6 +182,11 @@ public final class JpaQueryReader {
                     + places(noEntity) + "）。jar の中や別のモジュールのエンティティかもしれません。受け継ぐメソッド（save、"
                     + "findById など）と、メソッドの名前から作るクエリの文は作っていないので、そのテーブルと列は検索と CRUD 表に"
                     + "出ません");
+        }
+        if (!noQuery.isEmpty()) {
+            warn.accept("クエリの分からないリポジトリのメソッドが " + noQuery.size() + " 個あります（" + places(noQuery)
+                    + "）。見つからない名前付きクエリの名前を書いたメソッドや、名前からクエリを決められないメソッドです。"
+                    + "そのメソッドの SQL のテーブルと列は、検索と CRUD 表に出ません");
         }
         for (Named n : namedOrder) {
             if (used.contains(n)) {
@@ -205,6 +211,7 @@ public final class JpaQueryReader {
             files.add(n.file());
         }
         readEntityManagerCalls(javaFiles, out, files);
+        readEntityOperations(javaFiles, out, files);
         // 画面の「Java N ファイル」に出す数なので、orm.xml は数えない
         repositoryFiles = (int) files.stream().filter(f -> f.toString().endsWith(".java")).count();
         return out;
@@ -278,6 +285,104 @@ public final class JpaQueryReader {
                     + places(unknownNames) + "）。エンティティにも orm.xml にも無い名前です（jar の中の orm.xml などに書いたものかもしれません）。"
                     + "そのテーブルと列は、検索と CRUD 表に出ません");
         }
+    }
+
+    /** EntityManager の find や persist のように、エンティティを渡して読み書きする呼び出しを読む。読めないものは警告する */
+    private void readEntityOperations(List<Path> javaFiles, List<ResolvedStatement> out, java.util.Set<Path> files) {
+        List<String> unknown = new ArrayList<>();
+        EntityOperations operations = new EntityOperations(sources.members());
+        for (Path file : javaFiles) {
+            String text = sources.textOnce(file);
+            if (!EntityOperations.mayContain(text)) {
+                continue;
+            }
+            CompilationUnit unit;
+            try {
+                unit = sources.parse(file).orElse(null);
+            } catch (RuntimeException | StackOverflowError e) {
+                continue;
+            }
+            if (unit == null) {
+                continue;
+            }
+            operations.clear();
+            String[] lines = text.split("\\r\\n|\\n|\\r", -1);
+            for (com.github.javaparser.ast.expr.Expression call : unit.findAll(
+                    com.github.javaparser.ast.expr.Expression.class, e -> EntityOperations.method(e) != null)) {
+                try {
+                    EntityOperations.Kind kind = operations.kind(call, unit);
+                    if (kind == null) {
+                        continue;
+                    }
+                    String typeName = operations.entityType(call, unit, entities);
+                    JpaEntities.Entity entity = entities.resolve(typeName, unit);
+                    List<JpaEntities.Entity> candidates = entity != null ? List.of(entity)
+                            : entities.implementations(typeName, unit);
+                    SpringDataMethods.Query q = candidates.isEmpty() || candidates.size() > MAX_IMPLEMENTATIONS ? null
+                            : operation(kind, candidates);
+                    if (q == null) {
+                        unknown.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
+                        continue;
+                    }
+                    addOperation(file, lines, unit, call, candidates, q, out);
+                    files.add(file);
+                } catch (RuntimeException | StackOverflowError e) {
+                    unknown.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
+                }
+            }
+        }
+        if (!unknown.isEmpty()) {
+            warn.accept("EntityManager か Hibernate の Session の find や persist などに渡したエンティティが分からない所が "
+                    + unknown.size() + " か所あります（" + places(unknown) + "）。型引数の型（共通の DAO の T など）で受け取った"
+                    + "エンティティ、" + MAX_IMPLEMENTATIONS + " 個より多くのエンティティが実装する型、読み込んだフォルダに無いエンティティなどです。そのテーブルと列は、検索と CRUD 表に出ません");
+        }
+    }
+
+    /** 渡す値の型を実装したエンティティを、候補にする数の上限。これより多い型（共通の親クラスなど）は、分からないものとする */
+    private static final int MAX_IMPLEMENTATIONS = 8;
+
+    /** 候補のエンティティのすべての SQL。作れなければ null */
+    private SpringDataMethods.Query operation(EntityOperations.Kind kind, List<JpaEntities.Entity> candidates) {
+        java.util.Set<String> sqls = new java.util.LinkedHashSet<>();
+        java.util.Set<String> notes = new java.util.LinkedHashSet<>();
+        for (JpaEntities.Entity e : candidates) {
+            SpringDataMethods.Query q = SpringDataMethods.operation(kind, e, entities);
+            if (q == null) {
+                return null;
+            }
+            sqls.addAll(q.sqls());
+            notes.addAll(q.notes());
+        }
+        return new SpringDataMethods.Query(List.copyOf(sqls), List.copyOf(notes));
+    }
+
+    private void addOperation(Path file, String[] lines, CompilationUnit unit,
+                              com.github.javaparser.ast.expr.Expression call, List<JpaEntities.Entity> found,
+                              SpringDataMethods.Query q, List<ResolvedStatement> out) {
+        int line = call.getBegin().map(p -> p.line).orElse(1);
+        TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
+        String methodName = call.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class)
+                .map(c -> c.getNameAsString()).orElse("<init>");
+        String namespace = type == null ? "" : JavaMapperReader.namespace(unit, type);
+        String id = JdbcQueryReader.uniqueId(callIds, file, namespace, methodName + "@" + line);
+        List<String> notes = new ArrayList<>();
+        notes.add("EntityManager か Hibernate の Session の " + EntityOperations.method(call) + " です。ソースに SQL が無いので、エンティティ "
+                + String.join("、", found.stream().map(JpaEntities.Entity::entityName).toList())
+                + " のテーブルと列から、実行する SQL を推定しました。");
+        if (found.size() > 1) {
+            notes.add("渡す値の型を実装するか継承したエンティティが " + found.size() + " 個あり、どれを渡すか分からないので、"
+                    + "そのすべての SQL を並べています。");
+        }
+        notes.addAll(q.notes());
+        String display = SqlText.format(String.join(";\n\n", q.sqls()));
+        ResolvedStatement s = new ResolvedStatement(file, sources.relative(file), namespace, id,
+                statementType(q.sqls().get(0)), "", SqlStatement.Source.JPA, line,
+                call.getEnd().map(p -> p.line).orElse(line), new SqlResolver.Resolved(display, display,
+                q.sqls().stream().map(SqlText::format).toList()), JavaMapperReader.extractCall(lines, call), notes);
+        outsideRepository.add(s);
+        out.add(s);
+        callers.computeIfAbsent(namespace + "." + id, k -> new ArrayList<>()).add(new Caller(file, sources.relative(file),
+                line, (type == null ? "" : type.getNameAsString() + ".") + methodName, SqlText.codeLine(lines, line)));
     }
 
     static String places(List<String> list) {
@@ -511,6 +616,10 @@ public final class JpaQueryReader {
                     byName.put(m.getNameAsString(), out.size());
                     out.add(s);
                 }
+                if (s == null && entity != null && !NO_SQL_METHODS.contains(m.getNameAsString())
+                        && !implementedByImpl(repo, m.getNameAsString())) {
+                    noQuery.add(sources.relative(repo.file()) + ":" + JavaMapperReader.line(m, false));
+                }
             } catch (RuntimeException | StackOverflowError e) {
                 warn.accept(sources.relative(repo.file()) + ":" + JavaMapperReader.line(m, true) + ": "
                         + m.getNameAsString() + " のクエリを読み取れません: " + e);
@@ -519,6 +628,16 @@ public final class JpaQueryReader {
         if (entity != null) {
             readInherited(repo, lines, namespace, entity, declared, named, used, out);
         }
+    }
+
+    /** クエリを決められなかったリポジトリのメソッド。読み終えたら警告に出す */
+    private final List<String> noQuery = new ArrayList<>();
+
+    /** リポジトリの名前に Impl を付けたクラスに、同じ名前のメソッドを書いているか。そのメソッドの SQL は、実装のクラスから読む */
+    private boolean implementedByImpl(JavaSources.TypeLocation repo, String method) {
+        String pkg = repo.unit().getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
+        return sources.findType(repo.type().getNameAsString() + "Impl", pkg)
+                .filter(loc -> !loc.type().getMethodsByName(method).isEmpty()).isPresent();
     }
 
     /** リポジトリが JpaRepository などから受け継ぐメソッドの文。リポジトリに同じ名前のメソッドを書いたものは除く */
@@ -554,6 +673,12 @@ public final class JpaQueryReader {
                                 + entity.entityName() + " のクエリにしました。");
                         inherited.add(s);
                         out.add(s);
+                    } else if (!NO_SQL_METHODS.contains(m.getNameAsString())
+                            && !implementedByImpl(base, m.getNameAsString())) {
+                        String at = sources.relative(base.file()) + ":" + JavaMapperReader.line(m, false);
+                        if (!noQuery.contains(at)) {
+                            noQuery.add(at);
+                        }
                     }
                 } catch (RuntimeException | StackOverflowError e) {
                     warn.accept(sources.relative(base.file()) + ":" + JavaMapperReader.line(m, true) + ": "
@@ -652,6 +777,9 @@ public final class JpaQueryReader {
         }
     }
 
+    /** メソッドにクエリを書くアノテーション */
+    private static final java.util.Set<String> QUERY_ANNOTATIONS = java.util.Set.of("Query", "NativeQuery");
+
     private ResolvedStatement readMethod(Path file, String[] lines, CompilationUnit unit, String namespace,
                                          JpaEntities.Entity entity, MethodDeclaration m, Map<String, Named> named,
                                          java.util.Set<Named> used) {
@@ -661,17 +789,20 @@ public final class JpaQueryReader {
         String id = m.getNameAsString();
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, m.findAncestor(TypeDeclaration.class).orElse(null), null);
         Optional<AnnotationExpr> query = m.getAnnotations().stream()
-                .filter(a -> a.getName().getIdentifier().equals("Query")).findFirst();
+                .filter(a -> QUERY_ANNOTATIONS.contains(a.getName().getIdentifier())).findFirst();
+        // Spring Data JPA 3.4 からの @NativeQuery は、@Query(nativeQuery = true) と同じ
+        boolean nativeAnnotation = query.isPresent() && query.get().getName().getIdentifier().equals("NativeQuery");
         String queryName = query.flatMap(a -> JavaMapperReader.member(a, "name")).map(e -> evaluator.eval(e, ctx))
                 .orElse("");
         String value = query.flatMap(a -> JavaMapperReader.member(a, "value")).map(e -> evaluator.eval(e, ctx))
                 .orElse("").trim();
         if (query.isPresent() && !value.isEmpty()) {
             // Spring Data JDBC と R2DBC の @Query は、いつも SQL
-            boolean nativeQuery = store.relational() || query.flatMap(a -> JavaMapperReader.member(a, "nativeQuery"))
+            boolean nativeQuery = store.relational() || nativeAnnotation || query.flatMap(a -> JavaMapperReader.member(a, "nativeQuery"))
                     .map(e -> e instanceof BooleanLiteralExpr b && b.getValue()).orElse(false);
             List<String> notes = new ArrayList<>();
             notes.add(store.relational() ? store.label() + " の @Query の SQL です。"
+                    : nativeAnnotation ? "Spring Data JPA の @NativeQuery の SQL です。"
                     : nativeQuery ? "Spring Data JPA の @Query（nativeQuery = true）の SQL です。"
                     : "Spring Data JPA の @Query の JPQL を、テーブルと列の名前の SQL に置き換えて解析しています。");
             List<String> parts = store == SpringDataStores.Store.JDBC && entity != null

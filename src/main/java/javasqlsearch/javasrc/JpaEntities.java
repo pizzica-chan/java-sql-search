@@ -232,6 +232,7 @@ public final class JpaEntities {
             byName.putIfAbsent(e.entityName(), e);
             sameName.computeIfAbsent(e.entityName(), k -> new ArrayList<>()).add(e);
             files.put(e.className(), loc.file());
+            locations.put(e.className(), loc);
         }
         allRead = true;
         // 主キーの列の名前は、関連の外部キーの列の名前で決まることもある（@MapsId など）ので、2 回に分けて決める
@@ -596,6 +597,44 @@ public final class JpaEntities {
         String pkg = packageOf(full);
         return sources.findType(name, pkg).filter(loc -> loc.unit().getPackageDeclaration()
                 .map(p -> p.getNameAsString()).orElse("").equals(pkg));
+    }
+
+    /** エンティティのクラスを書いた場所 */
+    private final Map<String, JavaSources.TypeLocation> locations = new LinkedHashMap<>();
+    /** 読み込んだソースの型の完全な名前から、それを実装するか継承したエンティティ。初めて使うときに作る */
+    private Map<String, List<Entity>> subtypes;
+
+    /**
+     * ソースに書いた型の名前（インターフェースか、エンティティでない親クラス）を実装するか継承したエンティティ。
+     * Order と OrderImpl のように、変数をインターフェースの型で書いたコードで、渡すエンティティの候補にする
+     */
+    List<Entity> implementations(String typeName, CompilationUnit unit) {
+        JavaSources.TypeLocation at = typeName == null ? null : sourceType(typeName, unit).orElse(null);
+        if (at == null) {
+            return List.of();
+        }
+        if (subtypes == null) {
+            subtypes = new HashMap<>();
+            locations.forEach((name, loc) -> addSupertypes(byClass.get(name), loc, new java.util.HashSet<>()));
+        }
+        return subtypes.getOrDefault(JavaMapperReader.namespace(at.unit(), at.type()), List.of());
+    }
+
+    private void addSupertypes(Entity e, JavaSources.TypeLocation loc, Set<String> seen) {
+        if (!(loc.type() instanceof ClassOrInterfaceDeclaration c)) {
+            return;
+        }
+        List<ClassOrInterfaceType> supers = new ArrayList<>(c.getExtendedTypes());
+        supers.addAll(c.getImplementedTypes());
+        for (ClassOrInterfaceType t : supers) {
+            sourceType(t.getNameWithScope(), loc.unit()).ifPresent(up -> {
+                String name = JavaMapperReader.namespace(up.unit(), up.type());
+                if (seen.add(name)) {
+                    subtypes.computeIfAbsent(name, k -> new ArrayList<>()).add(e);
+                    addSupertypes(e, up, seen);
+                }
+            });
+        }
     }
 
     private static String packageOf(String full) {

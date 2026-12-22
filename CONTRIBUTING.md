@@ -33,6 +33,8 @@
 | 関連の外部キーの列と、その参照先の列（`@JoinColumn`、`@JoinColumns`、`referencedColumnName`、`@JoinTable`） | `javasrc.JpaEntities.foreignKey` と `JoinTable`。複合の外部キーでは 2 つ以上になるので、`Field.column` の 1 列だけで結合の条件を作らない |
 | Spring Data のリポジトリがどのストア（JPA、JDBC、R2DBC、MongoDB など）のものか | `javasrc.SpringDataStores`。ストアのパッケージやインターフェースを足すときは、ここに足す |
 | Spring Data のリポジトリが受け継ぐメソッド（`save`、`findById` など）と、その SQL | `javasrc.SpringDataMethods`。インターフェースを足すときは 1 行足す |
+| `EntityManager` と Hibernate の `Session` の、エンティティを渡して読み書きするメソッド（`find`、`persist` など）と、渡したエンティティの型 | `javasrc.EntityOperations`。実行する SQL は `SpringDataMethods.operation` で、受け継ぐメソッドの SQL から選ぶ。渡した型がインターフェースのときのエンティティの候補は `JpaEntities.implementations` |
+| `SimpleJdbcInsert` と `SimpleJdbcCall` に渡したテーブル、列、プロシージャの名前の式 | `javasrc.SimpleJdbc` |
 | JPQL を SQL に書き換える | `javasrc.Jpql`。メソッド名から作るクエリ（`javasrc.DerivedQuery`）も、JPQL にしてからここで書き換える |
 | ライブラリの型と、SQL の見つからない呼び出しの警告の文 | `core.LibraryReport` |
 | `${...}` に呼び出し元が渡す値を入れた SQL のテーブルと列 | `core.MapperScanner.valueSqls`。読み込みで構文解析して文の解析の結果に足すので、検索の条件、CRUD 表、列の使われ方の表、条件を組み立てる画面の候補はその結果を使う。表示や検索のときに名前の `${...}` を値に置き換えない |

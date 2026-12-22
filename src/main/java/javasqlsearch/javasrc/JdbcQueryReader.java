@@ -41,8 +41,8 @@ import javasqlsearch.model.SqlStatement;
  *   <li>Spring の JdbcTemplate と NamedParameterJdbcTemplate の query、queryForObject、update、batchUpdate、execute などと、
  *       JdbcClient の sql に渡した文字列</li>
  *   <li>Spring の R2DBC の DatabaseClient の sql に渡した文字列</li>
- *   <li>Spring の SimpleJdbcInsert の execute などと、SimpleJdbcCall の execute など。SQL は書かないので、変数に入れた
- *       ところで呼んだ withTableName や withProcedureName から、Spring が作る SQL を推定する</li>
+ *   <li>Spring の SimpleJdbcInsert の execute などと、SimpleJdbcCall の execute など。SQL は書かないので、
+ *       withTableName や withProcedureName に渡した名前から、Spring が作る SQL を推定する</li>
  * </ul>
  *
  * <p>文字列は {@link ExprEvaluator} で、定数、+ でつないだ文字列、StringBuilder の append から読む。文の namespace は
@@ -178,6 +178,13 @@ public final class JdbcQueryReader {
                     unreadable.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
                 }
             }
+            for (com.github.javaparser.ast.expr.MethodReferenceExpr ref
+                    : unit.get().findAll(com.github.javaparser.ast.expr.MethodReferenceExpr.class)) {
+                // sqls.forEach(jdbcTemplate::execute) のように、メソッド参照に渡る SQL は読まない
+                if (sqlReference(ref)) {
+                    unreadable.add(sources.relative(file) + ":" + ref.getBegin().map(p -> p.line).orElse(0));
+                }
+            }
             if (out.size() > before) {
                 files++;
             }
@@ -230,11 +237,22 @@ public final class JdbcQueryReader {
         return client && type.equals("JdbcClient") ? Kind.CLIENT : null;
     }
 
+    /** SQL を受け取るメソッドのメソッド参照（jdbcTemplate::execute、connection::prepareStatement）か */
+    private boolean sqlReference(com.github.javaparser.ast.expr.MethodReferenceExpr ref) {
+        String name = ref.getIdentifier();
+        if (!SPRING_METHODS.contains(name) && !JDBC_METHODS.contains(name) && !name.equals("sql")) {
+            return false;
+        }
+        String type = scopeType(ref.getScope());
+        return type != null && (SPRING_METHODS.contains(name) && SPRING_TYPES.contains(type)
+                || Set.of("prepareStatement", "prepareCall", "addBatch").contains(name) && JDBC_TYPES.contains(type)
+                || name.equals("sql") && CLIENT_TYPES.contains(type));
+    }
+
     /** 呼んだ式の型の単純名。分からなければ null */
     private String scopeType(Expression scope) {
-        while (scope instanceof com.github.javaparser.ast.expr.EnclosedExpr en) {
-            scope = en.getInner();
-        }
+        // new SimpleJdbcInsert(ds).withTableName("pets").execute(...) のように、変数に入れずに続けて呼んだもの
+        scope = SimpleJdbc.root(scope);
         if (scope instanceof com.github.javaparser.ast.expr.CastExpr c) {
             return springType(scope, Declarations.typeName(c.getType()));
         }
@@ -246,6 +264,8 @@ public final class JdbcQueryReader {
         boolean fieldsOnly = false;
         if (scope instanceof NameExpr n) {
             name = n.getNameAsString();
+        } else if (Declarations.referredVariable(scope) != null) {
+            name = Declarations.referredVariable(scope);
         } else if (scope instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr) {
             name = f.getNameAsString();
             fieldsOnly = true;
@@ -676,109 +696,104 @@ public final class JdbcQueryReader {
     }
 
     /**
-     * SimpleJdbcInsert と SimpleJdbcCall の実行。変数に入れた式（フィールドの初期値か、コンストラクターなどでの代入）で
-     * 呼んだ withTableName、usingColumns、withProcedureName などから、Spring が作る SQL を推定する
+     * SimpleJdbcInsert と SimpleJdbcCall の実行。withTableName、usingColumns、withProcedureName などに渡した名前
+     * （{@link SimpleJdbc}）から、Spring が作る SQL を推定する。名前が 2 つ以上に分かれるときは、それぞれの SQL を作る
      */
     private void readSimple(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, Kind kind,
                             List<ResolvedStatement> out, List<String> unreadable) {
-        int line = call.getBegin().map(p -> p.line).orElse(1);
-        Map<String, List<Expression>> settings = settings(call);
-        TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
-        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, null);
-        String schema = first(settings, "withSchemaName", ctx);
-        String name = kind == Kind.SIMPLE_INSERT ? first(settings, "withTableName", ctx)
-                : Optional.ofNullable(first(settings, "withProcedureName", ctx))
-                        .orElse(first(settings, "withFunctionName", ctx));
-        if (name == null || !PLAIN_NAME.matcher(name).matches()
-                || schema != null && !PLAIN_NAME.matcher(schema).matches()) {
-            unreadable.add(sources.relative(file) + ":" + line);
-            return;
-        }
-        String qualified = schema == null ? name : schema + "." + name;
+        List<String> sqls = new ArrayList<>();
+        List<String> targets = new ArrayList<>();
         List<String> notes = new ArrayList<>();
-        String sql;
-        if (kind == Kind.SIMPLE_INSERT) {
-            List<String> columns = new ArrayList<>();
-            for (Expression e : settings.getOrDefault("usingColumns", List.of())) {
-                columns.add(evaluator.eval(e, ctx).trim());
-            }
-            if (!columns.isEmpty() && columns.stream().allMatch(c -> PLAIN_NAME.matcher(c).matches())) {
-                sql = "INSERT INTO " + qualified + " (" + String.join(", ", columns) + ") VALUES ("
-                        + String.join(", ", Collections.nCopies(columns.size(), "?")) + ")";
-            } else {
-                sql = "INSERT INTO " + qualified + " VALUES (?)";
-                notes.add("SimpleJdbcInsert は、渡した値の名前とテーブルの列から、実行するときに INSERT の列を決めます。"
-                        + "列は分からないので入っていません。");
-            }
-            notes.add(0, "Spring の SimpleJdbcInsert の " + call.getNameAsString() + " で、テーブル " + qualified
-                    + " に行を足します。SQL はソースに無いので、withTableName から推定しました。");
-        } else {
-            sql = "{call " + qualified + "}";
-            notes.add("Spring の SimpleJdbcCall の " + call.getNameAsString() + " で、ストアドプロシージャ " + qualified
-                    + " を呼びます。プロシージャの中で使うテーブルは分かりません。");
-        }
-        add(file, lines, unit, call, "", List.of(SqlText.format(sql)), notes, out);
-    }
-
-    /** テーブル、列、プロシージャの名前に使える文字だけか（値の分からない ${式} を除く） */
-    private static final Pattern PLAIN_NAME = Pattern.compile("[A-Za-z_$][\\w$]*");
-
-    private String first(Map<String, List<Expression>> settings, String method, ExprEvaluator.Ctx ctx) {
-        List<Expression> args = settings.get(method);
-        return args == null || args.isEmpty() ? null : evaluator.eval(args.get(0), ctx).trim();
-    }
-
-    /**
-     * 実行した変数に入れた式の、メソッドの呼び出しの連なり（new SimpleJdbcInsert(ds).withTableName("pets")...）の、
-     * メソッドの名前ごとの引数。変数の初期値と、同じクラスの中で変数に代入した式から探す
-     */
-    private static Map<String, List<Expression>> settings(MethodCallExpr call) {
-        Map<String, List<Expression>> out = new java.util.HashMap<>();
-        Expression scope = call.getScope().get();
-        String name = scope instanceof NameExpr n ? n.getNameAsString()
-                : scope instanceof FieldAccessExpr f ? f.getNameAsString() : null;
-        Optional<TypeDeclaration> type = call.findAncestor(TypeDeclaration.class);
-        if (name == null || type.isEmpty()) {
-            return out;
-        }
-        List<Expression> values = new ArrayList<>();
-        // ローカル変数なら、呼んだ所から見える宣言と、その宣言を使える範囲の中の代入だけを読む。
-        // 兄弟のブロックで同じ名前の変数を宣言し直していても、ほかのブロックの値を混ぜない
-        Node area = type.get();
-        Optional<com.github.javaparser.ast.body.CallableDeclaration> method =
-                scope instanceof NameExpr ? call.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class)
-                        : Optional.empty();
-        Optional<com.github.javaparser.ast.body.VariableDeclarator> local =
-                method.flatMap(m -> Declarations.visibleLocal(m, scope, name));
-        if (local.isPresent()) {
-            local.get().getInitializer().ifPresent(values::add);
-            Node declared = Declarations.scopeOf(local.get());
-            area = declared == null ? area : declared;
-        } else {
-            for (com.github.javaparser.ast.body.VariableDeclarator v
-                    : type.get().findAll(com.github.javaparser.ast.body.VariableDeclarator.class)) {
-                if (v.getNameAsString().equals(name) && v.getParentNode().orElse(null)
-                        instanceof com.github.javaparser.ast.body.FieldDeclaration) {
-                    v.getInitializer().ifPresent(values::add);
+        boolean unknown = false;
+        for (Map<String, List<Expression>> settings : SimpleJdbc.settings(call)) {
+            List<String> names = kind == Kind.SIMPLE_INSERT ? values(settings, "withTableName", unit)
+                    : settings.containsKey("withProcedureName") ? values(settings, "withProcedureName", unit)
+                    : values(settings, "withFunctionName", unit);
+            List<String> schemas = settings.containsKey("withSchemaName") ? values(settings, "withSchemaName", unit)
+                    : List.of("");
+            unknown |= names.isEmpty();
+            for (String name : names) {
+                for (String schema : schemas) {
+                    if (!PLAIN_NAME.matcher(name).matches() || !schema.isEmpty() && !PLAIN_NAME.matcher(schema).matches()) {
+                        unknown = true;
+                        continue;
+                    }
+                    // withCatalogName は SimpleJdbcCall ではパッケージの名前になる。SimpleJdbcInsert の SQL には入らない
+                    List<String> packages = kind == Kind.SIMPLE_CALL ? values(settings, "withCatalogName", unit) : List.of();
+                    String called = packages.isEmpty() || !PLAIN_NAME.matcher(packages.get(0)).matches() ? name
+                            : packages.get(0) + "." + name;
+                    String qualified = schema.isEmpty() ? called : schema + "." + called;
+                    String sql = SqlText.format(kind == Kind.SIMPLE_INSERT ? insert(qualified, settings, unit, notes)
+                            : "{call " + qualified + "}");
+                    if (!sqls.contains(sql)) {
+                        sqls.add(sql);
+                    }
+                    if (!targets.contains(qualified)) {
+                        targets.add(qualified);
+                    }
                 }
             }
         }
-        for (com.github.javaparser.ast.expr.AssignExpr a
-                : area.findAll(com.github.javaparser.ast.expr.AssignExpr.class)) {
-            Expression target = a.getTarget();
-            String targetName = target instanceof NameExpr n ? n.getNameAsString()
-                    : target instanceof FieldAccessExpr f ? f.getNameAsString() : null;
-            if (name.equals(targetName)) {
-                values.add(a.getValue());
-            }
+        if (unknown) {
+            unreadable.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(1));
         }
-        for (Expression value : values) {
-            Expression e = value;
-            while (e instanceof MethodCallExpr m) {
-                out.putIfAbsent(m.getNameAsString(), m.getArguments());
-                e = m.getScope().orElse(null);
-            }
+        if (sqls.isEmpty()) {
+            return;
         }
-        return out;
+        String all = String.join("、", targets);
+        notes.add(0, kind == Kind.SIMPLE_INSERT ? "Spring の SimpleJdbcInsert の " + call.getNameAsString() + " で、テーブル "
+                + all + " に行を足します。SQL はソースに無いので、withTableName から推定しました。"
+                : "Spring の SimpleJdbcCall の " + call.getNameAsString() + " で、ストアドプロシージャ " + all
+                + " を呼びます。プロシージャの中で使うテーブルは分かりません。");
+        if (sqls.size() > 1) {
+            notes.add("名前か列の設定が " + sqls.size() + " 通りあるので、それぞれの SQL を解析に含めています。"
+                    + "表示しているのは、最初の設定の SQL です。");
+        }
+        if (unknown) {
+            notes.add("名前の分からない設定もあります。その設定で使うテーブルかプロシージャは入っていません。");
+        }
+        add(file, lines, unit, call, "", sqls, notes, out);
+    }
+
+    /** SimpleJdbcInsert が作る INSERT。列が分からなければ、列を書かない INSERT にして notes に足す */
+    private String insert(String table, Map<String, List<Expression>> settings, CompilationUnit unit, List<String> notes) {
+        List<Expression> written = settings.getOrDefault("usingColumns", List.of());
+        if (written.size() == 1) {
+            // usingColumns(COLUMNS) や usingColumns(new String[] {"id", "name"}) のように、配列で渡した列
+            Expression array = written.get(0);
+            TypeDeclaration<?> type = array.findAncestor(TypeDeclaration.class).orElse(null);
+            if (array instanceof NameExpr n && type != null) {
+                Expression field = Elements.fieldInitializer(type, n.getNameAsString());
+                array = field == null ? array : field;
+            }
+            List<Expression> elements = Elements.of(array);
+            written = elements == null ? written : elements;
+        }
+        List<String> columns = written.stream().map(e -> evaluator.eval(e, ctx(e, unit)).trim()).toList();
+        if (!columns.isEmpty() && columns.stream().allMatch(c -> PLAIN_NAME.matcher(c).matches())) {
+            return "INSERT INTO " + table + " (" + String.join(", ", columns) + ") VALUES ("
+                    + String.join(", ", Collections.nCopies(columns.size(), "?")) + ")";
+        }
+        String note = "SimpleJdbcInsert は、渡した値の名前とテーブルの列から、実行するときに INSERT の列を決めます。"
+                + "列は分からないので入っていません。";
+        if (!notes.contains(note)) {
+            notes.add(note);
+        }
+        return "INSERT INTO " + table + " VALUES (?)";
+    }
+
+    /** テーブル、列、プロシージャの名前に使える文字だけか（値の分からない ${式} を除く）。「スキーマ.名前」も含む */
+    private static final Pattern PLAIN_NAME = Pattern.compile("[\\p{L}_$][\\p{L}\\p{N}_$]*(?:\\.[\\p{L}_$][\\p{L}\\p{N}_$]*)*");
+
+    private static ExprEvaluator.Ctx ctx(Expression e, CompilationUnit unit) {
+        return new ExprEvaluator.Ctx(unit, e.findAncestor(TypeDeclaration.class).orElse(null),
+                e.findAncestor(com.github.javaparser.ast.body.MethodDeclaration.class).orElse(null));
+    }
+
+    /** 設定のメソッドに渡した名前。if と else などで値が分かれるときは、それぞれの値 */
+    private List<String> values(Map<String, List<Expression>> settings, String method, CompilationUnit unit) {
+        List<Expression> args = settings.getOrDefault(method, List.of());
+        return args.isEmpty() ? List.of()
+                : evaluator.eachIfBranch(() -> evaluator.eval(args.get(0), ctx(args.get(0), unit)).trim());
     }
 }

@@ -1442,3 +1442,16 @@
   - `for (String t : List.of("a", "b")) { mapper.clear(t); }` のように、並べて書いたリストや配列、それを入れた変数と `final` のフィールドの要素を渡す書き方と、`LIST.forEach(t -> mapper.clear(t))` を読む。渡したテーブルが検索と CRUD 表に入る。要素をあとから変えるかもしれないものは、値を決めない（`Elements`）
   - 前の節で足した、フィールドのリストと配列の読み取りも同じ判定にした。`static` ブロックなどで要素を変えている配列を、宣言の値だけで読んでいた
   - 直さないもの: `LIST.get(0)`、`ARRAY[1]`、`Map.of(...).get("k")`、`"a_b".replace(...)`、メソッド参照（`LIST.forEach(mapper::clear)`）。値が決まらないと表示する
+
+## 2026-12-23 SQL を書かない JPA と JDBC の呼び出し（201f0da のあと）
+
+- 観点: 文にも警告にも出ない、JPA と JDBC の書き方が無いか
+- 範囲: `JpaQueryReader`、`JdbcQueryReader`。書き方を 50 種類ほど書いて読み、Broadleaf Commerce、ThingsBoard、shopizer、spring-framework-petclinic でも、直す前と文と警告を比べた。画面は変えていないので対象外
+- モデル: Claude（エフォート: 不明）
+- 結果: 何も出ない漏れ 5 件を直した（`EntityOperationsTest`、`SimpleJdbcTest`、`NativeQueryAnnotationTest`）
+  - `EntityManager` の `find`、`persist`、`merge`、`remove` などと、Hibernate の `Session` の `get`、`save` などを読んでいなかった。渡したエンティティのテーブルと列から文を作る（`EntityOperations`）。エンティティが決まらない所は警告に出す。Broadleaf Commerce では、文が 148 件から 342 件になり、決まらない所が 21 か所残った
+  - Spring Data JPA 3.4 からの `@NativeQuery` を読んでいなかった
+  - `new SimpleJdbcInsert(ds).withTableName("users").execute(...)` のように、変数に入れずに続けて書いたものを読んでいなかった。変数に 2 つの `SimpleJdbcInsert` を入れ直すと、あとのテーブルが抜けていた。名前の集め方を `SimpleJdbc` に分けた
+  - `sqls.forEach(jdbcTemplate::execute)` のように、メソッド参照に渡る SQL があることを知らせていなかった。警告に出す
+  - 名前付きクエリの名前が見つからないなど、クエリの分からないリポジトリのメソッドを知らせていなかった。警告に出す。上の 4 つのプロジェクトでは 0 個だった
+  - 直さないもの: 取り出したエンティティの値を変えるだけで実行される UPDATE。どの変更が書き込まれるかはトランザクションの範囲で決まるので、README に書くだけにする。共通の DAO の型引数の `T` は継承したクラスごとに読み分けずに警告に出す

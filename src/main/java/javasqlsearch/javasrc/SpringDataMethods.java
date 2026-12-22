@@ -307,6 +307,55 @@ public final class SpringDataMethods {
     }
 
     /**
+     * EntityManager の find や persist など（{@link EntityOperations}）が実行する SQL。受け継ぐメソッドの SQL から、その操作で
+     * 実行するものを選ぶ。作れなければ null
+     */
+    static Query operation(EntityOperations.Kind kind, JpaEntities.Entity e, JpaEntities entities) {
+        boolean write = kind != EntityOperations.Kind.READ && kind != EntityOperations.Kind.DELETE;
+        Query base = query(write ? "save" : kind == EntityOperations.Kind.READ ? "findById" : "delete", e, entities,
+                Set.of(), SpringDataStores.Store.JPA);
+        if (base == null || base.sqls().isEmpty()) {
+            return null;
+        }
+        Set<String> own = new java.util.HashSet<>(entities.otherTables(e).keySet());
+        own.add(e.table());
+        entities.unionEntities(e).forEach(child -> own.add(child.table()));
+        List<String> sqls = new ArrayList<>();
+        for (String sql : base.sqls()) {
+            String[] words = sql.split("\\s+", 4);
+            boolean insert = sql.startsWith("INSERT INTO ") && own.contains(words[2]);
+            boolean update = sql.startsWith("UPDATE ") && own.contains(words[1]);
+            boolean run = switch (kind) {
+                // 新しいエンティティなので、自分のテーブルの UPDATE と、結合のテーブルの行の削除は実行しない
+                case INSERT -> !update && !sql.startsWith("DELETE ");
+                case UPDATE -> !insert;
+                default -> true;
+            };
+            if (run) {
+                sqls.add(sql);
+            }
+        }
+        if (sqls.isEmpty()) {
+            return null;
+        }
+        boolean insertOnly = kind == EntityOperations.Kind.INSERT;
+        List<String> notes = new ArrayList<>(base.notes().stream().filter(n -> !n.startsWith("Spring Data JPA ")
+                && !(insertOnly && n.contains("を読むと、関連 ")))
+                .map(n -> insertOnly ? n.replace("の行も作り直します。", "にも行を足します。") : n).toList());
+        if (kind == EntityOperations.Kind.MERGE) {
+            // 主キーで読んでから、行があれば UPDATE、無ければ INSERT を実行する
+            Query read = query("findById", e, entities, Set.of(), SpringDataStores.Store.JPA);
+            read.sqls().stream().filter(sql -> !sqls.contains(sql)).forEach(sqls::add);
+            read.notes().stream().filter(n -> !notes.contains(n)).forEach(notes::add);
+        }
+        if (kind != EntityOperations.Kind.READ) {
+            notes.add("cascade を書いた関連のエンティティの" + (kind == EntityOperations.Kind.DELETE ? "削除" : "書き込み")
+                    + "は入っていません。");
+        }
+        return new Query(sqls, notes);
+    }
+
+    /**
      * Spring Data JDBC と R2DBC の受け継ぐメソッドの SQL。Spring Data JDBC は、集約の中のエンティティ（子のテーブル）も
      * 読み書きする。保存では子のテーブルの行を削除してから作り直し、削除では子のテーブルの行から削除する
      */
