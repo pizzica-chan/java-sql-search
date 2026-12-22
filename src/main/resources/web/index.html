@@ -24,7 +24,7 @@
     <button type="button" id="warnings-btn" class="ghost warn" hidden data-tip="読み込んだときに見つかった、解析できなかったファイル、MyBatis で実行するとエラーになる書き方、このツールが読まないソースや SQL の見つからない mapper の呼び出しの一覧を表示します。">警告 <span id="warnings-count"></span></button>
     <button type="button" id="notes-btn" class="ghost" hidden data-tip="読み込んだときのお知らせ（ソースに無い SQL を推定して一覧に入れたことの説明など）の一覧を表示します。対応は要りません。">お知らせ <span id="notes-count"></span></button>
     <button type="button" id="layout-btn" class="ghost" data-tip="SQL の一覧と詳細（右の欄のタブ）を、左右に並べるか、上下に並べるかを切り替えます。">一覧と詳細を上下に並べる</button>
-    <button type="button" id="settings-btn" class="ghost" data-tip="「ファイルを開く」で使うエディタのコマンドを指定します。">設定</button>
+    <button type="button" id="settings-btn" class="ghost" data-tip="「ファイルを開く」で使うエディタのコマンドと、画面に出す案内や知らせを選びます。">設定</button>
     <button type="button" id="quit-btn" class="ghost" data-tip="このアプリを終了します。">終了</button>
   </div>
 </header>
@@ -326,6 +326,8 @@
     <label class="check field-check"><input type="checkbox" id="trace-variables">SQL に残った <code>${...}</code> の値を、呼び出し元からたどる</label>
     <p class="note">mapper のメソッドの呼び出し元が渡している値を調べて、文の一覧と詳細の欄に表示します。引数をそのまま渡している呼び出し元は、影響範囲と同じ呼び出しの木を作ってさかのぼります。この木はすべての Java のソースを解析して作るので、大きなプロジェクトでは時間とメモリを使います。変えた設定は次に読み込んだときから使います。</p>
     <label class="check field-check"><input type="checkbox" id="show-guides">一覧と詳細の上に、操作の案内を表示する</label>
+    <label class="check field-check"><input type="checkbox" id="show-unread">検索の条件に合うかもしれない文を知らせる</label>
+    <p class="note">構文解析できない SQL や値の決まらない <code>${...}</code> などのために、テーブルか列を読み切れない文があります。その文が検索の条件から外れたときに、件数と名前を表示します。チェックを外すと、検索から漏れた文があっても分かりません。</p>
     <div class="dialog-actions">
       <button type="button" data-close>キャンセル</button>
       <button type="submit" class="primary" id="settings-save">保存</button>

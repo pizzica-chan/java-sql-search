@@ -4881,7 +4881,7 @@ const CALLERS_NONE_NOTE = '見つからなくても、使われていないと�
  */
 function gapText(view, gaps) {
   const s = ui.appState || {};
-  const g = gaps || {};
+  const g = shownGaps(gaps);
   const parts = [];
   // SQL の一覧（list）では、文そのものが一覧に入っていない
   const what = view === 'impact' ? 'の経路' : view === 'columns' ? 'の列' : view === 'list' ? '' : 'のテーブル';
@@ -4925,13 +4925,47 @@ function gapNotes(view, gaps) {
   return text ? [el('br'), text, warningsLink()] : [];
 }
 
+/** 「条件に合うかもしれない文」の知らせを出すか。既定は出す */
+function unreadShown() {
+  return localStorage.getItem('hideUnread') !== '1';
+}
+
+/** 設定で「条件に合うかもしれない文」の知らせを出さないことにしていれば、その数を 0 にした gaps */
+function shownGaps(gaps) {
+  const g = gaps || {};
+  return unreadShown() ? g : { ...g, unread: 0, unreadInside: 0, unreadStatements: [] };
+}
+
+/**
+ * 「条件に合うかもしれない文」の知らせを出すかどうかを変え、開いている一覧か表の注記を作り直す。
+ * 検索はやり直さない。やり直すと、知らせから開いた文（一覧に無い文）の詳細が閉じる
+ */
+function setUnreadShown(show) {
+  if (show === unreadShown()) return;
+  localStorage.setItem('hideUnread', show ? '0' : '1');
+  // 条件が正しくないときは、結果も注記も隠してある
+  if (!ui.generation || !$('search-error').hidden) return;
+  renderResultsGap();
+  if (ui.listView === 'tables') loadTables();
+  if (ui.listView === 'columns') loadColumns();
+  if (ui.listView === 'impact') loadImpact();
+}
+
 /** 条件に一致しなかったのかもしれない文の名前。押すと、一覧に無くても詳細を表示する */
 function unreadList(gaps) {
   const list = (gaps && gaps.unreadStatements) || [];
   if (!list.length) return null;
   return el('ul', { class: 'unread-list' }, ...list.map((x) => el('li', {},
     el('button', { type: 'button', class: 'linkish mono', text: x.fullId, onclick: () => select(x.idx) }))),
-  gaps.unread > list.length ? el('li', { class: 'muted', text: `ほか ${gaps.unread - list.length} 件` }) : null);
+  gaps.unread > list.length ? el('li', { class: 'muted', text: `ほか ${gaps.unread - list.length} 件` }) : null,
+  el('li', { class: 'unread-off' }, el('button', {
+    type: 'button', class: 'linkish', text: 'この知らせを出さない',
+    'data-tip': 'テーブルか列を読み切れない文が条件から外れても、知らせなくなります。「設定」で、また出すようにできます。',
+    onclick: () => {
+      setUnreadShown(false);
+      toast('条件に合うかもしれない文を知らせないようにしました。「設定」で、また出すようにできます。');
+    },
+  })));
 }
 
 function warningsLink() {
@@ -4950,10 +4984,10 @@ function renderResultsGap() {
     // 一覧の幅が狭くても注記で一覧の文が隠れないように、1 行の見出しにして、理由は開いて読む
     parts.push(el('details', {},
       // 検索ごとに変わる件数は、開かなくても見えるように見出しに出す
-      el('summary', {}, ui.searchGaps && ui.searchGaps.unread
+      el('summary', {}, shownGaps(ui.searchGaps).unread
         ? el('strong', { text: `条件に合うかもしれないのに、この一覧に入っていない文が ${ui.searchGaps.unread} 件あります。` })
         : 'この一覧に入っていない文があります。', warningsLink()),
-      el('div', { text: gap }), unreadList(ui.searchGaps)));
+      el('div', { text: gap }), unreadList(shownGaps(ui.searchGaps))));
   }
   // 検索した条件で決める（検索窓を書き換えただけのときは変えない）。-called:yes も同じ絞り込み
   const calledNo = (ui.searchQ || '').trim().split(/\s+/)
@@ -5204,6 +5238,7 @@ function showSettings() {
   $('editor-command').value = (ui.appState && ui.appState.editorCommand) || '';
   $('trace-variables').checked = !ui.appState || ui.appState.traceVariables !== false;
   $('show-guides').checked = !document.body.classList.contains('hide-guides');
+  $('show-unread').checked = unreadShown();
   $('settings-dialog').showModal();
   $('editor-command').focus();
 }
@@ -5212,6 +5247,7 @@ async function saveSettings(ev) {
   ev.preventDefault();
   // 案内を表示するかはこの画面（ブラウザ）に保存するので、サーバーには送らない
   setGuidesHidden(!$('show-guides').checked);
+  setUnreadShown($('show-unread').checked);
   try {
     const before = !ui.appState || ui.appState.traceVariables !== false;
     ui.appState = await api('settings', {
