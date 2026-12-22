@@ -2585,13 +2585,14 @@ function tableCard(c) {
     rows.some(Boolean) ? el('div', { class: 'tc-rows' }, ...rows) : null);
 }
 
+/** 「コピー」でコピーする、表示しているものの文字。展開した SQL では、札を表示していても札の無い SQL にする */
 function currentText() {
   const d = ui.detail;
   if (!d) return null;
   // ファイルを取れなかったときに、前に表示したほかのファイルをコピーしないようにする
   if (ui.view === 'file') return ui.fileData && ui.fileData.path === normPath(d.relativePath) ? ui.fileData.content : null;
   if (ui.view === 'raw') return d.raw;
-  return $('opt-annotate').checked ? d.annotated : d.plain;
+  return d.plain;
 }
 
 function renderCode(scrollToFirst) {
@@ -2605,14 +2606,23 @@ function renderCode(scrollToFirst) {
     renderFileCode(scrollToFirst);
     return;
   }
-  const t = currentText();
+  let t = currentText();
+  let marks = [];
+  if (ui.view === 'sql' && $('opt-annotate').checked) {
+    marks = conditionMarks(d.annotated.text, d.plain.text);
+    // 札の位置を決められなければ、条件が見えなくならないように、コメントのままの SQL を表示する
+    if (!marks) {
+      t = d.annotated;
+      marks = [];
+    }
+  }
   let tokens;
   if (ui.view === 'sql') tokens = tokenizeSql(t.text, 0, t.text.length);
   else tokens = d.rawLang === 'java' ? tokenizeJava(t.text) : tokenizeXml(t.text);
   const firstLine = ui.view === 'raw' ? d.startLine : 1;
   const code = $('code');
   code.classList.toggle('wrap', $('opt-wrap').checked);
-  code.replaceChildren(buildCodeLines(t.text, tokens, t.ranges, firstLine));
+  code.replaceChildren(buildCodeLines(t.text, tokens, t.ranges, firstLine, marks));
   if (ui.view === 'raw') renumberProviderLines(code);
   ui.marks = [...code.querySelectorAll('mark[data-first]')];
   ui.markPos = -1;
@@ -4886,41 +4896,74 @@ function updateMatchPos() {
 /**
  * 字句（tokens）と一致の範囲（ranges）を重ねて、行ごとの要素を作る。
  * tokens は {s, e, c}（c は CSS のクラス）の配列で、文字列の全体を隙間なく覆う。
+ * marks は conditionMarks の結果。条件の範囲を色の付いた要素で囲み、頭に札を入れる
  */
-function buildCodeLines(text, tokens, ranges, firstLine) {
+function buildCodeLines(text, tokens, ranges, firstLine, marks = []) {
   const frag = document.createDocumentFragment();
   let lineNo = firstLine;
   let lc = null;
+  // いま開いている条件の範囲。node はいまの行に作った要素（行が変わると作り直す）
+  let open = [];
   // start は行の頭の文字の位置。行の字下げの幅を --ind に入れ、折り返した続きをその幅に合わせる（app.css）
   const newLine = (start) => {
     lc = el('span', { class: 'lc' });
+    for (const o of open) o.node = null;
     let width = 0;
     for (let i = start; i < text.length && (text[i] === ' ' || text[i] === '\t'); i++) width += text[i] === '\t' ? 8 : 1;
     if (width) lc.style.setProperty('--ind', `${width}ch`);
     frag.append(el('div', { class: 'line' }, el('span', { class: 'ln', text: String(lineNo++) }), lc));
   };
+  const host = () => {
+    let parent = lc;
+    for (const o of open) {
+      if (!o.node) {
+        o.node = el('span', { class: 'cond-range r-' + o.kind });
+        parent.append(o.node);
+      }
+      parent = o.node;
+    }
+    return parent;
+  };
+  const applyMark = (m) => {
+    if (m.end) {
+      // BRANCH は choose の中の分岐の終わり。choose そのものは開いたままにする
+      const i = open.map((o) => o.kind).lastIndexOf(m.kind === 'BRANCH' ? 'CHOOSE' : m.kind);
+      if (i >= 0) open = open.slice(0, m.kind === 'BRANCH' ? i + 1 : i);
+      return;
+    }
+    if (m.kind !== 'BIND' && m.kind !== 'SELECTKEY') open.push({ kind: m.kind, node: null });
+    host().append(conditionTag(m));
+  };
   newLine(0);
   let ri = 0;
+  let mi = 0;
   const started = new Set();
+  const put = (parent, s, e, cls, rangeIdx) => {
+    let node = cls ? el('span', { class: cls, text: text.slice(s, e) }) : document.createTextNode(text.slice(s, e));
+    if (rangeIdx !== null) {
+      const m = el('mark', { 'data-range': rangeIdx });
+      if (!started.has(rangeIdx)) {
+        started.add(rangeIdx);
+        m.setAttribute('data-first', '');
+      }
+      m.append(node);
+      node = m;
+    }
+    parent.append(node);
+  };
   const emit = (s, e, cls, rangeIdx) => {
     // 行の区切りで分けて出す
     let pos = s;
     while (pos < e) {
       const nl = text.indexOf('\n', pos);
       const end = nl >= 0 && nl < e ? nl : e;
-      if (end > pos) {
-        let node = cls ? el('span', { class: cls, text: text.slice(pos, end) }) : document.createTextNode(text.slice(pos, end));
-        if (rangeIdx !== null) {
-          const m = el('mark', { 'data-range': rangeIdx });
-          if (!started.has(rangeIdx)) {
-            started.add(rangeIdx);
-            m.setAttribute('data-first', '');
-          }
-          m.append(node);
-          node = m;
-        }
-        lc.append(node);
+      // 行の頭の字下げには条件の範囲の色を付けない
+      if (open.length && !lc.firstChild) {
+        const indent = pos + /^\s*/.exec(text.slice(pos, end))[0].length;
+        if (indent > pos) put(lc, pos, indent, '', rangeIdx);
+        pos = indent;
       }
+      if (end > pos) put(host(), pos, end, cls, rangeIdx);
       if (end < e) {
         newLine(end + 1);
         pos = end + 1;
@@ -4932,8 +4975,9 @@ function buildCodeLines(text, tokens, ranges, firstLine) {
   for (const t of tokens) {
     let pos = t.s;
     while (pos < t.e) {
+      while (mi < marks.length && marks[mi].pos <= pos) applyMark(marks[mi++]);
       while (ri < ranges.length && ranges[ri][1] <= pos) ri++;
-      let end = t.e;
+      let end = mi < marks.length ? Math.min(t.e, marks[mi].pos) : t.e;
       let rangeIdx = null;
       if (ri < ranges.length) {
         const [rs, re] = ranges[ri];
@@ -4948,6 +4992,7 @@ function buildCodeLines(text, tokens, ranges, firstLine) {
       pos = end;
     }
   }
+  while (mi < marks.length) applyMark(marks[mi++]);
   return frag;
 }
 
@@ -4966,7 +5011,89 @@ const SQL_KEYWORDS = new Set((
 // MySQL の # のコメント、PostgreSQL の $$ や $tag$ で囲んだ文字列、"名前" と `名前` は、中の ? や :name を
 // プレースホルダにしない。PostgreSQL の JSON の演算子（#>、#>>、#-）の # は、コメントの始まりにしない
 const SQL_RE = /(\/\*[\s\S]*?(?:\*\/|$))|(--[^\n]*|(?<![\p{L}\p{N}_$&])#(?![{>-])[^\n]*)|('(?:[^']|'')*'?|\$(?<tag>[\p{L}_][\p{L}\p{N}_]*)?\$[\s\S]*?(?:\$\k<tag>\$|$))|(#\{[^}]*\}?|\?(?![|&])\d*|(?<!:):[\p{L}_][\p{L}\p{N}_]*)|(\$\{[^}]*\}?)|(&[#\w]+;)|(\d+(?:\.\d+)?)(?![\p{L}\p{N}_])|([\p{L}_][\p{L}\p{N}_$]*|"(?:[^"]|"")*"?|`[^`]*`?)|(\s+)|([\s\S])/uy;
-const ANNOTATION_RE = /^\/\*(?:IF |END (?:IF|INCLUDE|CHOOSE|FOREACH)\*\/|INCLUDE |CHOOSE\*\/|WHEN |OTHERWISE\*\/|FOREACH|BIND |SELECTKEY)/;
+// サーバーの SqlResolver が、動的 SQL の条件などの印として展開した SQL に入れるコメント
+const CONDITION_RE = /\/\*(?:(END) (IF|INCLUDE|CHOOSE|FOREACH)|(CHOOSE|OTHERWISE)|(IF|WHEN|INCLUDE|FOREACH|BIND|SELECTKEY)(?: ([\s\S]*?))?)\*\//y;
+
+/**
+ * 印の付いた SQL（annotated）と印の無い SQL（plain）を前から突き合わせて、plain のどこに条件の札を入れるかを決める。
+ * plain にもあるコメントは mapper に書いてあるものなので、印と同じ形でも札にしない。
+ * 空白のほかに違いがあって突き合わせられなければ null
+ */
+function conditionMarks(annotated, plain) {
+  const space = /\s/;
+  const skip = (s, i) => { while (i < s.length && space.test(s[i])) i++; return i; };
+  const writtenAt = (mark, at) => {
+    let p = at;
+    for (let i = skip(mark, 0); i < mark.length; i = skip(mark, i + 1)) {
+      p = skip(plain, p);
+      if (plain[p] !== mark[i]) return false;
+      p++;
+    }
+    return true;
+  };
+  const marks = [];
+  let a = skip(annotated, 0);
+  let p = 0;
+  let last = 0;
+  while (a < annotated.length) {
+    CONDITION_RE.lastIndex = a;
+    const m = CONDITION_RE.exec(annotated);
+    if (m && !writtenAt(m[0], p)) {
+      const kind = m[2] || m[3] || m[4];
+      // 分岐には終わりの印が無いので、次の分岐の始まりか choose の終わりを、前の分岐の終わりとする
+      if (kind === 'WHEN' || kind === 'OTHERWISE' || (m[1] && kind === 'CHOOSE')) {
+        last = Math.max(last, p);
+        marks.push({ pos: last, end: true, kind: 'BRANCH' });
+      }
+      // 始まりは次の語の前に、終わりは前の語のすぐ後ろに置く
+      last = Math.max(last, m[1] ? p : skip(plain, p));
+      marks.push({ pos: last, end: !!m[1], kind, text: m[5] || '' });
+      a = skip(annotated, a + m[0].length);
+      continue;
+    }
+    p = skip(plain, p);
+    if (plain[p] !== annotated[a]) return null;
+    p++;
+    a = skip(annotated, a + 1);
+  }
+  return skip(plain, p) === plain.length ? marks : null;
+}
+
+/** 条件の札の文言と説明。expr は式や名前で、等幅の字で出す */
+function conditionLabel(kind, text) {
+  switch (kind) {
+    case 'IF':
+      return { expr: text, after: 'のとき', tip: 'この条件に当てはまるときだけ、色の付いた範囲が SQL に入ります（<if>）。' };
+    case 'WHEN':
+      return { expr: text, after: 'のとき', tip: '前の候補に当てはまらず、この条件に当てはまるときだけ、色の付いた範囲が SQL に入ります（<when>）。' };
+    case 'OTHERWISE':
+      return { before: 'どれでもないとき', tip: 'ほかの候補のどれにも当てはまらないときだけ、色の付いた範囲が SQL に入ります（<otherwise>）。' };
+    case 'CHOOSE':
+      return { before: 'どれか 1 つ', tip: 'この中の候補のうち、最初に当てはまった 1 つだけが SQL に入ります（<choose>）。' };
+    case 'FOREACH': {
+      const c = /collection="([^"]*)"/.exec(text);
+      return { expr: c ? c[1] : '', after: 'の数だけ繰り返す', tip: `色の付いた範囲を、値の数だけ繰り返します（<foreach>）。\n${text}` };
+    }
+    case 'INCLUDE':
+      return { before: '共通の SQL', expr: text.split(' ')[0].split('.').pop(), tip: `<sql> に書いた SQL を、ここに入れています（<include>）。\n${text}` };
+    case 'BIND':
+      return { before: '変数', expr: text, tip: 'SQL の中で使う変数を作ります（<bind>）。' };
+    default: {
+      const sql = text.indexOf(': ');
+      return {
+        before: /(^| )order=BEFORE/i.test(text) ? 'この文の前に実行' : 'この文の後に実行', expr: sql < 0 ? '' : text.slice(sql + 2),
+        tip: `キーの値を取る SQL です（<selectKey>、@SelectKey）。\n${sql < 0 ? text : text.slice(0, sql)}`,
+      };
+    }
+  }
+}
+
+function conditionTag(mark) {
+  const l = conditionLabel(mark.kind, mark.text);
+  return el('span', { class: 'cond-tag', 'data-tip': l.tip + '\n札はコピーに入りません。' },
+    l.before ? el('span', { text: l.before }) : null, l.expr ? el('code', { text: l.expr }) : null,
+    l.after ? el('span', { text: l.after }) : null);
+}
 
 /** SQL を字句に分ける。text の start から end までを対象にする */
 function tokenizeSql(text, start, end) {
@@ -4987,7 +5114,7 @@ function tokenizeSql(text, start, end) {
       SQL_RE.lastIndex = end;
     }
     let c = '';
-    if (m[1]) c = ANNOTATION_RE.test(m[1]) ? 'a' : (m[1].startsWith('/*include ') ? 'aw' : 'c');
+    if (m[1]) c = m[1].startsWith('/*include ') ? 'aw' : 'c';
     else if (m[2]) c = 'c';
     else if (m[3]) c = 's';
     // m[4] は $tag$ の名前
@@ -5984,10 +6111,7 @@ function bindEvents() {
   $('match-next').addEventListener('click', () => gotoMark(ui.markPos + 1));
   $('open-btn').addEventListener('click', openFile);
   $('reveal-btn').addEventListener('click', revealFile);
-  $('copy-btn').addEventListener('click', () => {
-    const t = currentText();
-    if (t) copyText(t.text, ui.view === 'sql' ? 'SQL ' : 'ソース');
-  });
+  $('copy-btn').addEventListener('click', copyShownCode);
 
   for (const b of $('list-view').querySelectorAll('button[data-list]')) {
     b.addEventListener('click', () => {

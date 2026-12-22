@@ -801,8 +801,25 @@ button.linkish { border: 0; background: transparent; color: var(--accent); paddi
 .c { color: var(--c-comment); font-style: italic; }
 .p { color: var(--c-param); }
 .v { color: var(--c-var); }
-.a { color: var(--c-anno); background: var(--c-anno-bg); border-radius: 3px; }
-.aw { color: var(--danger); background: var(--c-anno-bg); border-radius: 3px; font-weight: 600; }
+.aw { color: var(--danger); font-weight: 600; }
+/* 動的 SQL の条件の範囲。範囲に色を付け、頭に「…のとき」の札を置く。入れ子の範囲は色が重なって濃くなる */
+.cond-range {
+  margin-right: 2px; padding: 1px 4px 1px 2px; border: 1px solid color-mix(in srgb, var(--c-anno) 35%, transparent); border-radius: 5px;
+  background: color-mix(in srgb, var(--c-anno) 9%, transparent);
+  box-decoration-break: clone; -webkit-box-decoration-break: clone;
+}
+.cond-tag {
+  /* 札は途中で折り返さずに次の行へ送り、1 行に入らない長い札だけを中で折り返す。選んでコピーしても入らない */
+  display: inline-block; max-width: 100%; box-sizing: border-box; margin-right: 6px; padding: 0 6px; border-radius: 4px;
+  background: color-mix(in srgb, var(--c-anno) 20%, var(--panel)); color: var(--c-anno);
+  font-family: var(--font); font-size: 11px; line-height: 1.5; text-indent: 0; white-space: pre-wrap; cursor: help; user-select: none; -webkit-user-select: none;
+}
+.cond-tag code { font-family: var(--mono); font-weight: 600; }
+.cond-tag > * + * { margin-left: 4px; }
+/* 条件ではない範囲（<include> と <foreach>）は灰色にして、条件と見分ける */
+.cond-range.r-INCLUDE, .cond-range.r-FOREACH { border-color: color-mix(in srgb, var(--muted) 35%, transparent); background: color-mix(in srgb, var(--muted) 9%, transparent); }
+.r-INCLUDE > .cond-tag, .r-FOREACH > .cond-tag { background: color-mix(in srgb, var(--muted) 20%, var(--panel)); color: var(--muted); }
+.toggle .cond-tag { margin: 0; cursor: inherit; }
 .xt { color: var(--c-tag); }
 .xa { color: var(--c-attr); }
 .xv { color: var(--c-val); }

@@ -262,7 +262,7 @@
           <button type="button" id="match-prev" class="icon-btn" title="前の一致（Shift+F3）">▲</button>
           <button type="button" id="match-next" class="icon-btn" title="次の一致（F3）">▼</button>
         </div>
-        <label class="toggle" id="annotate-label" data-tip="if や choose などの条件を /*IF ...*/ のコメントで表示します。"><input type="checkbox" id="opt-annotate" checked><span class="mono" aria-hidden="true">/*</span>条件</label>
+        <label class="toggle" id="annotate-label" data-tip="どの部分がどんなときに SQL に入るかを、色と札で表示します。札は実行する SQL にもコピーにも入りません。"><input type="checkbox" id="opt-annotate" checked><span class="cond-tag">条件</span></label>
         <label class="toggle" data-tip="長い行を、枠の幅で折り返して表示します。"><input type="checkbox" id="opt-wrap" aria-label="折り返す"><svg class="icon" aria-hidden="true"><use href="#i-wrap"/></svg><span class="toggle-word">折り返す</span></label>
         <button type="button" id="copy-btn" class="toggle" aria-label="コピー" data-tip="下に表示している SQL かソースをコピーします。"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span class="toggle-word">コピー</span></button>
       </div>
@@ -508,7 +508,7 @@
     <tr><td><code>file:com/example/UserMapper.xml</code></td><td>そのファイルの文。読み込んだフォルダからのパスで書く</td></tr>
     <tr><td><code>file:com/example</code></td><td>そのフォルダの下のファイルの文。<code>file:*User*</code> のように <code>*</code> も使える</td></tr>
   </table>
-  <p class="note">SQL の中の改行や連続する空白は 1 つの空白として扱うので、改行をまたぐ語句も見つかります。検索は条件のコメントを除いた SQL に対して行います。</p>
+  <p class="note">SQL の中の改行や連続する空白は 1 つの空白として扱うので、改行をまたぐ語句も見つかります。検索は条件の札を除いた SQL に対して行います。</p>
   <p class="note">キー操作: <kbd>Ctrl+K</kbd> 検索欄へ移動、<kbd>↑</kbd> <kbd>↓</kbd> 一覧の選択を移動、<kbd>Enter</kbd> ファイルを開く（一覧で）、<kbd>F3</kbd> / <kbd>Shift+F3</kbd> 次 / 前の一致、<kbd>Esc</kbd> 検索欄を空にする、<kbd>Shift+F10</kbd> フォーカスのある所の右クリックのメニューを出す</p>
   <div class="dialog-actions">
     <button type="button" class="primary" data-close>閉じる</button>

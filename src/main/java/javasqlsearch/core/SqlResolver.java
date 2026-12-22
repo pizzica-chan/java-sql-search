@@ -715,6 +715,7 @@ public final class SqlResolver {
             return sb.toString();
         }
 
+        /** 条件などの印。画面の app.js はこの形を読んで条件の札にするので、印の語（IF、END IF など）を変えたら app.js の CONDITION_RE も直す */
         private String comment(String text) {
             return "/*" + text.replace("*/", "* /").replaceAll("\\s+", " ") + "*/";
         }
