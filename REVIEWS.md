@@ -1063,3 +1063,21 @@
   - フィルター、インターセプター、`@ExceptionHandler`、GraphQL、`@XxlJob`、`RocketMQListener` などのメソッドを、呼び出し元が見つからないメソッドにしていた（`CallGraph`、`FrameworkEntriesTest`）
   - CSV に、Excel の 1 つのセルの上限（32,767 字）を超える SQL を出していた。上限で打ち切り、そのことをセルに書く（`Csv`、`CsvCellTest`）
   - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道の読み込みの結果は、直す前と同じだった。芋道の影響範囲では、フィルターなど 16 個のメソッドの入口の表示が変わった
+
+## 2026-12-22 続きのセルフレビューとデバッグ（f2bfd77）
+
+- 観点: SQL の式の中の列の漏れ、影響範囲の Markdown、resultMap のネストした select
+- 範囲: 式と句の書き方（198 とおり。目印の列が記録されるかを調べた）、SQL の文（35 とおり）、resultMap のネストした select（継承、discriminator、constructor、循環、複数の resultMap）、画面の「Markdown をコピー」（4 とおりの検索）
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 指摘 6 件。すべて直した。resultMap のネストした select では誤りは見つからなかった
+  - `SUBSTRING(a FROM b FOR c)`、`POSITION(... IN a)`、`OVERLAY`、`MATCH(a, b) AGAINST (...)`、`a IS UNKNOWN`、`JSON_OBJECTAGG` の列と、その中の副問い合わせのテーブルを記録していなかった。構文解析の部品が、これらの式の中を調べないため（`ColumnUsages`、`SqlAnalyzer`、`SqlAnalyzerTest`）
+  - PostgreSQL の `data#>>'{a}'` の列を `data#` という名前にしていた（`SqlAnalyzer`、`SqlAnalyzerTest`）
+  - `ON CONFLICT (email)` の列を記録していなかった（`ColumnUsages`、`SqlAnalyzerTest`）
+  - `MERGE INTO t USING dual ON (id = ?)` の `id` を、どのテーブルの列か決まらない列にしていた（`ColumnUsages`、`SqlAnalyzerTest`）
+  - MySQL の `SELECT @n := @n + 1` を構文解析できず、列を記録していなかった（`SqlAnalyzer`、`SqlAnalyzerTest`）
+  - 影響範囲の Markdown で、検索語にバッククォートがあるとコードの囲みが崩れ、`<init>` が HTML のタグとして消え、一致する文が無いときに見出しだけが残っていた（`app.js`）
+  - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道の結果は、直す前と同じだった
+  - 直さないもの:
+    - `FOR UPDATE OF a` と `SELECT TOP (a)` の列。ロックする対象と件数の指定で、値を読み書きする列ではない。`TOP` に列を書くことはまれ
+    - `a[b]` の `b`。SQL Server の `[b]` という名前と区別できない
+    - 構文解析できない `a IS JSON`、`a = (+) b`、`WHERE CURRENT OF c`、`SET a = 1, (b, c) = (SELECT ...)`。構文解析の誤りは表示している

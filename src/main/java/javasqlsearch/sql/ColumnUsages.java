@@ -286,6 +286,18 @@ final class ColumnUsages {
             }
             sets(ins.getSetUpdateSets(), nodes);
             sets(ins.getDuplicateUpdateSets(), nodes);
+            if (ins.getConflictTarget() != null) {
+                // ON CONFLICT (a, b) の a と b
+                List<Expression> target = new ArrayList<>();
+                if (ins.getConflictTarget().getIndexColumnNames() != null) {
+                    ins.getConflictTarget().getIndexColumnNames().stream().filter(java.util.Objects::nonNull)
+                            .forEach(n -> target.add(new Column(n)));
+                }
+                target.add(ins.getConflictTarget().getIndexExpression());
+                target.add(ins.getConflictTarget().getWhereExpression());
+                target.removeIf(java.util.Objects::isNull);
+                nodes.add(tag(target, Clause.OTHER));
+            }
             if (ins.getConflictAction() != null) {
                 // PostgreSQL の ON CONFLICT ... DO UPDATE SET ... WHERE ...。EXCLUDED.x は入れようとした行の列なので、
                 // 対象のテーブルの列にする
@@ -582,6 +594,11 @@ final class ColumnUsages {
             sources++;
             String alias = item.getAlias() != null && item.getAlias().getName() != null
                     ? key(item.getAlias().getName()) : null;
+            if (item instanceof Table t && t.getSchemaName() == null && key(t.getName()).equals("dual")) {
+                // MERGE INTO t USING dual ON (id = ?) の id は、t の列に決まる
+                sources--;
+                return;
+            }
             if (item instanceof Table t && t.getName() != null) {
                 if (t.getSchemaName() == null && redefinedWith.contains(key(t.getName()))) {
                     aliases.put(key(t.getName()), "?");
@@ -854,15 +871,82 @@ final class ColumnUsages {
             }
             return null;
         }
+
+        @Override
+        public <S> Void visit(net.sf.jsqlparser.expression.ArrayExpression e, S context) {
+            super.visit(e, context);
+            for (net.sf.jsqlparser.expression.Expression x : skippedExpressions(e)) {
+                x.accept(this, context);
+            }
+            return null;
+        }
+
+        @Override
+        public <S> Void visit(net.sf.jsqlparser.expression.JsonAggregateFunction e, S context) {
+            super.visit(e, context);
+            for (net.sf.jsqlparser.expression.Expression x : skippedExpressions(e)) {
+                x.accept(this, context);
+            }
+            return null;
+        }
+
+        @Override
+        public <S> Void visit(net.sf.jsqlparser.expression.operators.relational.FullTextSearch e, S context) {
+            super.visit(e, context);
+            for (net.sf.jsqlparser.expression.Expression x : skippedExpressions(e)) {
+                x.accept(this, context);
+            }
+            return null;
+        }
+
+        @Override
+        public <S> Void visit(net.sf.jsqlparser.expression.operators.relational.IsUnknownExpression e, S context) {
+            super.visit(e, context);
+            for (net.sf.jsqlparser.expression.Expression x : skippedExpressions(e)) {
+                x.accept(this, context);
+            }
+            return null;
+        }
     }
 
-    /** 集計関数の中の ORDER BY（STRING_AGG(x, ',' ORDER BY y) など）と、KEEP (... ORDER BY ...) に書いた式 */
+    /** 集計関数の中の ORDER BY（STRING_AGG(x, ',' ORDER BY y) など）、KEEP (... ORDER BY ...)、語で区切った引数の式 */
     static List<Expression> functionExpressions(Function f) {
         List<Expression> out = new ArrayList<>(orderBy(f.getOrderByElements()));
         if (f.getKeep() != null) {
             out.addAll(orderBy(f.getKeep().getOrderByElements()));
         }
+        // SUBSTRING(x FROM y FOR z)、POSITION(x IN y) のように、語で区切った引数
+        if (f.getNamedParameters() != null) {
+            for (Object e : f.getNamedParameters()) {
+                if (e instanceof Expression x) {
+                    out.add(x);
+                }
+            }
+        }
         return out;
+    }
+
+    /**
+     * TablesNamesFinder が中を調べない式の、中の式。配列の添え字、JSON の集計の値、MATCH (x, y) AGAINST (...) の列、
+     * IS UNKNOWN の左辺
+     */
+    static List<Expression> skippedExpressions(Expression e) {
+        List<Object> inner = new ArrayList<>();
+        if (e instanceof net.sf.jsqlparser.expression.ArrayExpression a) {
+            inner.addAll(java.util.Arrays.asList(a.getIndexExpression(), a.getStartIndexExpression(),
+                    a.getStopIndexExpression()));
+        } else if (e instanceof net.sf.jsqlparser.expression.JsonAggregateFunction j) {
+            inner.addAll(java.util.Arrays.asList(j.getKey(), j.getValue(), j.getExpression()));
+            inner.addAll(orderBy(j.getExpressionOrderByElements()));
+        } else if (e instanceof net.sf.jsqlparser.expression.operators.relational.FullTextSearch m) {
+            if (m.getMatchColumns() != null) {
+                inner.addAll(m.getMatchColumns());
+            }
+            inner.add(m.getAgainstValue());
+        } else if (e instanceof net.sf.jsqlparser.expression.operators.relational.IsUnknownExpression u) {
+            inner.add(u.getLeftExpression());
+        }
+        return inner.stream().filter(x -> x instanceof Expression).map(x -> (Expression) x).toList();
     }
 
     /** MySQL の GROUP_CONCAT(x ORDER BY y) の x と y */

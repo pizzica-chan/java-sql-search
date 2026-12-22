@@ -58,6 +58,8 @@ import net.sf.jsqlparser.util.TablesNamesFinder;
 public final class SqlAnalyzer {
 
     private static final Pattern HASH_PARAM = Pattern.compile("#\\{[^}]*\\}");
+    private static final Pattern VARIABLE_ASSIGNMENT = Pattern.compile("@[\\w$]+\\s*:=\\s*");
+    private static final Pattern JSON_PATH = Pattern.compile("(\\w)(#>>?)");
     private static final Pattern DOLLAR_PARAM = Pattern.compile("\\$\\{[^}]*\\}");
     private static final Pattern PLACEHOLDER = Pattern.compile("__MBV(\\d+)__");
     private static final Set<String> PSEUDO_COLUMNS = Set.of(
@@ -341,6 +343,10 @@ public final class SqlAnalyzer {
 
     static Prepared prepare(String sql, boolean keepDollarAsName) {
         String s = HASH_PARAM.matcher(sql).replaceAll("?");
+        // PostgreSQL の data#>>'{a}' は、構文解析が data# を列の名前と読むので、演算子の前を空ける
+        s = JSON_PATH.matcher(s).replaceAll("$1 $2");
+        // MySQL の SELECT @n := @n + 1 は構文解析が読めないので、列の取り出しに関係しない 0 + にする
+        s = VARIABLE_ASSIGNMENT.matcher(s).replaceAll("0 + ");
         Map<String, String> map = new HashMap<>();
         Matcher m = DOLLAR_PARAM.matcher(s);
         StringBuilder sb = new StringBuilder();
@@ -876,6 +882,42 @@ public final class SqlAnalyzer {
             super.visit(g, context);
             for (net.sf.jsqlparser.expression.Expression e : ColumnUsages.groupConcatExpressions(g)) {
                 e.accept(this, context);
+            }
+            return null;
+        }
+
+        @Override
+        public <S> Void visit(net.sf.jsqlparser.expression.ArrayExpression e, S context) {
+            super.visit(e, context);
+            for (net.sf.jsqlparser.expression.Expression x : ColumnUsages.skippedExpressions(e)) {
+                x.accept(this, context);
+            }
+            return null;
+        }
+
+        @Override
+        public <S> Void visit(net.sf.jsqlparser.expression.JsonAggregateFunction e, S context) {
+            super.visit(e, context);
+            for (net.sf.jsqlparser.expression.Expression x : ColumnUsages.skippedExpressions(e)) {
+                x.accept(this, context);
+            }
+            return null;
+        }
+
+        @Override
+        public <S> Void visit(net.sf.jsqlparser.expression.operators.relational.FullTextSearch e, S context) {
+            super.visit(e, context);
+            for (net.sf.jsqlparser.expression.Expression x : ColumnUsages.skippedExpressions(e)) {
+                x.accept(this, context);
+            }
+            return null;
+        }
+
+        @Override
+        public <S> Void visit(net.sf.jsqlparser.expression.operators.relational.IsUnknownExpression e, S context) {
+            super.visit(e, context);
+            for (net.sf.jsqlparser.expression.Expression x : ColumnUsages.skippedExpressions(e)) {
+                x.accept(this, context);
             }
             return null;
         }

@@ -1094,11 +1094,24 @@ function impactMethodTree(r, id, line, ancestors, alternatives) {
   return node;
 }
 
+/** Markdown のコードの囲み。中にバッククォートがあれば、それより長い囲みにする */
+function mdCode(text) {
+  const longest = Math.max(0, ...(String(text).match(/`+/g) || []).map((x) => x.length));
+  if (!longest) return `\`${text}\``;
+  const fence = '`'.repeat(longest + 1);
+  return `${fence} ${text} ${fence}`;
+}
+
+/** Markdown の地の文に書く名前。<init> などが HTML のタグとして消えないようにする */
+function mdText(text) {
+  return String(text).replace(/</g, '\\<');
+}
+
 /** 影響範囲を Markdown にする。Issue やレビューのコメントに貼る */
 function impactMarkdown(r) {
   const q = ui.impactQuery || {};
   const lines = ['# 影響範囲', ''];
-  lines.push(`- 検索: \`${q.q || '（すべて）'}\`${q.types && q.types.split(',').length < 4 ? `（種類: ${q.types}）` : ''}`);
+  lines.push(`- 検索: ${mdCode(q.q || '（すべて）')}${q.types && q.types.split(',').length < 4 ? `（種類: ${q.types}）` : ''}`);
   lines.push(`- 一致した文: ${r.statementCount} 件${r.statementsTruncated ? `（先頭の ${r.statements.length} 件を調べた）` : ''}`);
   const groups = impactGroups(r);
   const stmt = (idx) => r.statementByIdx.get(idx);
@@ -1113,24 +1126,24 @@ function impactMarkdown(r) {
       const m = r.methods[t.method];
       const priv = kind === 'NO_CALLER' && m.private ? ' private' : '';
       if (priv) privates = true;
-      lines.push(`- ${m.entry ? `\`${m.entry.label}\` ` : ''}${m.name}${priv}（${normPath(m.file)}:${m.line}）`);
+      lines.push(`- ${m.entry ? `${mdCode(m.entry.label)} ` : ''}${mdText(m.name)}${priv}（${normPath(m.file)}:${m.line}）`);
       for (const route of t.routes) {
         const s = stmt(route.idx);
         const path = impactRouteText(r, route.path, s.fullId, route.via, route.note);
         if (path.includes('→（実装')) multi = true;
         if (route.note) notes = true;
-        lines.push(`  - ${s.type} \`${s.fullId}\`: ${path}`);
+        lines.push(`  - ${s.type} ${mdCode(s.fullId)}: ${mdText(path)}`);
       }
     }
   }
   const orphans = impactStatementsWithoutCallers(r);
   if (orphans.length) {
     lines.push('', '## 呼び出し元が見つからない文', '');
-    for (const s of orphans) lines.push(`- ${s.type} \`${s.fullId}\`（${normPath(s.file)}:${s.line}）`);
+    for (const s of orphans) lines.push(`- ${s.type} ${mdCode(s.fullId)}（${normPath(s.file)}:${s.line}）`);
     lines.push('', `※ ${CALLERS_NONE_NOTE}`);
   }
   const tree = impactTreeMarkdown(r);
-  lines.push('', '## 文から呼び出し元へ', '', ...tree.lines);
+  if (tree.lines.length) lines.push('', '## 文から呼び出し元へ', '', ...tree.lines);
   if (multi || tree.multi) lines.push('', `※「実装 N 個」は${IMPACT_MULTI_TIP}`);
   if (notes || tree.notes) lines.push('', `※「namespace 不明」は${IMPACT_NOTE_NOTE}`);
   if (privates || tree.privates) lines.push('', `※ private と書いたメソッドは、${IMPACT_PRIVATE_NOTE}`);
@@ -1189,8 +1202,8 @@ function impactTreeMarkdown(r) {
       done.add(id);
       expand = true;
     }
-    const text = `${m.entry ? `\`${m.entry.label}\` ` : ''}${m.name}（${normPath(m.file)}:${line}）`
-      + `${via ? ` → \`${via}\`（resultMap）` : ''}${marks.length ? `（${marks.join('、')}）` : ''}`;
+    const text = `${m.entry ? `${mdCode(m.entry.label)} ` : ''}${mdText(m.name)}（${normPath(m.file)}:${line}）`
+      + `${via ? ` → ${mdCode(via)}（resultMap）` : ''}${marks.length ? `（${marks.join('、')}）` : ''}`;
     if (!push(depth, text)) return false;
     if (!expand) return true;
     for (const c of callers) {
@@ -1199,12 +1212,12 @@ function impactTreeMarkdown(r) {
     return true;
   };
   for (const s of r.statements) {
-    if (!push(0, `${s.type} \`${s.fullId}\`（${normPath(s.file)}:${s.line}）`)) break;
+    if (!push(0, `${s.type} ${mdCode(s.fullId)}（${normPath(s.file)}:${s.line}）`)) break;
     const done = new Set();
     let ok = s.callers.length ? true : push(1, '呼び出し元が見つからない');
     for (const c of s.callers) {
       if (c.note) out.notes = true;
-      ok = c.method < 0 ? push(1, `${normPath(c.file)}:${c.line}（メソッドの外）${c.via ? ` → \`${c.via}\`（resultMap）` : ''}`
+      ok = c.method < 0 ? push(1, `${normPath(c.file)}:${c.line}（メソッドの外）${c.via ? ` → ${mdCode(c.via)}（resultMap）` : ''}`
         + `${c.note ? `（${c.note}）` : ''}`)
         : node(c.method, c.line, 1, [], 0, c.via || '', done, c.note || '');
       if (!ok) break;

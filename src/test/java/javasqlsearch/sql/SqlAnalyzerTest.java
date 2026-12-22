@@ -571,4 +571,31 @@ class SqlAnalyzerTest {
         assertTrue(d.heuristic());
         assertEquals("t2(D)", d.tablesLabel());
     }
+
+    /** 式の中の z1、z2 … の列が、どの書き方でも記録されることを確かめる */
+    @Test
+    void columnsInsideEveryExpression() {
+        for (String sql : List.of("SELECT SUBSTRING(z1 FROM z2 FOR z3) FROM t0", "SELECT POSITION('a' IN z1) FROM t0",
+                "SELECT OVERLAY(z1 PLACING 'x' FROM 1) FROM t0", "SELECT z1#>>'{a}' FROM t0",
+                "SELECT JSON_OBJECTAGG('k' VALUE z1) FROM t0", "SELECT MATCH(z1, z2) AGAINST('x') FROM t0",
+                "SELECT 1 FROM t0 WHERE MATCH(z1) AGAINST('x' IN BOOLEAN MODE)", "SELECT 1 FROM t0 WHERE z1 IS UNKNOWN",
+                "UPDATE t0 SET a = SUBSTRING(z1 FROM 1 FOR 2)", "SELECT @v := z1 FROM t0",
+                "SELECT @r := @r + 1 rn, t.z1 FROM t0 t, (SELECT @r := 0) x WHERE t.z2 = 1",
+                "INSERT INTO t0 (z1) VALUES (1) ON CONFLICT (z2) DO UPDATE SET z3 = EXCLUDED.z4 WHERE t0.z5 = 1",
+                "MERGE INTO t0 USING dual ON (z1 = 1) WHEN MATCHED THEN UPDATE SET z2 = 1 WHERE z3 = 1 "
+                        + "WHEN NOT MATCHED THEN INSERT (z4) VALUES (1)")) {
+            SqlAnalysis a = analyze(sql, "SELECT");
+            assertTrue(a.parsed(), sql + ": " + a.error());
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\bz\\d").matcher(sql);
+            while (m.find()) {
+                assertTrue(a.columns().containsKey("t0." + m.group()), sql + " => " + a.columnsLabel());
+            }
+        }
+    }
+
+    @Test
+    void subqueryTablesInsideNamedArguments() {
+        assertEquals("b(R), a(R)", analyze("SELECT SUBSTRING((SELECT x FROM b) FROM 1 FOR 2) FROM a", "SELECT")
+                .tablesLabel());
+    }
 }
