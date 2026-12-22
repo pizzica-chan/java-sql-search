@@ -10,6 +10,7 @@ import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.ArrayCreationExpr;
 import com.github.javaparser.ast.expr.ArrayInitializerExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
@@ -22,18 +23,22 @@ import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.IntegerLiteralExpr;
+import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.LiteralStringValueExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.NullLiteralExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.SuperExpr;
+import com.github.javaparser.ast.expr.SwitchExpr;
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithSimpleName;
-import com.github.javaparser.ast.expr.SwitchExpr;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
+import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
@@ -226,10 +231,10 @@ final class ExprEvaluator {
     /** {@link #eachIfBranch} で n 通りの値を読んだ文の注記。直前の {@link #eachIfBranch} の結果について書く */
     String ifBranchesNote(int n) {
         if (cutOff) {
-            return "if と else、条件演算子（条件 ? a : b）、switch、return の分かれ道が多いので、" + MAX_IF_BRANCHES
+            return "if と else、条件演算子（条件 ? a : b）、switch、return、拡張 for 文の要素の分かれ道が多いので、" + MAX_IF_BRANCHES
                     + " 回まで側を変えて SQL を作り、残りの側は読んでいません。残りの側で使うテーブルと列は入っていません。";
         }
-        return "if と else、条件演算子（条件 ? a : b）、switch、return で文字列が分かれるので、分かれ道の側ごとに " + n
+        return "if と else、条件演算子（条件 ? a : b）、switch、return、拡張 for 文の要素で文字列が分かれるので、分かれ道の側ごとに " + n
                 + " 通りの SQL を作り、すべてのテーブルと列を解析に含めています。表示しているのは、それぞれの分かれ道の"
                 + "最初の側の SQL です。";
     }
@@ -504,16 +509,13 @@ final class ExprEvaluator {
                         }
                         break;
                     case "join":
-                        if (args.size() == 2) {
-                            Optional<List<String>> literal = literalList(args.get(1), ctx);
-                            if (literal.isPresent()) {
-                                return String.join(eval(args.get(0), ctx), literal.get());
-                            }
+                        if (args.size() == 2 && typeOfName(args.get(1)).equals("String")) {
+                            return eval(args.get(1), ctx);
                         }
-                        if (args.size() == 2 && args.get(1) instanceof NameExpr listName && ctx.method() != null) {
-                            Optional<VariableDeclarator> list = findLocal(listName.getNameAsString(), ctx.method(), listName);
+                        if (args.size() == 2) {
+                            Optional<List<String>> list = listValues(args.get(1), ctx);
                             if (list.isPresent()) {
-                                return String.join(eval(args.get(0), ctx), localList(list.get(), ctx, listName));
+                                return String.join(eval(args.get(0), ctx), list.get());
                             }
                         }
                         if (args.size() >= 2 && !(args.size() == 2 && looksLikeCollection(args.get(1)))) {
@@ -566,13 +568,11 @@ final class ExprEvaluator {
             }
             // conditions.stream().collect(Collectors.joining(" AND "))
             if (name.equals("collect") && args.size() == 1 && args.get(0) instanceof MethodCallExpr joining
-                    && joining.getNameAsString().equals("joining") && scope.get() instanceof MethodCallExpr stream
-                    && stream.getNameAsString().equals("stream") && stream.getScope().orElse(null) instanceof NameExpr list
-                    && ctx.method() != null) {
-                Optional<VariableDeclarator> local = findLocal(list.getNameAsString(), ctx.method(), list);
-                List<String> marks = joining.getArguments().stream().map(x -> eval(x, ctx)).toList();
-                if (local.isPresent()) {
-                    String joined = String.join(marks.isEmpty() ? "" : marks.get(0), localList(local.get(), ctx, list));
+                    && joining.getNameAsString().equals("joining")) {
+                Optional<List<String>> list = listValues(scope.get(), ctx);
+                if (list.isPresent()) {
+                    List<String> marks = joining.getArguments().stream().map(x -> eval(x, ctx)).toList();
+                    String joined = String.join(marks.isEmpty() ? "" : marks.get(0), list.get());
                     return marks.size() == 3 ? marks.get(1) + joined + marks.get(2) : joined;
                 }
             }
@@ -894,14 +894,33 @@ final class ExprEvaluator {
                 // addJoin(sb) のように、StringBuilder やリストをほかのメソッドに渡した。その中で足した文字列は入らない
                 guessed = true;
             }
-            return changedValue(name, v, () -> v.getInitializer().map(init -> eval(init, ctx)).orElse(""), position(v),
-                    scope, ctx, use);
+            return changedValue(name, v, () -> initialValue(v, ctx), position(v), scope, ctx, use);
         } finally {
             if (previous != null) {
                 overrides.put(name, previous);
             }
             visiting.remove(v);
         }
+    }
+
+    /**
+     * 宣言したときの値。拡張 for 文の変数なら、要素のどれか（要素ごとの分かれ道にする）。要素が決まらなければ、
+     * 値の分からないものにする
+     */
+    private String initialValue(VariableDeclarator v, Ctx ctx) {
+        if (v.getInitializer().isPresent()) {
+            return eval(v.getInitializer().get(), ctx);
+        }
+        if (!(v.getParentNode().flatMap(Node::getParentNode).orElse(null) instanceof ForEachStmt loop)
+                || loop.getVariable() != v.getParentNode().orElse(null)) {
+            return "";
+        }
+        List<String> items = listValues(loop.getIterable(), ctx).orElse(List.of());
+        if (items.isEmpty()) {
+            return unknown(v.getName());
+        }
+        branched |= forks == null && items.size() > 1;
+        return items.get(side(v, "", items.size()));
     }
 
     /**
@@ -1272,7 +1291,11 @@ final class ExprEvaluator {
     /** 変数を渡しても中身を書き換えない、型の名前で呼ぶメソッド（Objects.requireNonNull(sb) など） */
     private static final Set<String> READ_ONLY_STATIC = Set.of("Objects.requireNonNull", "Objects.equals",
             "Objects.hashCode", "Objects.isNull", "Objects.nonNull", "String.valueOf", "String.join",
-            "String.format", "System.out.println", "System.out.print", "System.err.println", "requireNonNull");
+            "String.format", "System.out.println", "System.out.print", "System.err.println", "requireNonNull",
+            "Collections.sort", "Collections.reverse", "Collections.unmodifiableList", "Collections.unmodifiableSet",
+            "Collections.unmodifiableCollection", "List.copyOf", "Set.copyOf",
+            // 足す要素は localList で読む
+            "Collections.addAll");
     /** 渡した変数を写すだけのコンストラクターの型（new ArrayList&lt;&gt;(list)） */
     private static final Set<String> COPYING_TYPES = Set.of("StringBuilder", "StringBuffer", "String", "ArrayList",
             "LinkedList", "HashSet", "LinkedHashSet", "TreeSet", "ArrayDeque", "Vector");
@@ -1311,7 +1334,9 @@ final class ExprEvaluator {
                 if (target.equals(name) && OWN_METHODS.contains(m.getNameAsString())
                         || READ_ONLY_STATIC.contains(typeName.isEmpty() ? m.getNameAsString()
                                 : typeName + "." + m.getNameAsString())
-                        || LOGGER.matcher(target).matches()) {
+                        || LOGGER.matcher(target).matches()
+                        // all.addAll(list) は、渡した list を変えない
+                        || Set.of("addAll", "containsAll").contains(m.getNameAsString())) {
                     continue;
                 }
                 args = m.getArguments();
@@ -1397,7 +1422,145 @@ final class ExprEvaluator {
         return out;
     }
 
-    /** List に add した値を、書いた順に集める（String.join(" AND ", conditions) のような組み立てに使う）。 */
+    /**
+     * 要素を並べたリスト、配列、ストリームの要素。List.of("a", "b")、ローカル変数とフィールドに入れたもの、stream() と map() で
+     * 作ったものを読む。filter() などで減るかもしれない要素も含める。読めない式なら空
+     */
+    private Optional<List<String>> listValues(Expression e, Ctx ctx) {
+        if (e instanceof EnclosedExpr en) {
+            return listValues(en.getInner(), ctx);
+        }
+        if (e instanceof CastExpr c) {
+            return listValues(c.getExpression(), ctx);
+        }
+        if (e instanceof NameExpr n) {
+            if (overrides.containsKey(n.getNameAsString())) {
+                // ほかのメソッドから渡した値は、つないだ文字列だけを覚えている
+                return Optional.empty();
+            }
+            if (ctx.method() != null) {
+                Optional<VariableDeclarator> local = findLocal(n.getNameAsString(), ctx.method(), n);
+                if (local.isPresent()) {
+                    return Optional.of(localList(local.get(), ctx, n));
+                }
+                if (ctx.method().getParameterByName(n.getNameAsString()).isPresent()) {
+                    return Optional.empty();
+                }
+            }
+            return ctx.type() == null ? Optional.empty() : fieldList(n.getNameAsString(), ctx.type(), ctx.unit());
+        }
+        if (e instanceof FieldAccessExpr f) {
+            if (f.getScope() instanceof ThisExpr) {
+                return ctx.type() == null ? Optional.empty() : fieldList(f.getNameAsString(), ctx.type(), ctx.unit());
+            }
+            return resolveType(f.getScope().toString(), ctx)
+                    .flatMap(t -> fieldList(f.getNameAsString(), t.type(), t.unit()));
+        }
+        if (e instanceof MethodCallExpr m && m.getScope().isPresent()) {
+            String name = m.getNameAsString();
+            Expression scope = m.getScope().get();
+            List<Expression> args = m.getArguments();
+            String type = scope.toString().replaceFirst("^java\\.util\\.(?:stream\\.)?", "");
+            if (args.size() == 1 && (LIST_COPIES.contains(type + "." + name)
+                    || Set.of("Arrays.asList", "Stream.of").contains(type + "." + name) && isArray(args.get(0), ctx))) {
+                return listValues(args.get(0), ctx);
+            }
+            if (SAME_ELEMENTS.contains(name)) {
+                return listValues(scope, ctx);
+            }
+            if (name.equals("map") && args.size() == 1) {
+                return listValues(scope, ctx).flatMap(items -> mapped(items, args.get(0), ctx));
+            }
+        }
+        return literalList(e, ctx);
+    }
+
+    /** 渡したリストか配列と同じ要素を返すメソッド */
+    private static final Set<String> LIST_COPIES = Set.of("Arrays.stream", "List.copyOf", "Set.copyOf",
+            "Collections.unmodifiableList", "Collections.unmodifiableSet", "Collections.unmodifiableCollection");
+    /** 受け手のリストかストリームの要素（か、その一部）を返すメソッド */
+    private static final Set<String> SAME_ELEMENTS = Set.of("stream", "parallelStream", "toList", "sorted", "distinct",
+            "filter", "limit", "skip", "peek", "toArray", "clone", "subList");
+
+    /** 配列を作る式か、配列の型で宣言した変数か */
+    private static boolean isArray(Expression e, Ctx ctx) {
+        if (!(e instanceof NameExpr n)) {
+            return e instanceof ArrayCreationExpr;
+        }
+        String name = n.getNameAsString();
+        if (ctx.method() != null) {
+            Optional<VariableDeclarator> local = findLocal(name, ctx.method(), n);
+            if (local.isPresent()) {
+                return local.get().getType().isArrayType();
+            }
+            if (ctx.method().getParameterByName(name).isPresent()) {
+                return ctx.method().getParameterByName(name).get().getType().isArrayType();
+            }
+        }
+        for (Node t = ctx.type(); t != null; t = t.getParentNode().orElse(null)) {
+            if (t instanceof TypeDeclaration<?> type && type.getFieldByName(name).isPresent()) {
+                return type.getFieldByName(name).get().getVariables().stream()
+                        .anyMatch(v -> v.getNameAsString().equals(name) && v.getType().isArrayType());
+            }
+        }
+        return false;
+    }
+
+    /** 変数の名前だけの式なら、宣言に書いた型。ほかの式と、宣言の見つからない名前なら空文字列 */
+    private static String typeOfName(Expression e) {
+        String type = e instanceof NameExpr n ? new Declarations().declaredType(n, n.getNameAsString(), false) : null;
+        return type == null ? "" : type;
+    }
+
+    /** map(c -> "a." + c) のように、式を 1 つ書いたラムダ式で変えた要素。ほかの書き方なら空 */
+    private Optional<List<String>> mapped(List<String> items, Expression function, Ctx ctx) {
+        if (!(function instanceof LambdaExpr l) || l.getParameters().size() != 1 || l.getExpressionBody().isEmpty()) {
+            return Optional.empty();
+        }
+        String name = l.getParameter(0).getNameAsString();
+        String previous = overrides.get(name);
+        List<String> out = new ArrayList<>();
+        for (String item : items) {
+            overrides.put(name, item);
+            out.add(eval(l.getExpressionBody().get(), ctx));
+        }
+        if (previous == null) {
+            overrides.remove(name);
+        } else {
+            overrides.put(name, previous);
+        }
+        return Optional.of(out);
+    }
+
+    /** final のフィールドに、宣言で入れたリストか配列の要素。あとから要素を変えるかもしれないリストは読まない */
+    private Optional<List<String>> fieldList(String name, TypeDeclaration<?> type, CompilationUnit unit) {
+        for (TypeDeclaration<?> t = type; t != null;
+                t = t.getParentNode().filter(TypeDeclaration.class::isInstance).map(n -> (TypeDeclaration<?>) n).orElse(null)) {
+            for (FieldDeclaration fd : t.getFields()) {
+                for (VariableDeclarator v : fd.getVariables()) {
+                    if (!v.getNameAsString().equals(name)) {
+                        continue;
+                    }
+                    boolean fixed = fd.isFinal() || t instanceof ClassOrInterfaceDeclaration c && c.isInterface();
+                    Expression init = v.getInitializer().orElse(null);
+                    if (!fixed || init == null || init instanceof ObjectCreationExpr || !visiting.add(v)) {
+                        return Optional.empty();
+                    }
+                    try {
+                        return listValues(init, new Ctx(unit, t, null));
+                    } finally {
+                        visiting.remove(v);
+                    }
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * ローカル変数のリストか配列に入れた値を、書いた順に集める（String.join(" AND ", conditions) のような組み立てに使う）。
+     * 要素の分からないものを入れた所には、値の分からないものを 1 つ入れる
+     */
     private List<String> localList(VariableDeclarator v, Ctx ctx, Node use) {
         List<String> items = new ArrayList<>();
         if (!visiting.add(v)) {
@@ -1406,31 +1569,96 @@ final class ExprEvaluator {
         }
         try {
             String name = v.getNameAsString();
-            long from = position(v);
-            // 必ず通る clear() より前に入れた値は残らない
+            Node scope = Declarations.scopeOf(v);
+            guessed |= passedToOtherMethod(v, ctx, scope, use);
+            // 必ず通る clear() と代入より前に入れた値は残らない
+            Node last = v;
             for (Node n : mutationsOf(name, ctx)) {
-                if (n instanceof MethodCallExpr m && resets(m, name) && position(n) < position(use)
-                        && alwaysRuns(m, name, use, ctx.method()) == m.getParentNode().orElse(null)) {
-                    from = Math.max(from, position(n));
+                if (n instanceof Expression a && resets(a, name) && position(n) < position(use) && position(n) > position(last)
+                        && alwaysRuns(a, name, use, ctx.method()) == n.getParentNode().orElse(null)) {
+                    last = n;
                 }
             }
-            long start = from;
-            if (start == position(v)) {
-                v.getInitializer().flatMap(init -> literalList(init, ctx)).ifPresent(items::addAll);
+            if (last == v) {
+                v.getInitializer().ifPresent(init -> items.addAll(elements(init, ctx)));
             }
-            Node scope = Declarations.scopeOf(v);
-            List<MethodCallExpr> adds = new ArrayList<>(ctx.method().findAll(MethodCallExpr.class,
-                    m -> m.getNameAsString().equals("add") && isMutationOf(m, name)
-                            && Declarations.refersTo(m, name, ctx.method()) && position(m) > start && !m.getArguments().isEmpty()
-                            && (position(m) < position(use) || Declarations.loopCarried(m, use, scope))));
-            adds.sort(Comparator.comparingLong(ExprEvaluator::position));
-            for (MethodCallExpr m : adds) {
-                items.add(eval(m.getArguments().get(m.getArguments().size() - 1), ctx));
+            long start = position(last);
+            Node first = last;
+            List<Node> changes = new ArrayList<>(ctx.method().findAll(Node.class, n -> n == first && n instanceof AssignExpr
+                    || position(n) > start && (position(n) < position(use) || Declarations.loopCarried(n, use, scope))
+                            && addsTo(n, name) && Declarations.refersTo(n, name, ctx.method())));
+            changes.sort(Comparator.comparingLong(ExprEvaluator::position));
+            for (Node n : changes) {
+                if (n instanceof AssignExpr a) {
+                    // list = List.of(...) は要素の並び、array[0] = "a" は要素
+                    items.addAll(a.getTarget() instanceof NameExpr ? elements(a.getValue(), ctx) : List.of(eval(a.getValue(), ctx)));
+                } else if (n instanceof MethodReferenceExpr) {
+                    // names.forEach(list::add)
+                    items.addAll(n.getParentNode().orElse(null) instanceof MethodCallExpr each && each.getScope().isPresent()
+                            ? elements(each.getScope().get(), ctx) : List.of(unknown(n)));
+                } else if (n instanceof MethodCallExpr m) {
+                    List<Expression> args = m.getArguments();
+                    if (!m.getNameAsString().equals("addAll")) {
+                        // add(位置, 値) の値は末尾の引数
+                        items.add(eval(args.get(args.size() - 1), ctx));
+                    } else if (m.getScope().get().toString().equals(name)) {
+                        items.addAll(elements(args.get(args.size() - 1), ctx));
+                    } else if (args.size() == 2 && isArray(args.get(1), ctx)) {
+                        items.addAll(elements(args.get(1), ctx));
+                    } else {
+                        // Collections.addAll(list, "a", "b")
+                        args.subList(1, args.size()).forEach(a -> items.add(eval(a, ctx)));
+                    }
+                }
             }
             return items;
         } finally {
             visiting.remove(v);
         }
+    }
+
+    private static final Set<String> LIST_ADDS = Set.of("add", "addFirst", "addLast", "push", "offer", "set", "addAll");
+
+    /** n が、リストか配列の変数 name に要素を入れる式（代入、list.add(...)、list::add、array[0] = ...）か */
+    private static boolean addsTo(Node n, String name) {
+        if (n instanceof AssignExpr a) {
+            Expression target = a.getTarget() instanceof ArrayAccessExpr element ? element.getName() : a.getTarget();
+            return target instanceof NameExpr t && t.getNameAsString().equals(name);
+        }
+        if (n instanceof MethodReferenceExpr r) {
+            return r.getScope().toString().equals(name) && LIST_ADDS.contains(r.getIdentifier());
+        }
+        if (!(n instanceof MethodCallExpr m) || m.getArguments().isEmpty() || !LIST_ADDS.contains(m.getNameAsString())) {
+            return false;
+        }
+        String scope = m.getScope().map(Node::toString).orElse("");
+        return scope.equals(name) || m.getNameAsString().equals("addAll") && scope.matches("(?:java\\.util\\.)?Collections")
+                && m.getArgument(0).toString().equals(name);
+    }
+
+    /** リストか配列を作る式の要素。空のリストを作る式なら空にし、要素が分からなければ、値の分からないものを 1 つにする */
+    private List<String> elements(Expression e, Ctx ctx) {
+        boolean empty = e instanceof NullLiteralExpr || e instanceof ArrayCreationExpr ac && ac.getInitializer().isEmpty()
+                || e instanceof ObjectCreationExpr o && o.getAnonymousClassBody().isEmpty()
+                        && o.getArguments().stream().allMatch(ExprEvaluator::isSize)
+                || e instanceof MethodCallExpr m && m.getArguments().isEmpty()
+                        && Set.of("emptyList", "emptySet").contains(m.getNameAsString());
+        if (empty) {
+            return List.of();
+        }
+        Expression from = e;
+        if (e instanceof ObjectCreationExpr copy && copy.getArguments().size() == 1 && copy.getAnonymousClassBody().isEmpty()) {
+            from = copy.getArgument(0);
+        }
+        return listValues(from, ctx).orElseGet(() -> List.of(unknown(e)));
+    }
+
+    /** new ArrayList<>(16) や new ArrayList<>(names.size()) の、容量の指定か */
+    private static boolean isSize(Expression e) {
+        return e instanceof IntegerLiteralExpr || e instanceof BinaryExpr
+                || e instanceof MethodCallExpr m && Set.of("size", "length").contains(m.getNameAsString())
+                || e instanceof FieldAccessExpr f && f.getNameAsString().equals("length")
+                || typeOfName(e).equals("int");
     }
 
     /**
