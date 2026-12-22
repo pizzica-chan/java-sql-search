@@ -16,6 +16,8 @@ const ui = {
   total: 0,
   selectedIdx: null,    // 選んだ文の番号（サーバー側の一覧での位置）
   detail: null,         // 選んだ文の詳細
+  analysisOf: '',       // 詳細の図に表示している文（世代と番号）
+  expanded: new Set(),  // その図で「＋N」を押して、残りを並べた所
   view: 'sql',          // sql | raw
   listView: 'statements', // statements | tables | columns | impact
   marks: [],            // 詳細に表示した一致の要素（範囲ごとの先頭）
@@ -189,16 +191,20 @@ function iconButton(name, label, onclick, attrs = {}) {
   }, icon(name));
 }
 
-/** nodes が max 個より多ければ、残りを「＋12」のボタンにまとめる。押すと、その場所に残りを並べる。wrap はボタンを入れる要素を作る */
-function withMore(nodes, max, wrap = (b) => b) {
+/**
+ * nodes が max 個より多ければ、残りを「＋12」のボタンにまとめる。押すと、その場所に残りを並べる。wrap はボタンを入れる要素を作る。
+ * name は詳細の図の中での名前。押したことを ui.expanded に残し、同じ文の図を作り直しても並べたままにする
+ */
+function withMore(nodes, max, wrap = (b) => b, name = '') {
   // 残りが 1 個だけなら、ボタンにしても場所が空かない
-  if (nodes.length <= max + 1) return nodes;
+  if (nodes.length <= max + 1 || (name && ui.expanded.has(name))) return nodes;
   const rest = nodes.slice(max);
   const label = `残りの ${rest.length} 個を表示`;
   const holder = wrap(el('button', {
     type: 'button', class: 'more-btn', text: `＋${rest.length}`, 'aria-label': label, 'data-tip': label,
     onclick: (e) => {
       e.stopPropagation();
+      if (name) ui.expanded.add(name);
       holder.replaceWith(...rest);
       const next = rest[0].matches('button, [tabindex]') ? rest[0] : rest[0].querySelector('button, [tabindex]');
       if (next) next.focus();
@@ -511,7 +517,8 @@ async function runSearch(record = false) {
     $('results-empty').hidden = false;
     $('result-summary').textContent = '';
     setStatus(r.error);
-    for (const c of document.querySelectorAll('.options .chip .count')) c.textContent = '';
+    // 前の結果の件数や 0 と取り違えないように、数えていないことを示す
+    for (const c of document.querySelectorAll('.options .chip')) if (c.querySelector('.count')) setChipCount(c, '–');
     ui.selectedIdx = null;
     showDetail(null);
     return;
@@ -2421,15 +2428,18 @@ async function loadGraphCallers(idx, seq) {
     ui.detail.callersPending = false;
     const old = $('detail-body').querySelector('.rel-callers');
     if (old) {
+      // 作り直すので、選んでいた呼び出し元を選び直す
+      const focused = [...old.querySelectorAll('.caller')].indexOf(document.activeElement);
       const callers = renderCallers(ui.detail);
       old.replaceWith(callers);
+      if (focused >= 0) callers.querySelectorAll('.caller')[focused].focus({ preventScroll: true });
       // Wrapper の条件の欄の「読んでいない呼び出し元」の数も書き直す。欄を閉じていれば、閉じたままにする
-      const before = $('d-wrappers');
+      const oldWrappers = $('d-wrappers');
       const wrappers = renderWrappers(ui.detail);
       if (wrappers) {
-        if (before) {
-          wrappers.open = before.open;
-          before.replaceWith(wrappers);
+        if (oldWrappers) {
+          wrappers.open = oldWrappers.open;
+          oldWrappers.replaceWith(wrappers);
         } else {
           ($('d-vars') || callers.parentElement).after(wrappers);
         }
@@ -2486,6 +2496,13 @@ function renderAnalysis(d) {
     notes.push(a.error);
   }
   notes.push(...d.notes);
+  // 検索語を変えて同じ文を表示し直すときは、「＋N」で並べた残り、開いた注意、閉じた欄をそのままにする
+  const shown = `${ui.generation} ${ui.selectedIdx}`;
+  const same = ui.analysisOf === shown;
+  ui.analysisOf = shown;
+  if (!same) ui.expanded = new Set();
+  const openNotes = same ? [...document.querySelectorAll('.d-notes li.open')].map((li) => li.textContent) : [];
+  const closed = same ? ['d-vars', 'd-wrappers'].filter((id) => $(id) && !$(id).open) : [];
   const parts = [
     notes.length ? el('ul', { class: 'd-notes' }, ...notes.map(detailNote)) : null,
     el('div', { class: 'relation' }, renderCallers(d),
@@ -2496,6 +2513,13 @@ function renderAnalysis(d) {
   ];
   $('d-analysis').replaceChildren(...parts.filter(Boolean));
   markClippedNotes();
+  for (const li of document.querySelectorAll('.d-notes li.clipped')) {
+    if (openNotes.includes(li.textContent)) {
+      li.classList.add('open');
+      li.setAttribute('aria-expanded', 'true');
+    }
+  }
+  for (const id of closed) if ($(id)) $(id).open = false;
   if (ui.pendingVar) {
     const name = ui.pendingVar;
     ui.pendingVar = null;
@@ -2552,10 +2576,13 @@ function renderTargets(d) {
     card.columns.push({ ...c, short: dot > 0 ? c.name.slice(dot + 1) : c.name });
   }
   const items = cards.map((c) => el('li', { class: 'rel-node' }, tableCard(c)));
+  // 見出しの数はテーブルだけを数えるので、ほかの札があれば、並んでいる札の数と合うように添える
+  const others = cards.length - a.tables.length;
   return el('section', { class: 'rel-tables' },
-    el('h4', { class: 'rel-h' }, icon('table'), 'テーブル', el('span', { class: 'rel-count', text: a.tables.length })),
+    el('h4', { class: 'rel-h' }, icon('table'), 'テーブル', el('span', { class: 'rel-count', text: a.tables.length }),
+      others ? el('span', { class: 'rel-count', text: `ほか ${others}`, title: 'テーブルが決まらない列と、この文のテーブルに無い名前の列の札の数' }) : null),
     items.length
-      ? el('ul', { class: 'rel-list' }, ...withMore(items, MAX_REL_TABLES, (b) => el('li', { class: 'rel-node' }, b)))
+      ? el('ul', { class: 'rel-list' }, ...withMore(items, MAX_REL_TABLES, (b) => el('li', { class: 'rel-node' }, b), 'tables'))
       : el('div', { class: 'rel-list' }, el('div', { class: 'rel-node' }, el('div', { class: 'rel-card ghost', text: 'なし' }))));
 }
 
@@ -2581,7 +2608,7 @@ function tableCard(c) {
         return el('button', {
           type: 'button', class: 'tc-col mono', text: x.short, act: colAct, onclick: (e) => openMenuUnder(e.currentTarget, colAct),
         });
-      }), MAX_REL_COLUMNS)));
+      }), MAX_REL_COLUMNS, (b) => b, `columns ${c.name} ${k}`)));
   });
   return el('div', { class: 'rel-card' + (c.table ? '' : ' ghost') }, head,
     rows.some(Boolean) ? el('div', { class: 'tc-rows' }, ...rows) : null);
@@ -5491,7 +5518,7 @@ function renderCallers(d) {
         type: 'button', class: 'rel-trace', 'aria-label': '呼び出し元をさかのぼる', 'data-tip': '呼び出し元のコードを、入口までさかのぼって読む', onclick: () => switchPane('flow'),
       }, icon('flow'), el('span', { class: 'trace-label', text: 'さかのぼる' })) : null),
     items.length
-      ? el('ul', { class: 'rel-list' }, ...withMore(items, MAX_REL_CALLERS, (b) => el('li', { class: 'rel-node' }, b)))
+      ? el('ul', { class: 'rel-list' }, ...withMore(items, MAX_REL_CALLERS, (b) => el('li', { class: 'rel-node' }, b), 'callers'))
       : el('div', { class: 'rel-list' }, el('div', { class: 'rel-node' }, el('div', {
         class: 'rel-card ghost', tabindex: '0', 'data-tip': d.callersPending ? CALLERS_PENDING : CALLERS_NONE_NOTE,
       }, ...none))));
