@@ -198,6 +198,8 @@ kbd {
 .search-wrap .hint { position: absolute; right: 12px; }
 .options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 8px; font-size: 13px; }
 .opt-label { color: var(--muted); font-size: 12px; white-space: nowrap; }
+/* 見出しとボタンの並び。折り返すときに、見出しだけが前の行に残らないようにする */
+.opt-group { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
 .opt-sep { width: 1px; align-self: stretch; background: var(--border); margin: 0 4px; }
 /* 検索欄にある絞り込みの条件 */
 .active-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; border-radius: 6px; }
@@ -225,11 +227,16 @@ kbd {
   color: var(--muted);
   background: transparent;
 }
-.chip .count { font-weight: 400; margin-left: 2px; }
+.chip .count { display: inline-block; font-weight: 400; margin-left: 2px; text-align: right; font-variant-numeric: tabular-nums; }
 .chip[aria-pressed="true"] { color: var(--type-color); border-color: var(--type-color); background: var(--panel); }
 /* 一覧に出すかどうかを、色の濃さのほかに印（✓）と取り消し線でも分かるようにする */
-.chip[aria-pressed="true"]::before { content: "✓ "; }
+.chip::before { content: "✓"; display: inline-block; margin-right: 4px; }
+/* 外しても印の幅は残す。ボタンの幅が変わると、並びが折り返したり戻ったりして、下の一覧が上下に動く */
+.chip[aria-pressed="false"]::before { visibility: hidden; }
 .chip[aria-pressed="false"] { text-decoration: line-through; opacity: .6; border-style: dashed; }
+/* 書き方のボタン。種類の色と取り違えないように、色を付けない */
+.chip.src { --type-color: var(--text); }
+.chip.src[aria-pressed="true"] { border-color: color-mix(in srgb, var(--text) 40%, transparent); }
 .t-SELECT { --type-color: var(--t-select); }
 .t-INSERT { --type-color: var(--t-insert); }
 .t-UPDATE { --type-color: var(--t-update); }

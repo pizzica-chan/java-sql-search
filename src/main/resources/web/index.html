@@ -75,12 +75,18 @@
     <label class="check" data-tip="語の一部には一致させません。users で探したとき、app_users や user_roles には一致しなくなります。"><input type="checkbox" id="opt-word">単語単位</label>
     <label class="check" data-tip="SQL に加えて、namespace.id とファイルのパスも検索します。"><input type="checkbox" id="opt-ids">ID・ファイル名も検索</label>
     <span class="opt-sep" aria-hidden="true"></span>
-    <span class="opt-label">文の種類（数は一致した文）</span>
-    <div class="chips" id="types" aria-label="文の種類" data-tip="押すたびに、その種類の文を一覧に出すかどうかを切り替えます。数は検索に一致したその種類の文の数です。">
+    <div class="opt-group">
+    <span class="opt-label">種類</span>
+    <div class="chips" id="types" role="group" aria-label="文の種類" data-tip="押すたびに、その種類の文を一覧に出すかどうかを切り替えます。数は検索に一致したその種類の文の数です。">
       <button type="button" class="chip t-SELECT" data-type="SELECT">SELECT <span class="count"></span></button>
       <button type="button" class="chip t-INSERT" data-type="INSERT">INSERT <span class="count"></span></button>
       <button type="button" class="chip t-UPDATE" data-type="UPDATE">UPDATE <span class="count"></span></button>
       <button type="button" class="chip t-DELETE" data-type="DELETE">DELETE <span class="count"></span></button>
+    </div>
+    </div>
+    <div class="opt-group" id="sources-group" hidden>
+    <span class="opt-label">書き方</span>
+    <div class="chips" id="sources" role="group" aria-label="文の書き方" data-tip="押すたびに、その書き方の文を一覧に出すかどうかを切り替えます。数は検索に一致したその書き方の文の数です。"></div>
     </div>
   </div>
   <div id="search-error" class="search-error" hidden></div>

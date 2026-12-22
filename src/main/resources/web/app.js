@@ -6,6 +6,8 @@ const TOKEN = document.querySelector('meta[name="app-token"]').content;
 // clauseKinds は句を指定する列の条件の名前から、その句（サーバーの名前）へ
 const SYNTAX = JSON.parse(document.getElementById('search-syntax').textContent);
 const TYPES = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
+// 文の書き方のまとまり: [名前, 表示する名前]
+const SOURCES = SYNTAX.sourceGroups;
 const $ = (id) => document.getElementById(id);
 
 const ui = {
@@ -132,14 +134,14 @@ async function api(path, params = {}, method = 'GET', wanted = null) {
 }
 
 function searchParams() {
-  const types = TYPES.filter((t) => typeChip(t).getAttribute('aria-pressed') === 'true');
   return {
     q: $('q').value,
     mode: currentMode(),
     case: $('opt-case').checked ? 1 : 0,
     word: $('opt-word').checked ? 1 : 0,
     ids: $('opt-ids').checked ? 1 : 0,
-    types: types.join(','),
+    types: TYPES.filter((t) => chipOn(typeChip(t))).join(','),
+    without: SOURCES.filter(([k]) => !chipOn(sourceChip(k))).map(([k]) => k).join(','),
     sort: $('sort').value,
   };
 }
@@ -507,7 +509,7 @@ async function runSearch(record = false) {
     $('results-empty').hidden = false;
     $('result-summary').textContent = '';
     setStatus(r.error);
-    for (const t of TYPES) typeChip(t).querySelector('.count').textContent = '';
+    for (const c of document.querySelectorAll('.options .chip .count')) c.textContent = '';
     ui.selectedIdx = null;
     showDetail(null);
     return;
@@ -519,8 +521,9 @@ async function runSearch(record = false) {
   ui.total = r.total;
   renderDetailScope();
   for (const t of TYPES) {
-    typeChip(t).querySelector('.count').textContent = r.typeCounts ? r.typeCounts[t] : '';
+    setChipCount(typeChip(t), r.typeCounts ? r.typeCounts[t] : '');
   }
+  renderSourceChips(r.sourceCounts || {});
   ui.searchQ = q;
   renderResults(r);
   renderTableHint(q);
@@ -866,7 +869,7 @@ async function loadImpact() {
     $('impact-summary').textContent = '呼び出し元をたどっています…';
   }
   // Markdown に書く検索の条件。結果を待つあいだに検索欄を書き換えても、調べたときの条件を書く
-  const query = { q: $('q').value.trim(), types: searchParams().types };
+  const query = { q: $('q').value.trim(), excluded: excludedText() };
   let r;
   try {
     r = await api('impact', { ...searchParams(), gen: ui.generation }, 'GET',
@@ -1153,7 +1156,7 @@ function mdText(text) {
 function impactMarkdown(r) {
   const q = ui.impactQuery || {};
   const lines = ['# 影響範囲', ''];
-  lines.push(`- 検索: ${mdCode(q.q || '（すべて）')}${q.types && q.types.split(',').length < 4 ? `（種類: ${q.types}）` : ''}`);
+  lines.push(`- 検索: ${mdCode(q.q || '（すべて）')}${q.excluded ? `（${q.excluded} を除く）` : ''}`);
   lines.push(`- 一致した文: ${r.statementCount} 件${r.statementsTruncated ? `（先頭の ${r.statements.length} 件を調べた）` : ''}`);
   const groups = impactGroups(r);
   const stmt = (idx) => r.statementByIdx.get(idx);
@@ -1741,10 +1744,10 @@ async function countBuilder(seq) {
     }
     const filled = conditions.filter((c) => conditionToken(c)).length;
     const label = !q ? 'すべての文' : filled > 1 || ui.builder.kept.length ? 'すべての条件に合う文' : '条件に合う文';
-    // 行ごとの件数も合わせた件数も、検索欄の下で選んだ文の種類の絞り込みを含めて数える
-    const off = TYPES.filter((ty) => typeChip(ty).getAttribute('aria-pressed') !== 'true');
+    // 行ごとの件数も合わせた件数も、検索欄の下で選んだ文の種類と書き方の絞り込みを含めて数える
+    const off = excludedText();
     $('b-count').textContent = `${label}: ${all.total} 件`
-      + (off.length ? `（行ごとの件数も、文の種類 ${off.join('・')} を除いて数えています）` : '');
+      + (off ? `（行ごとの件数も、${off} を除いて数えています）` : '');
     $('b-count').classList.toggle('zero', all.total === 0);
   } catch (e) {
     // 正規表現の検索を時間の上限で打ち切ったときは、そのことを件数の代わりに出す
@@ -1995,12 +1998,12 @@ function includeTerms(q) {
 /** 一致する文が無いときの表示。絞り込みを緩める操作があれば、その操作のボタンも出す */
 function noHitsHelp() {
   const box = el('div', {}, el('h3', { text: '条件に一致する文はありません' }));
-  const off = TYPES.filter((t) => typeChip(t).getAttribute('aria-pressed') !== 'true');
-  if (off.length) {
-    box.append(el('p', {}, `文の種類 ${off.join('・')} を除いて探しています。`,
+  const off = excludedText();
+  if (off) {
+    box.append(el('p', {}, `${off} を除いて探しています。`,
       el('button', {
-        type: 'button', class: 'linkish', text: 'すべての種類で探す',
-        onclick: () => { TYPES.forEach((t) => typeChip(t).setAttribute('aria-pressed', 'true')); runSearch(); },
+        type: 'button', class: 'linkish', text: '除かずに探す',
+        onclick: () => { document.querySelectorAll('.options .chip').forEach((c) => setChip(c, true)); runSearch(); },
       })));
   }
   const terms = includeTerms($('q').value);
@@ -2621,7 +2624,7 @@ function renderCode(scrollToFirst) {
 /** 文のファイルの中身を取る。同じファイルと同じ検索なら、前に取ったものを使う。取れなければ null */
 async function ensureFile(path) {
   const params = searchParams();
-  const key = [ui.generation, path, params.q, params.mode, params.case, params.word, params.ids, params.types].join('\u0001');
+  const key = [ui.generation, path, params.q, params.mode, params.case, params.word, params.ids, params.types, params.without].join('\u0001');
   if (ui.fileData && ui.fileKey === key) return ui.fileData;
   try {
     const r = await api('file', { ...params, path, gen: ui.generation });
@@ -5458,6 +5461,80 @@ function typeChip(type) {
   return $('types').querySelector(`[data-type="${type}"]`);
 }
 
+function sourceChip(key) {
+  return $('sources').querySelector(`[data-source="${key}"]`);
+}
+
+function chipOn(chip) {
+  return chip.getAttribute('aria-pressed') === 'true';
+}
+
+function setChip(chip, on) {
+  chip.setAttribute('aria-pressed', String(on));
+}
+
+/**
+ * ボタンに件数を出す。桁が減っても、同じフォルダを開いているあいだはボタンの幅を保つ。
+ * 幅が変わると、押すたびにボタンの並びが折り返したり戻ったりして、下の一覧が上下に動く
+ */
+function setChipCount(chip, n) {
+  const count = chip.querySelector('.count');
+  const text = String(n);
+  const same = count.dataset.generation === String(ui.generation);
+  const digits = Math.max(same ? Number(count.dataset.digits) : 0, text.length);
+  count.dataset.generation = ui.generation;
+  count.dataset.digits = digits;
+  count.style.minWidth = digits + 'ch';
+  count.textContent = text;
+}
+
+/** 種類か書き方のボタンを押したときの操作を付ける。Ctrl を押しながら押すと、同じ組の中でそのボタンだけを選ぶ */
+function bindChips(box) {
+  box.addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    if (e.ctrlKey) {
+      // 隠しているボタン（フォルダに無い書き方）は外さない。外すと、使わない書き方のボタンが並ぶ
+      for (const c of box.querySelectorAll('.chip:not([hidden])')) setChip(c, c === chip);
+    } else {
+      setChip(chip, !chipOn(chip));
+    }
+    runSearch();
+  });
+}
+
+function initSourceChips() {
+  $('sources').replaceChildren(...SOURCES.map(([key, label]) => el('button', {
+    type: 'button', class: 'chip src', 'data-source': key, 'aria-pressed': 'true', hidden: '',
+  }, label + ' ', el('span', { class: 'count' }))));
+}
+
+/**
+ * 書き方のボタンに件数を出す。counts に入っているのは、読み込んだフォルダにある書き方だけ。
+ * フォルダに無い書き方のボタンと、書き方が 1 つしか無いときのボタンの並びは隠す。
+ * 外しているボタンは、なぜ文が出ないのかが分かるように、フォルダに無くても出す
+ */
+function renderSourceChips(counts) {
+  let shown = 0;
+  let off = false;
+  for (const [key] of SOURCES) {
+    const chip = sourceChip(key);
+    setChipCount(chip, key in counts ? counts[key] : 0);
+    chip.hidden = !(key in counts) && chipOn(chip);
+    if (!chip.hidden) shown++;
+    if (!chipOn(chip)) off = true;
+  }
+  $('sources-group').hidden = shown < 2 && !off;
+}
+
+/** 種類と書き方のボタンのうち、外しているもの（「文の種類 INSERT・DELETE と、書き方 JPA」）。どれも外していなければ空 */
+function excludedText() {
+  const types = TYPES.filter((t) => !chipOn(typeChip(t)));
+  const sources = SOURCES.filter(([k]) => !chipOn(sourceChip(k))).map(([, label]) => label);
+  return [types.length ? `文の種類 ${types.join('・')}` : '', sources.length ? `書き方 ${sources.join('・')}` : '']
+    .filter(Boolean).join(' と、');
+}
+
 /** 検索の条件を、URL の # 以降の形（q=users&mode=any など）にする。既定のままの指定は書かない */
 function searchHash() {
   const p = searchParams();
@@ -5466,6 +5543,7 @@ function searchHash() {
   if (p.mode !== 'all') h.set('mode', p.mode);
   for (const k of ['case', 'word', 'ids']) if (p[k]) h.set(k, '1');
   if (p.types !== TYPES.join(',')) h.set('types', p.types);
+  if (p.without) h.set('without', p.without);
   return h.toString();
 }
 
@@ -5531,6 +5609,9 @@ function historyDetail(h, at) {
   if (h.get('word') === '1') parts.push('単語単位');
   if (h.get('ids') === '1') parts.push('ID・ファイル名も検索');
   if (h.has('types')) parts.push((h.get('types') || 'なし').split(',').join('・') + ' だけ');
+  const without = (h.get('without') || '').split(',');
+  const sources = SOURCES.filter(([k]) => without.includes(k)).map(([, label]) => label);
+  if (sources.length) parts.push(sources.join('・') + ' を除く');
   // 日時の無い履歴（壊れたデータや、手で書き換えたもの）は、日時を出さない
   if (Number.isFinite(at)) {
     const d = new Date(at);
@@ -5589,7 +5670,9 @@ function restoreHash() {
   $('opt-word').checked = h.get('word') === '1';
   $('opt-ids').checked = h.get('ids') === '1';
   const types = h.has('types') ? h.get('types').split(',') : TYPES;
-  for (const t of TYPES) typeChip(t).setAttribute('aria-pressed', String(types.includes(t)));
+  for (const t of TYPES) setChip(typeChip(t), types.includes(t));
+  const without = (h.get('without') || '').split(',');
+  for (const [key] of SOURCES) setChip(sourceChip(key), !without.includes(key));
 }
 
 // ---------------------------------------------------------------- 一覧と詳細の幅
@@ -5701,18 +5784,8 @@ function bindEvents() {
     b.addEventListener('click', () => { setMode(b.dataset.mode); runSearch(); });
   }
   for (const id of ['opt-case', 'opt-word', 'opt-ids']) $(id).addEventListener('change', () => runSearch());
-  for (const t of TYPES) {
-    typeChip(t).addEventListener('click', (e) => {
-      const chip = typeChip(t);
-      if (e.ctrlKey) {
-        // Ctrl を押しながらクリックすると、その種類だけにする
-        for (const u of TYPES) typeChip(u).setAttribute('aria-pressed', String(u === t));
-      } else {
-        chip.setAttribute('aria-pressed', String(chip.getAttribute('aria-pressed') !== 'true'));
-      }
-      runSearch();
-    });
-  }
+  bindChips($('types'));
+  bindChips($('sources'));
   $('sort').addEventListener('change', () => {
     localStorage.setItem('sort', $('sort').value);
     if (ui.generation) runSearch();
@@ -5822,6 +5895,7 @@ function bindEvents() {
 }
 
 async function init() {
+  initSourceChips();
   restoreHash();
   $('sort').value = localStorage.getItem('sort') || 'file';
   $('opt-annotate').checked = localStorage.getItem('annotate') !== '0';

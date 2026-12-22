@@ -37,6 +37,7 @@
 | 「テーブル.列」の名前を、テーブルと列に分ける（`${...}` の中の「.」では分けない） | `model.SqlAnalysis.columnDot`。画面は `app.js` の `columnDot` に同じ決まりを書く |
 | 画面の「ここに入っていません」の注記で数えるもの | `search.Gaps` |
 | 絞り込みの条件の名前（`table:`、`cond:` など） | `search.SearchQuery`。サーバーが画面のページに埋め込み、`app.js` は `SYNTAX` から読む。検索欄の語が条件かどうかを見分けるための名前の一覧を、`app.js` に書かない（条件ごとの表示の文言は `app.js` に書く） |
+| 文の書き方（`MyBatis XML`、`JPA` など）と、「書き方」のボタンでのまとめ方 | `model.SqlStatement.Source` と `SourceGroup`。サーバーが画面のページに埋め込み、`app.js` は `SYNTAX.sourceGroups` から読む |
 | CSV の 1 行（引用符、改行、数式として扱われる文字の対策） | `web.Csv.row` |
 
 ## 呼び出しと値を読む処理は 3 つある

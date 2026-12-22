@@ -20,6 +20,7 @@ import java.security.SecureRandom;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -343,15 +344,28 @@ final class WebServer {
             typeCounts.put(t, 0);
         }
         List<SqlStatement> list = snap.result().statements();
+        // 読み込んだフォルダにある書き方は、一致する文が無くても 0 件として入れる。画面は、ここにある書き方のボタンだけを出す
+        Map<String, Integer> sourceCounts = new LinkedHashMap<>();
+        for (SqlStatement s : list) {
+            sourceCounts.put(s.source().group().keyword(), 0);
+        }
         List<Integer> matched = new ArrayList<>();
         for (int i = 0; i < list.size(); i++) {
             SqlStatement s = list.get(i);
-            if (!query.matchesIgnoringType(s)) {
+            if (!query.matchesIgnoringTypeAndSource(s)) {
                 continue;
             }
-            typeCounts.merge(s.type(), 1, Integer::sum);
-            // 種類のほかの条件はすでに確かめたので、種類だけを見る
-            if (query.typeMatches(s)) {
+            // 種類の件数は書き方で絞り込んだ文を、書き方の件数は種類で絞り込んだ文を数える。
+            // ボタンを外しているあいだも、選び直すと何件増えるかが分かる
+            boolean type = query.typeMatches(s);
+            boolean source = query.sourceMatches(s);
+            if (source) {
+                typeCounts.merge(s.type(), 1, Integer::sum);
+            }
+            if (type) {
+                sourceCounts.merge(s.source().group().keyword(), 1, Integer::sum);
+            }
+            if (type && source) {
                 matched.add(i);
             }
         }
@@ -399,6 +413,7 @@ final class WebServer {
         m.put("total", total);
         m.put("all", list.size());
         m.put("typeCounts", typeCounts);
+        m.put("sourceCounts", sourceCounts);
         m.put("truncated", total > hits.size());
         m.put("problems", SearchQuery.problems(params.getOrDefault("q", ""), options(params).mode()));
         m.put("hits", hits);
@@ -1742,8 +1757,16 @@ final class WebServer {
                 }
             }
         }
+        // 外した書き方を受け取る。選んだ書き方を受け取ると、その書き方の無いフォルダを開いたときに、どの文も一致しなくなる
+        Set<SqlStatement.SourceGroup> without = EnumSet.noneOf(SqlStatement.SourceGroup.class);
+        List<String> names = List.of(params.getOrDefault("without", "").split(","));
+        for (SqlStatement.SourceGroup g : SqlStatement.SourceGroup.values()) {
+            if (names.contains(g.keyword())) {
+                without.add(g);
+            }
+        }
         return new SearchQuery.Options(mode, "1".equals(params.get("case")), "1".equals(params.get("word")),
-                "1".equals(params.get("ids")), types);
+                "1".equals(params.get("ids")), types, without);
     }
 
     // ---- 入出力 ----

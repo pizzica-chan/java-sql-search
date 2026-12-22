@@ -1,6 +1,7 @@
 package javasqlsearch.search;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -111,7 +112,7 @@ public final class SearchQuery {
 
     /**
      * 画面に渡す、絞り込みの条件の名前の一覧。画面は検索欄の語が条件かどうかを、この一覧で見分ける。
-     * clauseKinds の値は {@link Clause} の名前
+     * clauseKinds の値は {@link Clause} の名前。sourceGroups は「書き方」のボタンの、名前と表示する名前
      */
     public static Map<String, Object> syntax() {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -121,6 +122,8 @@ public final class SearchQuery {
         Map<String, List<String>> clauses = new LinkedHashMap<>();
         CLAUSE_KINDS.forEach((kind, set) -> clauses.put(kind, set.stream().map(Enum::name).toList()));
         m.put("clauseKinds", clauses);
+        m.put("sourceGroups", Arrays.stream(SqlStatement.SourceGroup.values())
+                .map(g -> List.of(g.keyword(), g.label())).toList());
         return m;
     }
 
@@ -130,8 +133,15 @@ public final class SearchQuery {
      * @param wholeWord     語の一部には一致させない
      * @param includeIds    namespace・id・ファイル名も検索の対象にする
      * @param types         対象にする文の種類（SELECT など）
+     * @param withoutSources 対象から外す文の書き方（JPA など）
      */
-    public record Options(Mode mode, boolean caseSensitive, boolean wholeWord, boolean includeIds, Set<String> types) {
+    public record Options(Mode mode, boolean caseSensitive, boolean wholeWord, boolean includeIds, Set<String> types,
+                          Set<SqlStatement.SourceGroup> withoutSources) {
+
+        /** どの書き方の文も対象にする */
+        public Options(Mode mode, boolean caseSensitive, boolean wholeWord, boolean includeIds, Set<String> types) {
+            this(mode, caseSensitive, wholeWord, includeIds, types, Set.of());
+        }
     }
 
     /** 正規表現の検索にかけてよい時間。(.*a){12}$ のような書き方は、一致を調べるのに何分もかかることがある */
@@ -584,17 +594,22 @@ public final class SearchQuery {
     }
 
     public boolean matches(SqlStatement s) {
-        return options.types().contains(s.type()) && matchesIgnoringType(s);
+        return typeMatches(s) && sourceMatches(s) && matchesIgnoringTypeAndSource(s);
     }
 
-    /** 文の種類（SELECT など）が、種類の絞り込みに当てはまるか。{@link #matchesIgnoringType} と合わせて使う */
+    /** 文の種類（SELECT など）が、種類のボタンの絞り込みに当てはまるか。{@link #matchesIgnoringTypeAndSource} と合わせて使う */
     public boolean typeMatches(SqlStatement s) {
         return options.types().contains(s.type());
     }
 
-    /** 種類の絞り込みを除いた条件で一致するか。種類ごとの件数を数えるのに使う。 */
-    public boolean matchesIgnoringType(SqlStatement s) {
-        return matchesIgnoringType(s, false);
+    /** 文の書き方（JPA など）が、書き方のボタンの絞り込みに当てはまるか。{@link #matchesIgnoringTypeAndSource} と合わせて使う */
+    public boolean sourceMatches(SqlStatement s) {
+        return !options.withoutSources().contains(s.source().group());
+    }
+
+    /** 種類と書き方のボタンの絞り込みを除いた条件で一致するか。ボタンごとの件数を数えるのに使う。 */
+    public boolean matchesIgnoringTypeAndSource(SqlStatement s) {
+        return matchesFilters(s, false);
     }
 
     /**
@@ -602,14 +617,14 @@ public final class SearchQuery {
      * 中で使うテーブルの分からない文（ストアドプロシージャを呼ぶ文）が、この検索に一致しうるかを決めるのに使う
      */
     public boolean matchesIgnoringTables(SqlStatement s) {
-        return options.types().contains(s.type()) && matchesIgnoringType(s, true);
+        return typeMatches(s) && sourceMatches(s) && matchesFilters(s, true);
     }
 
     private static boolean isTableFilter(Filter f) {
         return !f.negate() && (TABLE_KINDS.contains(f.kind()) || f.kind().equals("col"));
     }
 
-    private boolean matchesIgnoringType(SqlStatement s, boolean ignoreTables) {
+    private boolean matchesFilters(SqlStatement s, boolean ignoreTables) {
         for (Filter f : filters) {
             if (ignoreTables && isTableFilter(f)) {
                 continue;

@@ -49,6 +49,33 @@ public record SqlStatement(
     public static final String UNREAD_WRAPPER_NOTE = "Wrapper の条件の列を読み切れない呼び出しが ";
 
 
+    /** 文の書き方のまとまり。検索欄の下の「書き方」のボタンに、この順に並べる */
+    public enum SourceGroup {
+        MYBATIS("MyBatis", "mybatis"),
+        JPA("JPA", "jpa"),
+        SPRING_DATA_JDBC("Spring Data JDBC", "datajdbc"),
+        SPRING_DATA_R2DBC("Spring Data R2DBC", "r2dbc"),
+        JDBC("JDBC", "jdbc");
+
+        private final String label;
+        private final String keyword;
+
+        SourceGroup(String label, String keyword) {
+            this.label = label;
+            this.keyword = keyword;
+        }
+
+        /** 画面に出す名前 */
+        public String label() {
+            return label;
+        }
+
+        /** 画面とサーバーのあいだで使う名前。絞り込みの条件 source: に書く値と同じ */
+        public String keyword() {
+            return keyword;
+        }
+    }
+
     /** 文の書き方（MyBatis の mapper XML、JPA など）。 */
     public enum Source {
         /** mapper XML */
@@ -88,7 +115,18 @@ public record SqlStatement(
 
         /** MyBatis で実行する文（mapper XML、アノテーション、Provider、MyBatis-Plus が作る文） */
         public boolean mybatis() {
-            return this == XML || this == ANNOTATION || this == PROVIDER || this == MYBATIS_PLUS;
+            return group() == SourceGroup.MYBATIS;
+        }
+
+        /** 検索欄の下の「書き方」のボタンでのまとめ方 */
+        public SourceGroup group() {
+            return switch (this) {
+                case XML, ANNOTATION, PROVIDER, MYBATIS_PLUS -> SourceGroup.MYBATIS;
+                case JPA -> SourceGroup.JPA;
+                case SPRING_DATA_JDBC -> SourceGroup.SPRING_DATA_JDBC;
+                case SPRING_DATA_R2DBC -> SourceGroup.SPRING_DATA_R2DBC;
+                case JDBC -> SourceGroup.JDBC;
+            };
         }
     }
 

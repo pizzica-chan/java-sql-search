@@ -1,6 +1,7 @@
 package javasqlsearch.web;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
@@ -112,6 +113,60 @@ class WebServerTest {
         assertTrue(body.contains("\"id\":\"findByIds\""), body);
         assertTrue(body.contains("\"ranges\":[["), body);
         assertTrue(body.contains("\"typeCounts\":{\"SELECT\":1,\"INSERT\":0,\"UPDATE\":0,\"DELETE\":0}"), body);
+    }
+
+    @Test
+    void sourceButtonsNarrowTheStatementsAndTheTypeCounts() throws Exception {
+        // samples の 102 件は、MyBatis が 87 件（XML 74、アノテーション 7、Provider 1、MyBatis-Plus 5）
+        WebServer other = WebServer.start(0, new AppState(), new Settings(), () -> { });
+        String was = base;
+        String wasToken = token;
+        try {
+            base = "http://127.0.0.1:" + other.port();
+            Matcher m = Pattern.compile("name=\"app-token\" content=\"([0-9a-f]+)\"").matcher(get("/", null).body());
+            assertTrue(m.find());
+            token = m.group(1);
+            post("/api/load", "folder=" + enc(Path.of("samples").toAbsolutePath().toString()), token);
+            for (int i = 0; i < 400 && get("/api/state", token).body().contains("\"loading\":true"); i++) {
+                Thread.sleep(50);
+            }
+
+            // R2DBC の文は無いので、件数に入れない（画面はボタンを出さない）
+            assertEquals(Set.of("mybatis:87", "jpa:8", "jdbc:1", "datajdbc:6"), sourceCounts("/api/search?q=&limit=0"));
+            // 外した書き方の件数も、選び直したときに増える数として残す。種類の件数は、残した書き方の文だけを数える
+            assertEquals(Set.of("mybatis:87", "jpa:8", "jdbc:1", "datajdbc:6"),
+                    sourceCounts("/api/search?q=&limit=0&without=mybatis,datajdbc"));
+            String jpa = get("/api/search?q=&without=mybatis,datajdbc,jdbc", token).body();
+            assertTrue(jpa.contains("\"total\":8,"), jpa);
+            assertFalse(jpa.contains("\"sourceKey\":\"xml\""), jpa);
+            int sum = 0;
+            Matcher t = Pattern.compile("\"(?:SELECT|INSERT|UPDATE|DELETE)\":(\\d+)").matcher(jpa);
+            while (t.find()) {
+                sum += Integer.parseInt(t.group(1));
+            }
+            assertEquals(8, sum, jpa);
+            // 種類で絞り込むと、書き方の件数はその種類の文だけを数える。一致する文の無い書き方も 0 件として残す
+            Set<String> deletes = sourceCounts("/api/search?q=&limit=0&types=DELETE");
+            assertTrue(deletes.contains("jdbc:0"), deletes.toString());
+            // CSV も同じ条件で出力する（見出しの行と 1 件）
+            String gen = get("/api/state", token).body().replaceAll("(?s).*\"generation\":(\\d+).*", "$1");
+            String csv = get("/api/export?q=&kind=statements&gen=" + gen + "&without=mybatis,jpa,datajdbc", token).body();
+            assertTrue(csv.contains("loansByTitle") && !csv.contains("MyBatis XML"), csv);
+            // 知らない名前は無視する
+            assertTrue(get("/api/search?q=&limit=0&without=nosuch", token).body().contains("\"total\":102,"));
+        } finally {
+            base = was;
+            token = wasToken;
+            other.stop();
+        }
+    }
+
+    /** 検索の結果の、書き方ごとの件数（「jpa:8」の形） */
+    private static Set<String> sourceCounts(String path) throws Exception {
+        String body = get(path, token).body();
+        Matcher m = Pattern.compile("\"sourceCounts\":\\{([^}]*)\\}").matcher(body);
+        assertTrue(m.find(), body);
+        return Set.of(m.group(1).replace("\"", "").split(","));
     }
 
     @Test
