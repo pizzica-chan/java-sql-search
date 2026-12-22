@@ -238,17 +238,19 @@ public final class JpaQueryReader {
 
     /** JPQL か SQL の文らしいか（Criteria API の CriteriaQuery などを渡した呼び出しを除く） */
     private static final java.util.regex.Pattern QUERY_WORD = java.util.regex.Pattern.compile(
-            "(?i)^\\s*\\(?\\s*(select|from|update|delete|insert|with|merge|call)\\b");
+            "(?i)^\\s*\\(?\\s*(select|from|update|delete|insert|with|merge|call|\\{\\s*(\\?\\s*=\\s*)?call)\\b");
 
     /** EntityManager の createQuery などに渡した文字列を読む。読めない呼び出しは数えて警告する */
     private void readEntityManagerCalls(List<Path> javaFiles, List<ResolvedStatement> out, java.util.Set<Path> files) {
         List<String> unreadable = new ArrayList<>();
         List<String> unknownNames = new ArrayList<>();
+        EntityOperations operations = new EntityOperations(sources.members());
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             if (!(text.contains("createQuery") || text.contains("createNativeQuery") || text.contains("createSQLQuery")
                     || text.contains("createNamedQuery") || text.contains("StoredProcedureQuery")
-                    || text.contains("SelectionQuery") || text.contains("MutationQuery"))
+                    || text.contains("SelectionQuery") || text.contains("MutationQuery")
+                    || text.contains("ibernateTemplate"))
                     || !(text.contains("persistence") || text.contains("hibernate"))) {
                 continue;
             }
@@ -261,11 +263,12 @@ public final class JpaQueryReader {
             if (unit.isEmpty()) {
                 continue;
             }
+            operations.clear();
             String[] lines = text.split("\\r\\n|\\n|\\r", -1);
             for (com.github.javaparser.ast.expr.MethodCallExpr call
                     : unit.get().findAll(com.github.javaparser.ast.expr.MethodCallExpr.class)) {
-                if (!QUERY_METHODS.contains(call.getNameAsString()) || call.getArguments().isEmpty()
-                        || call.getScope().isEmpty()) {
+                if (call.getArguments().isEmpty() || call.getScope().isEmpty()
+                        || !QUERY_METHODS.contains(call.getNameAsString()) && !operations.templateQuery(call, unit.get())) {
                     continue;
                 }
                 try {
@@ -438,12 +441,14 @@ public final class JpaQueryReader {
             unreadable.add(sources.relative(file) + ":" + line);
             return;
         }
-        boolean nativeQuery = !JPQL_METHODS.contains(call.getNameAsString());
+        boolean template = !QUERY_METHODS.contains(call.getNameAsString());
+        boolean nativeQuery = !template && !JPQL_METHODS.contains(call.getNameAsString());
         String namespace = type == null ? "" : JavaMapperReader.namespace(unit, type);
         String id = JdbcQueryReader.uniqueId(callIds, file, namespace, methodName + "@" + line);
         List<String> notes = new ArrayList<>();
         // createSQLQuery と Hibernate 6 のメソッドは Hibernate の Session のもの
-        String owner = HIBERNATE_METHODS.contains(call.getNameAsString()) ? "Hibernate の Session の " : "EntityManager の ";
+        String owner = HIBERNATE_METHODS.contains(call.getNameAsString()) ? "Hibernate の Session の "
+                : template ? "Spring の HibernateTemplate の " : "EntityManager の ";
         notes.add(storedProcedure ? "EntityManager の createStoredProcedureQuery で、ストアドプロシージャを呼びます。"
                 : nativeQuery ? owner + call.getNameAsString() + " に渡した SQL です。"
                 : owner + call.getNameAsString() + " に渡した JPQL を、テーブルと列の名前の SQL に置き換えて解析しています。");

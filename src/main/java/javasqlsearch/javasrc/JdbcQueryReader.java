@@ -139,12 +139,14 @@ public final class JdbcQueryReader {
         List<ResolvedStatement> out = new ArrayList<>();
         List<String> unreadable = new ArrayList<>();
         unsureBatches.clear();
+        UnreadLibrary.Files unread = new UnreadLibrary.Files();
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
+            unread.add(sources.relative(file), text);
             // 親クラスのフィールドの jdbcTemplate を使うだけのファイルは、import が無い
             // javax.sql.DataSource だけを import して getConnection() で接続を受けるファイルもある
             if (!(text.contains("java.sql") || text.contains("javax.sql") || text.contains("jdbc")
-                    || text.contains("Jdbc") || text.contains("DatabaseClient"))) {
+                    || text.contains("Jdbc") || text.contains("DatabaseClient") || SqlReceivers.mayContain(text))) {
                 continue;
             }
             Optional<CompilationUnit> unit;
@@ -178,6 +180,9 @@ public final class JdbcQueryReader {
                     unreadable.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
                 }
             }
+            if (SqlReceivers.mayContain(text)) {
+                readReceivers(file, lines, unit.get(), out, unreadable);
+            }
             for (com.github.javaparser.ast.expr.MethodReferenceExpr ref
                     : unit.get().findAll(com.github.javaparser.ast.expr.MethodReferenceExpr.class)) {
                 // sqls.forEach(jdbcTemplate::execute) のように、メソッド参照に渡る SQL は読まない
@@ -188,6 +193,9 @@ public final class JdbcQueryReader {
             if (out.size() > before) {
                 files++;
             }
+        }
+        if (unread.warning() != null) {
+            warn.accept(unread.warning());
         }
         if (!unsureBatches.isEmpty()) {
             warn.accept("JdbcTemplate の batchUpdate の 2 つめから先に、SQL か SQL の引数か分からない値を渡している所が "
@@ -235,6 +243,29 @@ public final class JdbcQueryReader {
             return Kind.R2DBC_CLIENT;
         }
         return client && type.equals("JdbcClient") ? Kind.CLIENT : null;
+    }
+
+    /** JdbcTemplate のほかの、SQL の文字列を受け取るライブラリ（{@link SqlReceivers}）に渡した SQL を読む */
+    private void readReceivers(Path file, String[] lines, CompilationUnit unit, List<ResolvedStatement> out,
+                               List<String> unreadable) {
+        SqlReceivers receivers = new SqlReceivers(this::receiverType);
+        unit.walk(node -> {
+            try {
+                SqlReceivers.Found found = receivers.find(node, unit);
+                if (found != null) {
+                    readSql(file, lines, unit, node, found.owner(), found.sql(), "", out, unreadable);
+                }
+            } catch (RuntimeException | StackOverflowError e) {
+                unreadable.add(sources.relative(file) + ":" + node.getBegin().map(p -> p.line).orElse(0));
+            }
+        });
+    }
+
+    /** 変数と式の型の単純名。JdbcTemplate などのほかの型も返す。分からなければ null */
+    private String receiverType(Expression e) {
+        String type = e instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o ? o.getType().getNameAsString()
+                : declarations.expressionTypeName(e);
+        return type == null || type.isEmpty() ? null : simpleName(type.replaceAll("<.*", ""));
     }
 
     /** SQL を受け取るメソッドのメソッド参照（jdbcTemplate::execute、connection::prepareStatement）か */
@@ -411,11 +442,17 @@ public final class JdbcQueryReader {
             // batchUpdate("INSERT ...", "DELETE ...") と batchUpdate(new String[] {...}) は、SQL ごとに文にする。
             // つなげると、どの SQL も構文解析できない
             for (int i = 0; i < batch.size(); i++) {
-                readSql(file, lines, unit, call, kind, batch.get(i), "-" + (i + 1), out, unreadable);
+                readSql(file, lines, unit, call, owner(call, kind), batch.get(i), "-" + (i + 1), out, unreadable);
             }
             return;
         }
-        readSql(file, lines, unit, call, kind, call.getArgument(0), "", out, unreadable);
+        readSql(file, lines, unit, call, owner(call, kind), call.getArgument(0), "", out, unreadable);
+    }
+
+    /** 文の注意に書く、SQL を渡したメソッドの呼び名 */
+    private static String owner(MethodCallExpr call, Kind kind) {
+        return kind == Kind.JDBC ? "JDBC の " + call.getNameAsString() : kind == Kind.CLIENT ? "JdbcClient の sql"
+                : kind == Kind.R2DBC_CLIENT ? "R2DBC の DatabaseClient の sql" : "JdbcTemplate の " + call.getNameAsString();
     }
 
     /**
@@ -566,7 +603,7 @@ public final class JdbcQueryReader {
         return Boolean.FALSE.equals(stringType(x));
     }
 
-    private void readSql(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, Kind kind,
+    private void readSql(Path file, String[] lines, CompilationUnit unit, Node call, String owner,
                          Expression arg, String idSuffix, List<ResolvedStatement> out, List<String> unreadable) {
         if (arg instanceof LambdaExpr || arg instanceof com.github.javaparser.ast.expr.MethodReferenceExpr
                 || arg instanceof com.github.javaparser.ast.expr.ObjectCreationExpr) {
@@ -597,9 +634,6 @@ public final class JdbcQueryReader {
             return;
         }
         List<String> notes = new ArrayList<>();
-        String owner = kind == Kind.JDBC ? "JDBC の " + call.getNameAsString()
-                : kind == Kind.CLIENT ? "JdbcClient の sql"
-                : kind == Kind.R2DBC_CLIENT ? "R2DBC の DatabaseClient の sql" : "JdbcTemplate の " + call.getNameAsString();
         notes.add(owner + " に渡した SQL です。");
         if (guessed) {
             notes.add("SQL の文字列に、ソースから値が決まらない部分があります。その部分は ${式} の形で残しました。");
@@ -676,7 +710,7 @@ public final class JdbcQueryReader {
      *
      * @param idSuffix 1 つの呼び出しから SQL を 2 つ以上作るときに、文の id の後ろに付ける番号（-1、-2）
      */
-    private void add(Path file, String[] lines, CompilationUnit unit, MethodCallExpr call, String idSuffix,
+    private void add(Path file, String[] lines, CompilationUnit unit, Node call, String idSuffix,
                      List<String> variants, List<String> notes, List<ResolvedStatement> out) {
         int line = call.getBegin().map(p -> p.line).orElse(1);
         int endLine = call.getEnd().map(p -> p.line).orElse(line);

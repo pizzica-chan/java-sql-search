@@ -43,6 +43,10 @@ final class EntityOperations {
     private static final Set<String> SESSION_GETTERS = Set.of("getCurrentSession", "openSession", "currentSession",
             "openStatelessSession");
 
+    private static final String TEMPLATE = "HibernateTemplate";
+    private static final Set<String> TEMPLATE_QUERIES = Set.of("find", "findByNamedParam", "findByValueBean", "iterate",
+            "bulkUpdate");
+
     private final Declarations declarations = new Declarations();
 
     EntityOperations(MemberTypes members) {
@@ -57,7 +61,8 @@ final class EntityOperations {
     /** このファイルに、読むメソッドの呼び出しがあるかもしれないか（構文解析する前に、文字列だけで調べる） */
     static boolean mayContain(String text) {
         return (text.contains("persistence") || text.contains("hibernate"))
-                && (text.contains("EntityManager") || text.contains("entityManager") || text.contains("Session"));
+                && (text.contains("EntityManager") || text.contains("entityManager") || text.contains("Session")
+                || text.contains("ibernateTemplate"));
     }
 
     /** 呼び出し（メソッド参照の em::persist も）で使うメソッドの名前。呼び出しでなければ null */
@@ -78,11 +83,23 @@ final class EntityOperations {
         }
         String owner = owner(call instanceof MethodCallExpr m ? m.getScope().get()
                 : ((MethodReferenceExpr) call).getScope(), unit);
-        return owner == null ? null : JPA.containsKey(name) ? JPA.get(name)
-                : owner.equals("Session") ? HIBERNATE.get(name) : null;
+        if (owner == null || owner.equals(TEMPLATE) && name.equals("find")) {
+            // HibernateTemplate の find は、HQL を受け取る
+            return null;
+        }
+        return JPA.containsKey(name) ? JPA.get(name) : owner.equals("EntityManager") ? null : HIBERNATE.get(name);
     }
 
-    /** 呼んだ式の型が EntityManager なら "EntityManager"、Hibernate の Session なら "Session"。違えば null */
+    /** Spring の HibernateTemplate の、HQL の文字列を最初の引数に受け取るメソッドの呼び出しか */
+    boolean templateQuery(MethodCallExpr call, CompilationUnit unit) {
+        return TEMPLATE_QUERIES.contains(call.getNameAsString()) && !call.getArguments().isEmpty()
+                && call.getScope().isPresent() && TEMPLATE.equals(owner(call.getScope().get(), unit));
+    }
+
+    /**
+     * 呼んだ式の型が EntityManager なら "EntityManager"、Hibernate の Session なら "Session"、Spring の HibernateTemplate なら
+     * "HibernateTemplate"。違えば null
+     */
     private String owner(Expression scope, CompilationUnit unit) {
         while (scope instanceof EnclosedExpr en) {
             scope = en.getInner();
@@ -113,6 +130,7 @@ final class EntityOperations {
                 return known(type, unit);
             }
             return MANAGER_GETTERS.contains(m.getNameAsString()) ? "EntityManager"
+                    : m.getNameAsString().equals("getHibernateTemplate") ? TEMPLATE
                     : SESSION_GETTERS.contains(m.getNameAsString()) ? "Session" : null;
         }
         String type = declarations.expressionTypeName(scope);
@@ -121,7 +139,7 @@ final class EntityOperations {
 
     private static String known(String type, CompilationUnit unit) {
         String simple = type.substring(type.lastIndexOf('.') + 1);
-        if (simple.equals("EntityManager")) {
+        if (simple.equals("EntityManager") || simple.equals(TEMPLATE)) {
             return simple;
         }
         if (!simple.equals("Session") && !simple.equals("StatelessSession")) {

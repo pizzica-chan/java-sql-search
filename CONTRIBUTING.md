@@ -35,6 +35,8 @@
 | Spring Data のリポジトリが受け継ぐメソッド（`save`、`findById` など）と、その SQL | `javasrc.SpringDataMethods`。インターフェースを足すときは 1 行足す |
 | `EntityManager` と Hibernate の `Session` の、エンティティを渡して読み書きするメソッド（`find`、`persist` など）と、渡したエンティティの型 | `javasrc.EntityOperations`。実行する SQL は `SpringDataMethods.operation` で、受け継ぐメソッドの SQL から選ぶ。渡した型がインターフェースのときのエンティティの候補は `JpaEntities.implementations` |
 | `SimpleJdbcInsert` と `SimpleJdbcCall` に渡したテーブル、列、プロシージャの名前の式 | `javasrc.SimpleJdbc` |
+| `JdbcTemplate` のほかの、SQL の文字列を受け取るライブラリの型とメソッド（`SqlUpdate`、`QueryRunner` など） | `javasrc.SqlReceivers` |
+| データベースを使うが、SQL を読まないライブラリ（jOOQ、Doma など） | `javasrc.UnreadLibrary`。ライブラリを足すときは 1 行足し、読めるようにしたら消す |
 | JPQL を SQL に書き換える | `javasrc.Jpql`。メソッド名から作るクエリ（`javasrc.DerivedQuery`）も、JPQL にしてからここで書き換える |
 | ライブラリの型と、SQL の見つからない呼び出しの警告の文 | `core.LibraryReport` |
 | `${...}` に呼び出し元が渡す値を入れた SQL のテーブルと列 | `core.MapperScanner.valueSqls`。読み込みで構文解析して文の解析の結果に足すので、検索の条件、CRUD 表、列の使われ方の表、条件を組み立てる画面の候補はその結果を使う。表示や検索のときに名前の `${...}` を値に置き換えない |

@@ -1455,3 +1455,15 @@
   - `sqls.forEach(jdbcTemplate::execute)` のように、メソッド参照に渡る SQL があることを知らせていなかった。警告に出す
   - 名前付きクエリの名前が見つからないなど、クエリの分からないリポジトリのメソッドを知らせていなかった。警告に出す。上の 4 つのプロジェクトでは 0 個だった
   - 直さないもの: 取り出したエンティティの値を変えるだけで実行される UPDATE。どの変更が書き込まれるかはトランザクションの範囲で決まるので、README に書くだけにする。共通の DAO の型引数の `T` は継承したクラスごとに読み分けずに警告に出す
+
+## 2026-12-23 JdbcTemplate と JPA のほかのライブラリ（96bd5cb のあと）
+
+- 観点: SQL を実行するライブラリのうち、文にも警告にも出ないものが無いか
+- 範囲: `JdbcQueryReader`、`JpaQueryReader`。Spring、Spring Batch、Hibernate、Commons DbUtils、jOOQ、Jdbi の書き方を 1 つのクラスに並べて読んだ。画面は変えていないので対象外
+- モデル: Claude（エフォート: 不明）
+- 結果: どれも何も出ていなかった。4 種類を読めるようにし、残りは警告に出す（`SqlLibrariesTest`）
+  - Spring の `SqlUpdate` と `MappingSqlQuery` など、Spring Batch の `JdbcCursorItemReader` と `JdbcBatchItemWriter`、Commons DbUtils の `QueryRunner` に渡した文字列を読む（`SqlReceivers`）。Spring の `HibernateTemplate` の HQL と、`save` などに渡したエンティティも読む
+  - jOOQ、Doma、S2JDBC、Jdbi、Querydsl など、SQL を読まないライブラリを使っているファイルがあることを、import から見分けて警告に出す（`UnreadLibrary`）。これまでは jOOQ を読まないことを README に書いていただけだった
+  - `createNativeQuery("{call p()}")` を、値の分からない文字列として数えていた
+  - Broadleaf Commerce、ThingsBoard、芋道の 4 モジュールでは、文は変わらなかった
+  - 直さないもの: ライブラリの一覧に無いライブラリ。使っていることに気づけないので、見つけたら一覧に足す
