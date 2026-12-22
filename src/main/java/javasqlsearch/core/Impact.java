@@ -23,7 +23,7 @@ public final class Impact {
     /** さかのぼる呼び出しの深さの上限 */
     public static final int MAX_DEPTH = 15;
     /** 1 つの文からたどるメソッドの数の上限 */
-    public static final int MAX_METHODS = 3000;
+    public static final int MAX_METHODS = 20000;
     /** 経路の数の上限 */
     public static final int MAX_ROUTES = 5000;
 

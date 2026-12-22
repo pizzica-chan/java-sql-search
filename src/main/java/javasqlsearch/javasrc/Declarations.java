@@ -872,6 +872,10 @@ final class Declarations {
         String name = m.getNameAsString();
         Expression scope = m.getScope().orElse(null);
         Expression first = m.getArguments().isEmpty() ? null : m.getArgument(0);
+        Type constants = enumConstants(m, scope, name);
+        if (constants != null) {
+            return constants;
+        }
         if (scope == null) {
             return null;
         }
@@ -903,6 +907,29 @@ final class Declarations {
         Type value = containedType(containerType(scope), name);
         // stream().findFirst().get() のように、入れ物の型を書かない式は、要素の型だけが分かる
         return value != null || name.equals("getOrDefault") || !ELEMENT_GETTERS.contains(name) ? value : elementType(scope);
+    }
+
+    /**
+     * enum の values() と valueOf(name) の型。Kind.values() は Kind の配列、Kind.valueOf("A") は Kind にする
+     * （BigDecimal.valueOf(1) のような enum でない型の valueOf も、その型を返す）。それ以外は null
+     */
+    private Type enumConstants(MethodCallExpr m, Expression scope, String name) {
+        boolean values = name.equals("values") && m.getArguments().isEmpty();
+        if (!values && !(name.equals("valueOf") && m.getArguments().size() == 1)) {
+            return null;
+        }
+        ClassOrInterfaceType type = null;
+        if (scope == null) {
+            type = m.findAncestor(com.github.javaparser.ast.body.EnumDeclaration.class)
+                    .map(e -> new ClassOrInterfaceType(null, e.getNameAsString())).orElse(null);
+        } else if (scope instanceof NameExpr n && Character.isUpperCase(n.getNameAsString().charAt(0))
+                && declaredTypeNode(n) == null) {
+            type = new ClassOrInterfaceType(null, n.getNameAsString());
+        } else if (scope instanceof FieldAccessExpr f && f.getScope() instanceof NameExpr outer
+                && Character.isUpperCase(outer.getNameAsString().charAt(0)) && declaredTypeNode(outer) == null) {
+            type = new ClassOrInterfaceType(new ClassOrInterfaceType(null, outer.getNameAsString()), f.getNameAsString());
+        }
+        return type == null ? null : values ? new ArrayType(type) : type;
     }
 
     /** 引数に渡した入れ物を写して返すメソッド（copyOf）を持つ型 */

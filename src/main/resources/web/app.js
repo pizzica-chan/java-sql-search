@@ -806,7 +806,7 @@ function renderColumns() {
 
 // 経路の上の端の種類。入口の種類（サーバーの CallGraph.EntryKind）のあとに、入口でないものを並べる
 const IMPACT_GROUPS = [
-  ['HTTP', 'API'], ['SCHEDULED', '定期実行'], ['BATCH', 'バッチ'], ['LISTENER', 'イベント'], ['STARTUP', '起動時'],
+  ['HTTP', 'API'], ['SCHEDULED', '定期実行'], ['BATCH', 'バッチ'], ['LISTENER', 'イベント'], ['STARTUP', '起動時'], ['ASPECT', 'AOP'],
   ['MAIN', 'main'], ['TEST', 'テスト'],
   ['NO_CALLER', '呼び出し元が見つからないメソッド'], ['DEPTH', '深さの上限でたどるのをやめたメソッド'],
 ];

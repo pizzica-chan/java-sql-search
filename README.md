@@ -423,6 +423,7 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
   - バッチ: Spring Batch の `Tasklet` の `execute`、`ItemReader`、`ItemProcessor`、`ItemWriter` の `read`、`process`、`write`
   - イベント: `@EventListener`、`@KafkaListener` など。`MessageListener` や RocketMQ の `RocketMQListener` を実装したクラスの `onMessage`
   - 起動時: `@PostConstruct`、`CommandLineRunner` と `ApplicationRunner` の `run`、`InitializingBean` の `afterPropertiesSet`
+  - AOP: `@Aspect` を付けたクラスの `@Around`、`@Before`、`@After`、`@AfterReturning`、`@AfterThrowing` のメソッドと、`MethodInterceptor` の `invoke`。対象のメソッドを絞る式（`@annotation(log)` など）を表示する。対象のメソッドを呼ぶ API までは、フィルターと同じくたどらない
   - `main`、テスト（`@Test` など）
 - 入口を開くと、入口から文までの呼び出しの経路を表示する。経路は文ごとにいちばん短いものを 1 つ表示する。メソッドを押すと、右の欄の「ソース」のタブにそのファイルを表示する。文を押すと、その文を右の欄の「SQL」のタブに表示する
 - 経路の右の「コードを読む」を押すと、その経路のメソッドのコードを、右の欄の「呼び出しの流れ」のタブに、文に近いメソッドから順に並べる。呼び出し元が 2 つ以上あるメソッドでも、経路のメソッドを選んで開く
@@ -443,22 +444,25 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
   - `@Bean` のメソッドが返すクラス（戻り値の型と、`return` で返す `new` のクラス）。`@Bean` のメソッドに付けた `@Primary` と `@Qualifier` も読む
   - Spring の XML の設定ファイル（ルート要素が `<beans>` のファイル）の `<bean class="...">` で登録したクラス。`<property name="printer" ref="inkPrinter"/>` で入れる Bean は、そのプロパティの setter が値を入れるフィールドの `@Qualifier` と同じに扱う
 - `NotifyService s = new SmsNotifyService()` のように、`new` で作ったクラスが分かる変数からの呼び出しは、宣言の型ではなくそのクラスのメソッドの呼び出しにする。ただし、あとで別のものを代入する変数は宣言の型にする。フィールドで `new` のクラスを使うのは、final か、private でクラスの中で代入しないフィールドだけ。`holder.new Inner()` のように外側のオブジェクトから作る内部クラスは、外側の変数の型の中のクラス（`Holder.Inner`）にする
-- `new` で作った Runnable、Callable、Thread、TimerTask のクラスは、作った場所から `run()` や `call()` を呼ぶものとする（`executor.execute(new ExportTask())` など）。Spring の `TransactionCallback` と `TransactionCallbackWithoutResult` のクラスも、作った場所から `doInTransaction(...)` や `doInTransactionWithoutResult(...)` を呼ぶものとする
+- `new` で作った Runnable、Callable、Thread、TimerTask のクラスは、作った場所から `run()` や `call()` を呼ぶものとする（`executor.execute(new ExportTask())` など）。フォルダの外の型（`Comparator`、`Function`、`Iterator` など）のメソッドを `@Override` で上書きしたクラスも、`new` で作った場所からそのメソッドを呼ぶものとする。Spring の `TransactionCallback` と `TransactionCallbackWithoutResult` のクラスも、作った場所から `doInTransaction(...)` や `doInTransactionWithoutResult(...)` を呼ぶものとする
 - メソッドの戻り値からの呼び出し（`getService().find()`、`UserDao.getInstance().find()`、`dao().repo().load()`）は、呼んだメソッドを宣言した戻り値の型で呼び出し先を決める。戻り値の型がフォルダの外の型や型引数（`T`）のときはたどらない。ただし、引数に渡したクラスの型を返すメソッド（`getMapper`、Spring の `getBean`、フォルダの中で `<T> T bean(Class<T> type)` のように書いたメソッド）は、戻り値の型を引数のクラスにする（`Beans.get(UserService.class).find()` なら `UserService` の `find` を呼ぶものとする）。フォルダの中で `<T> T getAopProxy(T invoker)` のように書いた、渡した値と同じ型を返すメソッドは、戻り値の型を渡した値の型にする（`SpringUtils.getAopProxy(this).find()` なら、書いたクラスの `find` を呼ぶものとする）
 - resultMap のネストした select で実行する文は、その resultMap を使う文と同じ経路でたどり、経路に「UserMapper.findUserWithRoles（resultMap）」のような印を付ける。Markdown と CSV の経路では文の手前に「→ コードが呼ぶ文の id（resultMap）」を書く
 - `publishEvent(new OrderCreated())` のように発行したイベントは、そのクラスか親クラスを受け取るメソッド（`@EventListener`、`@TransactionalEventListener`、`ApplicationListener` の `onApplicationEvent`）を、発行した場所から呼ぶものとする。イベントを受け取るメソッドは入口としても表示する。イベントのクラスがフォルダの中に無いときと、変数の型からイベントのクラスが分からないときは、受け取るメソッドを呼ぶものとはしない
 - インターフェースや親クラスの型からの呼び出しのうち、実際に動くメソッドの候補が 2 個以上あるものには「実装 2 個」のような印を付ける。印の付いた呼び出しは、そのメソッドを呼ぶとは限らない。Markdown と CSV の経路には「→（実装 2 個）」と書く
 - 呼び出し元の検索で「namespace 不明」の印を付けた呼び出し（[呼び出し元](#呼び出し元)）は、経路と「文から呼び出し元へ」にも同じ印を付ける。Markdown と CSV の経路には「→（namespace 不明）」と書く
 - ラムダや無名クラスの中の呼び出しは、それを書いたメソッドからの呼び出しにする。型を書かないラムダの引数は、`notifiers.forEach(n -> n.send())` の `List<NotifyService> notifiers` のように、変数の型引数から型を決める（`stream()` や `filter(...)` をつないだ式と、Map の `forEach((k, v) -> ...)`、`values()`、`keySet()` を含む）。型が分からない引数からの呼び出しはたどらない
+- フィールドに入れたラムダ、メソッド参照、無名クラスの中の呼び出しは、それを書いた場所のほかに、そのフィールドを使う場所からも呼ぶものとする。`actions.put("save", this::save)` のように Map や List に入れたもの、`registry.register("save", this::save)` や `new Button(this::click)` のように渡した先のクラスがフィールドに入れるもの、enum の定数の引数（`SAVE(() -> ...)`）、レコードの成分を読む。どの関数を呼ぶかはキーなどで決まるので、同じフィールドに入れた関数をすべて呼ぶものとし、2 個以上あれば「実装 2 個」のような印を付ける
+- 関数型（`Function`、`Supplier` など）の Bean を入れるフィールドからの呼び出しは、その型を実装した Bean のクラスと、ラムダなどを返す `@Bean` のメソッドを呼ぶものとする
+- コードに書いていないが Java が呼ぶメソッドのうち、try-with-resources の `close()`、拡張 for 文と `forEach` の `iterator()`、文字列につないだ値と、`String.valueOf`、`append`、ログの出力などに渡した値の `toString()` を読む
 - `new` で書いたコンストラクターの呼び出しと、`this(...)`、`super(...)` もたどる。`super.find()` は親クラスのメソッドだけを呼ぶものとして数える
 - インターフェースのメソッドに付けたマッピング（OpenAPI Generator で作るインターフェースなど）は、実装したメソッドの入口にする。`@FeignClient` を付けたインターフェースのマッピングは入口にしない。Retrofit の `@GET("users")` のように値を書いた `@GET` も、API を呼ぶ側のものなので入口にしない
 - API のパスの先頭にはメソッドを動かすコントローラーの `@RequestMapping`（JAX-RS では `@Path`）のパスを付ける。共通のコントローラーの抽象クラスに書いたマッピングは、それを継承したコントローラーごとのパスを並べる（`GET /items/{id}, /orders/{id}`）
 - 呼び出し先のメソッドは名前と引数の数で決める。引数の数が同じオーバーロードは区別しない
 - 型変数で宣言した変数（`class BaseCtl<S extends Svc>` の `S service`）からの呼び出しは、子クラスが書いた型引数（`class ACtl extends BaseCtl<ASvc>` の `ASvc`）のメソッドの呼び出しにする。型引数を書いた子クラスが無い型変数と、メソッドの型変数（`<T extends Svc> void f(T t)`）は、上限の型（`Svc`）の変数と同じにたどる
-- フィールドの初期値と初期化ブロックの中の呼び出しもたどる。static でないものは `new` でそのクラスを作る呼び出しから呼ぶものとする。static のものは「クラスの名前（static の初期化）」という名前の、呼び出し元の無いメソッドにする。enum の定数の引数の中の呼び出し（`DO_NOTHING(I18nUtil.getString("..."))`）と、定数を作るときのコンストラクターの呼び出しも、この static の初期化から呼ぶものとする。ラムダかメソッド参照を入れたフィールド（`Runnable task = () -> ...;`）は「クラス.フィールド（フィールドのラムダ）」というメソッドにし、同じクラスかその外側のクラスでそのフィールドを書いたところ（`task.run()`、`executor.submit(task)`、`return task;`）から呼ぶものとする。そのフィールドを書いたところが同じファイルに無ければ、ほかのフィールドの初期値と同じく `new` から呼ぶものとする。呼び出し元の一覧ではフィールドの初期値の中の呼び出しを「クラス.フィールド」と表示する。レコードのコンパクトコンストラクターと、enum の定数ごとに書いたメソッドの中の呼び出しもたどる
+- フィールドの初期値と初期化ブロックの中の呼び出しもたどる。static でないものは `new` でそのクラスを作る呼び出しから呼ぶものとする。static のものは「クラスの名前（static の初期化）」という名前の、呼び出し元の無いメソッドにする。enum の定数の引数の中の呼び出し（`DO_NOTHING(I18nUtil.getString("..."))`）と、定数を作るときのコンストラクターの呼び出しも、この static の初期化から呼ぶものとする（引数に書いたラムダの中の呼び出しは、そのラムダを入れるフィールドを使う場所からも呼ぶものとする）。ラムダかメソッド参照を入れたフィールド（`Runnable task = () -> ...;`）は「クラス.フィールド（フィールドのラムダ）」というメソッドにし、同じクラスかその外側のクラスでそのフィールドを書いたところ（`task.run()`、`executor.submit(task)`、`return task;`）から呼ぶものとする。そのフィールドを書いたところが同じファイルに無ければ、ほかのフィールドの初期値と同じく `new` から呼ぶものとする。呼び出し元の一覧ではフィールドの初期値の中の呼び出しを「クラス.フィールド」と表示する。レコードのコンパクトコンストラクターと、enum の定数ごとに書いたメソッドの中の呼び出しもたどる
 - AOP の設定で差し替えた実装はたどらない。`@Profile` や `@Conditional` で切り替える Bean はどれも Bean として数える。型引数（`Repository<User>` と `Repository<Order>`）では Bean を区別しない
 
-はじめて影響範囲を表示するときに、読み込んだフォルダの Java のソースをすべて解析します。Java のファイルが 3,600 個のプロジェクトで試したときは、5 秒ほどかかりました。調べる文はファイルの順に 500 件までです。打ち切ったときは画面と CSV にそのことと全体の件数を出します。さかのぼる深さは 15 段までで、1 つの文からたどるメソッドは 3,000 個までです。
+はじめて影響範囲を表示するときに、読み込んだフォルダの Java のソースをすべて解析します。Java のファイルが 3,600 個のプロジェクトで試したときは、5 秒ほどかかりました。調べる文はファイルの順に 500 件までです。打ち切ったときは画面と CSV にそのことと全体の件数を出します。さかのぼる深さは 15 段までで、1 つの文からたどるメソッドは 20,000 個までです。
 
 ### 条件を組み立てる
 
