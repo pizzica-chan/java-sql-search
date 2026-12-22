@@ -1015,3 +1015,17 @@
   - `new JdbcTemplate(ds).update(...)`、`JdbcClient.create(ds).sql(...)`、キャストした式、`holder.getJdbcTemplate()` と `holder.jdbcTemplate` からの呼び出しを、警告なしに落としていた（`JdbcQueryReader`、`JdbcConnectionVarTest`）
   - 同じ行の 2 つの呼び出しが同じ id の文になり、id の重複の警告が出ていた。2 つめからの id に `#2` を付ける（`JdbcQueryReader`、`JpaQueryReader`、`JdbcConnectionVarTest`）
   - サンプル、RuoYi-Vue-Plus、spring-data-examples の結果は直す前と同じだった。芋道では、`new JdbcTemplate(...)` から呼んだ 23 件の文が増え、ほかは同じだった
+
+## 2026-12-22 続きのセルフレビューとデバッグ（04f3a25）
+
+- 観点: 前の節で対象外にした範囲の漏れ
+- 範囲: MyBatis の動的 SQL とアノテーション（28 とおり）、`${...}` の値、MyBatis-Plus の推定（メソッド 14 個）、mapper の呼び出し方（40 とおり）、CLI のオプション（15 とおり）、起動と終了（Java 8 での案内、2 つめの起動、`--stop`、ポートの指定）。検索の画面とタスクトレイは対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 指摘 4 件。すべて直した。動的 SQL、MyBatis-Plus、CLI では誤りは見つからなかった
+  - `entry.getValue()`、`map.values().stream().findFirst().get()`、`map(Map.Entry::getValue)`、`Objects.requireNonNull(mapper)`、`Iterator` の `next()`、`List.of(mapper)` を入れた `var`、レコードの成分を取り出すラムダとパターンなどからの呼び出しを、呼び出し元と呼び出しの木に入れていなかった。40 とおりのうち 15 とおりで漏れていた（`Declarations`、`HeldValueCallsTest`）
+  - 型の決まらない変数の名前に mapper か dao の語が無いと、上の漏れを警告にも出していなかった。変数に値を入れた式とその型からも見分ける（`CallerFinder`、`Declarations`、`HeldValueCallsTest`）
+  - 動いているアプリのポートを書いたファイル（`instance.port`）に範囲の外の番号があると、起動も終了もできなかった（`Launcher`、`LauncherPortTest`）
+  - `--port=70000` でスタックトレースを出していた。使える範囲を案内する（`Launcher`、`LauncherPortTest`）
+  - サンプル、RuoYi-Vue-Plus、spring-data-examples、芋道の文と呼び出し元は、直す前と同じだった。芋道の読み込みの時間も変わらなかった
+  - 直さないもの:
+    - `(m = userMapper).find()`、`new Holder<>(userMapper).get().find()`、`holder.value.find()` で `value` の型が型変数のもの、`this.<UserMapper>bean().find()`。まれな書き方なので対応しない。後ろの 3 つは警告にも出ない

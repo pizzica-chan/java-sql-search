@@ -61,10 +61,11 @@ public final class Launcher {
             if (a.equals("--no-browser")) {
                 openBrowser = false;
             } else if (a.startsWith("--port=")) {
-                try {
-                    preferredPort = Integer.parseInt(a.substring("--port=".length()));
-                } catch (NumberFormatException e) {
-                    System.err.println("--port には数字を指定してください: " + a.substring("--port=".length()));
+                Integer port = parsePort(a.substring("--port=".length()));
+                if (port != null) {
+                    preferredPort = port;
+                } else {
+                    System.err.println("--port には 0 から 65535 の数字を指定してください: " + a.substring("--port=".length()));
                     System.exit(2);
                     return;
                 }
@@ -274,10 +275,21 @@ public final class Launcher {
         return folder == null ? base : base + "?load=" + URLEncoder.encode(folder, StandardCharsets.UTF_8);
     }
 
-    private static Integer readPort(Path file) {
+    static Integer readPort(Path file) {
         try {
-            return Integer.parseInt(Files.readString(file, StandardCharsets.UTF_8).trim());
+            Integer port = parsePort(Files.readString(file, StandardCharsets.UTF_8).trim());
+            return port == null || port == 0 ? null : port;
         } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** ポートの番号。数字でないか、使える範囲の外なら null。0 は空いているポートを使う指定 */
+    static Integer parsePort(String text) {
+        try {
+            int port = Integer.parseInt(text);
+            return port >= 0 && port <= 65535 ? port : null;
+        } catch (NumberFormatException e) {
             return null;
         }
     }

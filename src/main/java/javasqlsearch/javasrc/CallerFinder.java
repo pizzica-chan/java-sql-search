@@ -882,7 +882,7 @@ public final class CallerFinder {
         }
         String type = typeOf(scope, at);
         if (type == null || type.isEmpty() || type.equals(VAR_UNKNOWN)) {
-            if ((allIds.contains(method) || commonDefaultNames.contains(method)) && maybeMapper(scope)
+            if ((allIds.contains(method) || commonDefaultNames.contains(method)) && maybeMapper(scope, at)
                     && !stubbedByMock(at)) {
                 untypedCalls.add(callerAt(at));
             }
@@ -925,12 +925,13 @@ public final class CallerFinder {
     }
 
     /**
-     * 型の決まらない式が mapper かもしれないか。式の中に mapper か dao の語があるもの（getLogMapper()、orderDao など）。
+     * 型の決まらない式が mapper かもしれないか。式か、変数に値を入れた式の中に mapper か dao の語があるもの
+     * （getLogMapper()、orderDao など）。
      * Mockito の verify(userMapper).find() や when(userMapper).find()、BDDMockito の then(userDao).should().save() や
      * willReturn(x).given(userDao).find() は、モックを確かめるか置き換えるだけで SQL を実行しないので除く。
      * getSqlSession().selectList(...) は、文の id の値が決まらない SqlSession の呼び出しとして別に調べるので除く
      */
-    private static boolean maybeMapper(Expression scope) {
+    private boolean maybeMapper(Expression scope, Node at) {
         if (scope instanceof MethodCallExpr m && SESSION_GETTERS.contains(m.getNameAsString())) {
             return false;
         }
@@ -941,7 +942,11 @@ public final class CallerFinder {
             }
             e = m.getScope().orElse(null);
         }
-        return MAPPER_WORD.matcher(scope.toString()).find();
+        if (MAPPER_WORD.matcher(scope.toString()).find()) {
+            return true;
+        }
+        // mappers.stream().map(...).forEach(m -> m.find()) の m のような短い名前は、値を入れた式から見分ける
+        return scope instanceof NameExpr n && MAPPER_WORD.matcher(declarations.origin(at, n.getNameAsString())).find();
     }
 
     /**

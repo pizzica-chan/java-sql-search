@@ -235,6 +235,9 @@ final class Declarations {
     }
 
     void clear() {
+        exprTypes.clear();
+        elementTypes.clear();
+        typesByName.clear();
         cache.clear();
     }
 
@@ -325,12 +328,8 @@ final class Declarations {
         if (found != null && found.getParentNode().orElse(null) instanceof VariableDeclarationExpr d) {
             VariableDeclarator v = found;
             if (d.getParentNode().orElse(null) instanceof ForEachStmt fe && fe.getVariable() == d) {
-                Type iterable = declaredTypeNode(fe.getIterable());
-                if (iterable instanceof ArrayType a) {
-                    return typeName(a.getComponentType());
-                }
-                List<Type> args = typeArguments(iterable);
-                return args.size() == 1 ? typeName(args.get(0)) : null;
+                Type element = elementType(fe.getIterable());
+                return element == null ? null : typeName(element);
             }
             Expression init = v.getInitializer().orElse(null);
             while (init instanceof EnclosedExpr en) {
@@ -355,6 +354,25 @@ final class Declarations {
                 f = find(v, fa.getNameAsString(), true);
             }
             return f == null || f.type().isEmpty() || f.type().equals(VAR_UNKNOWN) ? null : f.type();
+        }
+        com.github.javaparser.ast.expr.TypePatternExpr p = found == null ? visiblePattern(body, at, name) : null;
+        return p == null ? null : componentType(p);
+    }
+
+    /**
+     * レコードのパターンの var の変数（case Pair(var mapper, var n) の mapper）の型。同じファイルに書いたレコードの、
+     * 同じ順番の成分から決める。分からなければ null
+     */
+    private String componentType(com.github.javaparser.ast.expr.TypePatternExpr p) {
+        if (!(p.getParentNode().orElse(null) instanceof com.github.javaparser.ast.expr.RecordPatternExpr pattern)
+                || !(pattern.getType() instanceof ClassOrInterfaceType c)) {
+            return null;
+        }
+        int index = pattern.getPatternList().indexOf(p);
+        for (TypeDeclaration<?> t : typesInFile(p, c.getNameAsString())) {
+            if (t instanceof RecordDeclaration r && index < r.getParameters().size()) {
+                return typeName(r.getParameter(index).getType());
+            }
         }
         return null;
     }
@@ -590,7 +608,7 @@ final class Declarations {
         }
         Expression scope = call.getScope().get();
         if (call.getNameAsString().equals("forEach") && lambda.getParameters().size() == 2) {
-            List<Type> args = typeArguments(declaredTypeNode(scope));
+            List<Type> args = typeArguments(exprType(scope));
             return args.size() == 2 ? args.get(index) : null;
         }
         if (ELEMENT_METHODS.contains(call.getNameAsString())) {
@@ -698,34 +716,286 @@ final class Declarations {
     /** 要素の型を変えないメソッド */
     private static final Set<String> SAME_ELEMENT = Set.of("stream", "parallelStream", "filter", "sorted",
             "distinct", "peek", "limit", "skip", "takeWhile", "dropWhile", "unmodifiableList",
+            "findFirst", "findAny", "max", "min", "or", "toList", "iterator", "listIterator", "subList", "reversed",
+            "parallel", "sequential", "unordered", "onClose",
             // CompletableFuture の、結果の型を変えないメソッド
             "exceptionally", "exceptionallyAsync", "exceptionallyCompose", "exceptionallyComposeAsync",
             "whenComplete", "whenCompleteAsync", "orTimeout", "completeOnTimeout",
             "toCompletableFuture", "copy");
 
+    /** 式の型をたどる深さ。入れ子の深い式と、互いを使う変数で終わらなくなるのを防ぐ */
+    private static final int MAX_EXPR_DEPTH = 20;
+    private int exprDepth;
+    /** 深さの上限で打ち切ったか。打ち切った結果は、浅い所からたどれば決まることがあるので覚えない */
+    private boolean exprCut;
+    /** メソッドの呼び出しの式の型と、要素の型。長くつないだ式を、呼び出しごとに始めからたどり直さない */
+    private final Map<Expression, Optional<Type>> exprTypes = new IdentityHashMap<>();
+    private final Map<Expression, Optional<Type>> elementTypes = new IdentityHashMap<>();
+    /** ファイルごとの、型の単純名から宣言 */
+    private final Map<Node, Map<String, List<TypeDeclaration<?>>>> typesByName = new IdentityHashMap<>();
+
+    /** node と同じファイルに書いた、単純名が name の型 */
+    private List<TypeDeclaration<?>> typesInFile(Node node, String name) {
+        Node unit = node.findCompilationUnit().orElse(null);
+        if (unit == null) {
+            return List.of();
+        }
+        Map<String, List<TypeDeclaration<?>>> types = typesByName.get(unit);
+        if (types == null) {
+            types = new HashMap<>();
+            for (TypeDeclaration<?> t : unit.findAll(TypeDeclaration.class)) {
+                types.computeIfAbsent(t.getNameAsString(), k -> new ArrayList<>()).add(t);
+            }
+            typesByName.put(unit, types);
+        }
+        return types.getOrDefault(name, List.of());
+    }
+
+    /** 覚えた型があればそれを返し、無ければ深さの上限を確かめてから決める */
+    private Type remember(Expression e, Map<Expression, Optional<Type>> known,
+                          java.util.function.Function<Expression, Type> decide) {
+        Optional<Type> before = known.get(e);
+        if (before != null) {
+            return before.orElse(null);
+        }
+        if (exprDepth >= MAX_EXPR_DEPTH) {
+            exprCut = true;
+            return null;
+        }
+        if (exprDepth == 0) {
+            exprCut = false;
+        }
+        exprDepth++;
+        try {
+            Type t = decide.apply(e);
+            if (e instanceof MethodCallExpr && (t != null || !exprCut)) {
+                known.put(e, Optional.ofNullable(t));
+            }
+            return t;
+        } finally {
+            exprDepth--;
+        }
+    }
+
+    /**
+     * 式の型（型引数を含む）。変数の宣言、入れ物から取り出すメソッド、同じファイルに書いたクラスのメソッドとレコードの
+     * 成分から決める。分からなければ null
+     */
+    private Type exprType(Expression e) {
+        return remember(e, exprTypes, this::decideExprType);
+    }
+
+    private Type decideExprType(Expression e) {
+        if (e instanceof EnclosedExpr en) {
+            return exprType(en.getInner());
+        }
+        if (e instanceof CastExpr c) {
+            return c.getType();
+        }
+        if (e instanceof ObjectCreationExpr o) {
+            return o.getScope().isPresent() ? null : o.getType();
+        }
+        if (e instanceof AssignExpr a) {
+            return exprType(a.getTarget());
+        }
+        if (e instanceof MethodCallExpr m) {
+            Type held = heldType(m);
+            return held != null ? held : memberType(m);
+        }
+        return declaredTypeNode(e);
+    }
+
+    /** 入れ物から取り出す式（mappers.get(0)、entry.getValue()）と、渡した値をそのまま返す式の型。分からなければ null */
+    private Type heldType(MethodCallExpr m) {
+        String name = m.getNameAsString();
+        Expression scope = m.getScope().orElse(null);
+        if (scope == null) {
+            return null;
+        }
+        if (scope instanceof NameExpr n && n.getNameAsString().equals("Objects") && name.startsWith("requireNonNull")
+                && !m.getArguments().isEmpty()) {
+            // Objects.requireNonNull(userMapper) は、渡した値の型
+            return exprType(m.getArgument(0));
+        }
+        if (FUNCTION_CALLS.contains(name)) {
+            List<Type> args = typeArguments(exprType(scope));
+            return args.isEmpty() ? null : args.get(args.size() - 1);
+        }
+        if (name.equals("getValue") || name.equals("getKey")) {
+            Type entry = exprType(scope);
+            List<Type> args = typeArguments(entry);
+            return args.size() == 2 && entry instanceof ClassOrInterfaceType c && c.getNameAsString().endsWith("Entry")
+                    ? args.get(name.equals("getKey") ? 0 : 1) : null;
+        }
+        if (!ELEMENT_GETTERS.contains(name) && !MAP_VALUES.contains(name)) {
+            return null;
+        }
+        List<Type> args = typeArguments(exprType(scope));
+        if (args.size() == 2) {
+            return name.equals("get") || name.equals("getOrDefault") || MAP_VALUES.contains(name) ? args.get(1) : null;
+        }
+        return name.equals("getOrDefault") || !ELEMENT_GETTERS.contains(name) ? null : elementType(scope);
+    }
+
+    /** 同じファイルに書いたクラスのメソッドの戻り値か、レコードの成分の型。分からなければ null */
+    private Type memberType(MethodCallExpr m) {
+        List<TypeDeclaration<?>> owners = new ArrayList<>();
+        Expression scope = m.getScope().orElse(null);
+        if (scope == null || scope instanceof ThisExpr) {
+            for (Node n = m; n != null; n = n.getParentNode().orElse(null)) {
+                if (n instanceof TypeDeclaration<?> t) {
+                    owners.add(t);
+                }
+            }
+        } else if (exprType(scope) instanceof ClassOrInterfaceType c) {
+            owners.addAll(typesInFile(m, c.getNameAsString()));
+        }
+        for (TypeDeclaration<?> t : owners) {
+            for (com.github.javaparser.ast.body.MethodDeclaration d : t.getMethodsByName(m.getNameAsString())) {
+                if (d.getParameters().size() == m.getArguments().size()) {
+                    // 型変数の戻り値は、呼んだ所で型が決まるので分からないとする
+                    boolean variable = java.util.stream.Stream.concat(d.getTypeParameters().stream(),
+                            t instanceof com.github.javaparser.ast.body.ClassOrInterfaceDeclaration c
+                                    ? c.getTypeParameters().stream() : java.util.stream.Stream.empty())
+                            .anyMatch(p -> p.getNameAsString().equals(d.getType().asString()));
+                    return variable ? null : d.getType();
+                }
+            }
+            if (t instanceof RecordDeclaration r && m.getArguments().isEmpty()) {
+                for (Parameter p : r.getParameters()) {
+                    if (p.getNameAsString().equals(m.getNameAsString())) {
+                        return p.getType();
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     /** 式の要素の型。分からなければ null */
     private Type elementType(Expression e) {
+        return remember(e, elementTypes, this::decideElementType);
+    }
+
+    private Type decideElementType(Expression e) {
         if (e instanceof EnclosedExpr en) {
             return elementType(en.getInner());
         }
         if (e instanceof MethodCallExpr m && m.getScope().isPresent()) {
             String name = m.getNameAsString();
-            if (SAME_ELEMENT.contains(name)) {
-                return elementType(m.getScope().get());
-            }
-            if (name.equals("values") || name.equals("keySet")) {
-                List<Type> args = typeArguments(declaredTypeNode(m.getScope().get()));
-                return args.size() == 2 ? args.get(name.equals("keySet") ? 0 : 1) : null;
-            }
+            Expression scope = m.getScope().get();
+            Expression first = m.getArguments().isEmpty() ? null : m.getArgument(0);
             // Optional.of(mapper).map(m -> m.find()) や List.of(a, b).forEach(m -> ...) は、渡した変数の型が要素の型
-            if (m.getScope().get() instanceof NameExpr holder && FACTORY_HOLDERS.contains(holder.getNameAsString())
-                    && FACTORY_METHODS.contains(name) && !m.getArguments().isEmpty()) {
-                return declaredTypeNode(m.getArguments().get(0));
+            if (scope instanceof NameExpr holder && first != null) {
+                if (FACTORY_HOLDERS.contains(holder.getNameAsString()) && FACTORY_METHODS.contains(name)) {
+                    Type t = exprType(first);
+                    return t instanceof ArrayType a && m.getArguments().size() == 1 ? a.getComponentType() : t;
+                }
+                if (holder.getNameAsString().equals("Arrays") && name.equals("stream")) {
+                    return exprType(first) instanceof ArrayType a ? a.getComponentType() : null;
+                }
+                if (name.equals("supplyAsync") && holder.getNameAsString().equals("CompletableFuture")) {
+                    return first instanceof LambdaExpr l ? bodyType(l) : null;
+                }
             }
+            if (SAME_ELEMENT.contains(name)) {
+                return elementType(scope);
+            }
+            if (name.equals("values") || name.equals("keySet") || name.equals("entrySet")) {
+                List<Type> args = typeArguments(exprType(scope));
+                if (args.size() != 2) {
+                    return null;
+                }
+                if (name.equals("entrySet")) {
+                    ClassOrInterfaceType entry = new ClassOrInterfaceType(null, "Entry");
+                    entry.setTypeArguments(args.get(0).clone(), args.get(1).clone());
+                    return entry;
+                }
+                return args.get(name.equals("keySet") ? 0 : 1);
+            }
+            if (name.equals("map") || name.equals("thenApply") || name.equals("thenApplyAsync")) {
+                return first instanceof LambdaExpr l ? bodyType(l)
+                        : first instanceof com.github.javaparser.ast.expr.MethodReferenceExpr ref
+                                ? referenceType(elementType(scope), ref) : null;
+            }
+        }
+        Type t = exprType(e);
+        List<Type> args = typeArguments(t);
+        return t instanceof ArrayType a ? a.getComponentType() : args.size() == 1 ? args.get(0) : null;
+    }
+
+    /** 式だけを書いたラムダ（r -> r.mapper()）の値の型。分からなければ null */
+    private Type bodyType(LambdaExpr l) {
+        return l.getExpressionBody().map(this::exprType).orElse(null);
+    }
+
+    /** 要素に使うメソッド参照（Map.Entry::getValue、Holder::mapper）の値の型。分からなければ null */
+    private Type referenceType(Type element, com.github.javaparser.ast.expr.MethodReferenceExpr ref) {
+        if (!(element instanceof ClassOrInterfaceType c)) {
             return null;
         }
-        List<Type> args = typeArguments(declaredTypeNode(e));
-        return args.size() == 1 ? args.get(0) : null;
+        String name = ref.getIdentifier();
+        List<Type> args = typeArguments(c);
+        if (args.size() == 2 && c.getNameAsString().endsWith("Entry")) {
+            return name.equals("getValue") ? args.get(1) : name.equals("getKey") ? args.get(0) : null;
+        }
+        for (TypeDeclaration<?> t : typesInFile(ref, c.getNameAsString())) {
+            for (com.github.javaparser.ast.body.MethodDeclaration d : t.getMethodsByName(name)) {
+                if (d.getParameters().isEmpty() && !d.isStatic()) {
+                    return d.getType();
+                }
+            }
+            if (t instanceof RecordDeclaration r) {
+                for (Parameter p : r.getParameters()) {
+                    if (p.getNameAsString().equals(name)) {
+                        return p.getType();
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 型の決まらない変数に値を入れた式と、その式の変数の型を並べた文字列。型を書かないラムダの引数ならラムダを渡した
+     * 呼び出し、var なら初期値か拡張 for 文の右側、レコードのパターンの変数ならパターンを読む。mapper を入れていそうかを
+     * 見分けるのに使う。宣言が見つからなければ空
+     */
+    String origin(Node at, String name) {
+        for (Node n = at.getParentNode().orElse(null); n != null && !(n instanceof TypeDeclaration<?>);
+                n = n.getParentNode().orElse(null)) {
+            if (n instanceof LambdaExpr l && l.getParameters().stream().anyMatch(p -> p.getNameAsString().equals(name))) {
+                return l.getParentNode().orElse(null) instanceof MethodCallExpr call
+                        ? describe(call.getScope().orElse(null)) : "";
+            }
+            if (n instanceof CallableDeclaration || n instanceof LambdaExpr || n instanceof InitializerDeclaration) {
+                VariableDeclarator v = visibleLocal(n, at, name).orElse(null);
+                if (v != null) {
+                    Node loop = v.getParentNode().flatMap(Node::getParentNode).orElse(null);
+                    return describe(loop instanceof ForEachStmt fe && v.getInitializer().isEmpty() ? fe.getIterable()
+                            : v.getInitializer().orElse(null));
+                }
+                com.github.javaparser.ast.expr.TypePatternExpr p = visiblePattern(n, at, name);
+                if (p != null) {
+                    return p.getParentNode().map(Node::toString).orElse("");
+                }
+            }
+        }
+        return "";
+    }
+
+    private String describe(Expression e) {
+        if (e == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(e.toString());
+        for (NameExpr n : e.findAll(NameExpr.class)) {
+            Type t = declaredTypeNode(n);
+            if (t != null) {
+                sb.append(' ').append(t.asString());
+            }
+        }
+        return sb.toString();
     }
 
     /** 入れ物から要素を 1 つ取り出すメソッド（list.get(0)、optional.orElseThrow()、provider.getObject() など） */
@@ -734,40 +1004,21 @@ final class Declarations {
             "element", "first", "last", "getOrDefault", "join", "getNow", "resultNow");
     /** 関数型の変数を呼んで、最後の型引数の値を返すメソッド（Function&lt;String, UserMapper&gt; の apply、Callable の call） */
     private static final Set<String> FUNCTION_CALLS = Set.of("apply", "call");
+    /** get のほかの、Map の値を返すメソッド */
+    private static final Set<String> MAP_VALUES = Set.of("computeIfAbsent", "computeIfPresent", "compute", "merge",
+            "putIfAbsent", "put", "remove", "replace");
 
     /**
      * 入れ物の変数から要素を取り出す式の型。List&lt;UserMapper&gt; mappers の mappers.get(0) を UserMapper とする。
      * Map の get と getOrDefault は値の型にする。CompletableFuture の join() は結果の型、Function&lt;String, UserMapper&gt;
-     * の apply(x) は最後の型引数にする。分からなければ null
+     * の apply(x) は最後の型引数にする。entry.getValue() と Objects.requireNonNull(mapper) も決める。分からなければ null
      */
     String elementTypeName(MethodCallExpr m) {
-        String name = m.getNameAsString();
-        if (m.getScope().isEmpty() || !ELEMENT_GETTERS.contains(name) && !FUNCTION_CALLS.contains(name)) {
+        if (m.getScope().isEmpty()) {
             return null;
         }
-        // future.exceptionally(...).join() のように、結果の型を変えないメソッドをつないだ式は、元の変数の型で決める
-        Expression scope = m.getScope().get();
-        for (int depth = 0; depth < 20; depth++) {
-            if (scope instanceof EnclosedExpr en) {
-                scope = en.getInner();
-            } else if (scope instanceof MethodCallExpr s && s.getScope().isPresent()
-                    && SAME_ELEMENT.contains(s.getNameAsString())) {
-                scope = s.getScope().get();
-            } else {
-                break;
-            }
-        }
-        List<Type> args = typeArguments(declaredTypeNode(scope));
-        if (FUNCTION_CALLS.contains(name)) {
-            return args.isEmpty() ? null : typeName(args.get(args.size() - 1));
-        }
-        if (args.size() == 1 && !name.equals("getOrDefault")) {
-            return typeName(args.get(0));
-        }
-        if (args.size() == 2 && (name.equals("get") || name.equals("getOrDefault"))) {
-            return typeName(args.get(1));
-        }
-        return null;
+        Type t = heldType(m);
+        return t == null ? null : typeName(t);
     }
 
     /** 型引数。? extends X は X にする */
@@ -800,17 +1051,27 @@ final class Declarations {
             n = n.getParentNode().get();
             if (!fieldsOnly) {
                 if (n instanceof NodeWithParameters<?> p) {
-                    for (Parameter param : p.getParameters()) {
+                    for (int i = 0; i < p.getParameters().size(); i++) {
+                        Parameter param = p.getParameter(i);
                         if (param.getNameAsString().equals(name)) {
-                            return param.getType() instanceof UnknownType || param.getType().isVarType()
-                                    ? null : param.getType();
+                            if (!(param.getType() instanceof UnknownType) && !param.getType().isVarType()) {
+                                return param.getType();
+                            }
+                            return n instanceof LambdaExpr l ? lambdaParameterType(l, i) : null;
                         }
                     }
                 }
                 if (n instanceof CallableDeclaration || n instanceof LambdaExpr || n instanceof InitializerDeclaration) {
                     Optional<VariableDeclarator> v = visibleLocal(n, e, name);
                     if (v.isPresent()) {
-                        return v.get().getType().isVarType() ? null : v.get().getType();
+                        return v.get().getType().isVarType() ? varTypeNode(v.get()) : v.get().getType();
+                    }
+                }
+            }
+            if (n instanceof RecordDeclaration r) {
+                for (Parameter p : r.getParameters()) {
+                    if (p.getNameAsString().equals(name)) {
+                        return p.getType();
                     }
                 }
             }
@@ -826,6 +1087,26 @@ final class Declarations {
             }
         }
         return null;
+    }
+
+    /** var で宣言した変数の、初期値か拡張 for 文の右側から決めた型。分からなければ null */
+    private Type varTypeNode(VariableDeclarator v) {
+        if (v.getParentNode().flatMap(Node::getParentNode).orElse(null) instanceof ForEachStmt fe
+                && v.getInitializer().isEmpty()) {
+            return elementType(fe.getIterable());
+        }
+        Expression init = v.getInitializer().orElse(null);
+        Type t = init == null ? null : exprType(init);
+        if (t == null && init instanceof MethodCallExpr) {
+            // var list = List.of(userMapper) は、要素の型だけが分かる
+            Type element = elementType(init);
+            if (element != null) {
+                ClassOrInterfaceType holder = new ClassOrInterfaceType(null, "Iterable");
+                holder.setTypeArguments(element.clone());
+                return holder;
+            }
+        }
+        return t;
     }
 
     /** 型のフィールド（レコードの成分を含む）の名前と、その型の名前。 */
