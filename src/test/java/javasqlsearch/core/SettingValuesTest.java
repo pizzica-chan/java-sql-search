@@ -70,6 +70,34 @@ class SettingValuesTest {
         assertTrue(r.warnings().stream().anyMatch(w -> w.contains("2 か所")), r.warnings()::toString);
     }
 
+    /** | で書いた値に付けたアンカーと、@Value を付けたレコードの成分を、ほかのクラスから読む形 */
+    @Test
+    void readsBlockAnchorsAndRecordAccessors() throws Exception {
+        write("application.yml", """
+                app:
+                  block: &block |
+                    select id
+                    from anchored
+                  folded: &folded >-
+                    select id
+                    from folded
+                  alias: *block
+                """);
+        write("Props.java", "record Props(@org.springframework.beans.factory.annotation.Value(\"${app.block}\") String sql) { }");
+        write("Dao.java", """
+                import org.springframework.beans.factory.annotation.Value;
+                class Dao { org.springframework.jdbc.core.JdbcTemplate jdbc; Props props;
+                    void accessor() { jdbc.queryForList(props.sql()); }
+                    void folded(@Value("${app.folded}") String s) { jdbc.queryForList(s); }
+                    void alias(@Value("${app.alias}") String s) { jdbc.queryForList(s); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(root, null, true);
+        assertEquals("anchored(R)", tables(r, "Dao.accessor"));
+        assertEquals("folded(R)", tables(r, "Dao.folded"));
+        assertEquals("anchored(R)", tables(r, "Dao.alias"));
+    }
+
     @Test
     void readsSqlFromYamlAndEveryProfile() throws Exception {
         write("application.yml", """
@@ -233,13 +261,15 @@ class SettingValuesTest {
                 }
                 """);
         LoadResult r = MapperScanner.load(root, null, true);
-        for (String method : List.of("config", "called", "bundle", "overriding", "annotated", "ownProps", "findSql", "fixed", "none", "other")) {
+        for (String method : List.of("config", "called", "bundle", "overriding", "annotated", "ownProps", "findSql", "fixed", "none")) {
             assertEquals("", tables(r, "Dao." + method), method);
         }
         for (String method : List.of("mine", "real", "renamed")) {
             assertEquals("settings(R)", tables(r, "Dao." + method), method);
         }
-        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("10 か所")), r.warnings()::toString);
+        // 設定ファイルの値ではなく、メソッドの返す SQL を読む
+        assertEquals("other(R)", tables(r, "Dao.other"));
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("9 か所")), r.warnings()::toString);
     }
 
     /** 名前を書かないアノテーション、レコードの成分、フィールドを直接読む形、子クラスから受け取る値 */

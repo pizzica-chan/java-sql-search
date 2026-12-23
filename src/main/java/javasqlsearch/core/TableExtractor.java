@@ -10,7 +10,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * SQL からテーブル名を推定する。FROM / JOIN / INTO / UPDATE / DROP TABLE / TRUNCATE の直後の名前を拾うだけの簡易な処理なので、
+ * SQL からテーブル名を推定する。FROM / JOIN / INTO / UPDATE / ALTER TABLE / DROP TABLE / TRUNCATE の直後の名前を拾うだけの簡易な処理なので、
  * サブクエリの中や、方言による特殊な書き方では、拾い漏れや誤りがある。
  */
 public final class TableExtractor {
@@ -58,12 +58,13 @@ public final class TableExtractor {
         for (String name : droppedTables(sql)) {
             add(found, name);
         }
+        ALTER_TABLE.matcher(sql).results().forEach(r -> add(found, r.group(1)));
         return String.join(", ", found.values());
     }
 
     /**
      * テーブルの名前（大文字にしたもの）ごとに、直前の語から推定した書き込みの操作。INTO の直後は「C」（MERGE INTO は「CU」）、
-     * UPDATE の直後は「U」、DELETE FROM の直後は「D」。書き込まないテーブルは含まない
+     * UPDATE と ALTER TABLE の直後は「U」、DELETE FROM の直後は「D」。書き込まないテーブルは含まない
      */
     public static Map<String, String> writeTargets(String sql) {
         sql = maskCommentsAndStrings(sql);
@@ -88,8 +89,14 @@ public final class TableExtractor {
         for (String name : droppedTables(sql)) {
             out.merge(name.toUpperCase(Locale.ROOT), "D", (a, b) -> a.contains(b) ? a : a + b);
         }
+        ALTER_TABLE.matcher(sql).results().forEach(r -> out.merge(r.group(1).toUpperCase(Locale.ROOT), "U",
+                (a, b) -> a.contains(b) ? a : a + b));
         return out;
     }
+
+    /** ALTER TABLE a で定義を変えるテーブル */
+    private static final Pattern ALTER_TABLE = Pattern.compile(
+            "(?i)(?<![\\p{L}\\p{N}_])ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?(?:ONLY\\s+)?(" + NAME + ")");
 
     /** WITH で付けた名前（大文字にしたもの）。WITH a AS (...), b (x, y) AS (...) の a と b */
     public static Set<String> withNames(String sql) {

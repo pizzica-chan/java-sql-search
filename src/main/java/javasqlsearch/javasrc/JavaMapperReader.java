@@ -76,6 +76,7 @@ public final class JavaMapperReader {
         this.resolver = resolver;
         this.warn = warn;
         this.evaluator = new ExprEvaluator(sources);
+        this.evaluator.readInstances();
     }
 
     /** Provider の文と、SQL を作る Provider のメソッド */

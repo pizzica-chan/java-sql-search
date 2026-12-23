@@ -35,6 +35,9 @@ record YamlFile(Map<String, String> values, Map<String, Set<String>> all, Map<St
     /** アンカーを付けた 1 つの値。| や { } で書いた値は除く */
     private static final Pattern ANCHOR = Pattern.compile("&(\\S+)\\s+([^|>{\\[&*].*)");
 
+    /** find: &find | のように、| か > で書いた値に付けたアンカー */
+    private static final Pattern BLOCK_ANCHOR = Pattern.compile("&(\\S+)\\s+([|>].*)");
+
     static YamlFile read(Path file) throws IOException {
         List<String> lines;
         try {
@@ -89,9 +92,13 @@ record YamlFile(Map<String, String> values, Map<String, Set<String>> all, Map<St
             }
             next = endOfDeeper(lines, next, indent);
             Matcher anchor = ANCHOR.matcher(value);
+            Matcher blockAnchor = BLOCK_ANCHOR.matcher(value);
             if (anchor.matches()) {
                 value = anchor.group(2);
                 anchors.put(anchor.group(1), ConfigProperties.unquote(continued(value, lines.subList(i + 1, next))));
+            } else if (blockAnchor.matches()) {
+                value = blockAnchor.group(2);
+                anchors.put(blockAnchor.group(1), block(lines.subList(i + 1, next), value.startsWith(">")));
             } else if (value.startsWith("*") && anchors.containsKey(value.substring(1))) {
                 out.put(full, anchors.get(value.substring(1)));
                 continue;

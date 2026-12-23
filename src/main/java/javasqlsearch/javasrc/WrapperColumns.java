@@ -967,7 +967,7 @@ public final class WrapperColumns {
             TypeDeclaration<?> type = e.findAncestor(TypeDeclaration.class).orElse(null);
             // ほかのクラスのメソッドの中の式は、そのファイルの import で読む
             String value = evaluator.eval(e, new ExprEvaluator.Ctx(e.findCompilationUnit().orElse(unit), type,
-                    e.findAncestor(MethodDeclaration.class).orElse(null)));
+                    ExprEvaluator.callableOf(e)));
             java.util.regex.Matcher aliased = value == null ? null : UNKNOWN_ALIAS.matcher(value);
             if (aliased != null && aliased.matches()
                     && entity.properties().containsValue(aliased.group(1).toLowerCase(Locale.ROOT))) {

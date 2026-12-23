@@ -402,6 +402,10 @@ public final class SqlAnalyzer {
         return statements;
     }
 
+    /** このすぐあとにテーブルの名前を書く語で終わるか */
+    private static final Pattern TABLE_FOLLOWS = Pattern.compile("(?i)(?<![\\w$])(?:FROM|JOIN|INTO|UPDATE|TABLE)\\s+$");
+
+    /** @param keepDollarAsName ${...} を仮の名前にするか。false なら、テーブルの名前の位置にあるもののほかは取り除く */
     static Prepared prepare(String sql, boolean keepDollarAsName) {
         String s = HASH_PARAM.matcher(sql).replaceAll("?");
         // PostgreSQL の data#>>'{a}' と data#-'{a}' は、構文解析が data# を列の名前と読むので、演算子の前を空ける
@@ -414,7 +418,8 @@ public final class SqlAnalyzer {
         int n = 0;
         while (m.find()) {
             String replacement = "";
-            if (keepDollarAsName) {
+            // ALTER TABLE ${table} ADD ... の ${table} を取り除くと、次の語がテーブルの名前になってしまう
+            if (keepDollarAsName || TABLE_FOLLOWS.matcher(s).region(0, m.start()).find()) {
                 n++;
                 replacement = "__MBV" + n + "__";
                 map.put(replacement, m.group());

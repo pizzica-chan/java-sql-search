@@ -205,6 +205,9 @@ final class InjectedSettings {
         return List.copyOf(passed);
     }
 
+    /** 設定ファイルの値を入れるアノテーションを書いているか。getValue( などは含まない */
+    private static final java.util.regex.Pattern INJECTED = java.util.regex.Pattern.compile("@\\s*(?:[\\w.]+\\.)?(?:Value|ConfigProperty)\\b");
+
     /** 子クラスのコンストラクターで、@Value を付けた引数を super(sql) で親クラスの引数 name に渡している値 */
     private Set<String> ofSubclasses(ConstructorDeclaration parent, String name, TypeDeclaration<?> type,
                                      ExprEvaluator.Ctx ctx) {
@@ -215,7 +218,7 @@ final class InjectedSettings {
         int index = parent.getParameters().stream().map(p -> p.getNameAsString()).toList().indexOf(name);
         for (Path f : file == null ? List.<Path>of() : sources.inheritors().subclassFiles(file)) {
             String text = sources.textOnce(f);
-            CompilationUnit unit = text.contains("Value(") || text.contains("ConfigProperty")
+            CompilationUnit unit = text.contains("super(") && INJECTED.matcher(text).find()
                     ? sources.parseOnce(f).orElse(null) : null;
             for (ConstructorDeclaration c : unit == null ? List.<ConstructorDeclaration>of()
                     : unit.findAll(ConstructorDeclaration.class)) {

@@ -41,6 +41,43 @@ class PassedSqlTest {
             }
             """;
 
+    /** 受け取った SQL を実行しないメソッドでオーバーライドしたクラスでは、親クラスのメソッドは動かない */
+    @Test
+    void skipsOverridesThatDoNotRunSql() throws Exception {
+        write("o/Base.java", """
+                package o;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                class Base { protected JdbcTemplate j; void run(String sql) { j.update(sql); } }
+                class Ignoring extends Base { @Override void run(String sql) { log(sql); } void log(String s) { } void own() { run("delete from own_t"); } }
+                class Same extends Base { }
+                class Passing extends Base { @Override void run(String sql) { super.run(sql + " where a = 1"); } }
+                interface Exec { void exec(String sql); }
+                class No implements Exec { public void exec(String sql) { } }
+                class Yes implements Exec { JdbcTemplate j; public void exec(String sql) { j.update(sql); } }
+                class Use { Ignoring ignoring; Base base; Same same; Passing passing; Exec exec;
+                    void ignoring() { ignoring.run("delete from ignoring_t"); }
+                    void base() { base.run("delete from base_t"); }
+                    void same() { same.run("delete from same_t"); }
+                    void passing() { passing.run("delete from passing_t"); }
+                    void exec() { exec.exec("delete from exec_t"); }
+                    void no() { new No().exec("delete from no_t"); }
+                    void yes() { new Yes().exec("delete from yes_t"); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(root, null, true);
+        assertEquals("", tables(r, "Use.ignoring") + tables(r, "Use.no") + tables(r, "Ignoring.own"));
+        assertEquals("same_t(D)", tables(r, "Use.same"));
+        assertEquals("passing_t(D)", tables(r, "Use.passing"));
+        assertEquals("yes_t(D)", tables(r, "Use.yes"));
+        for (String method : java.util.List.of("base", "exec")) {
+            assertTrue(tables(r, "Use." + method).contains(method + "_t(D)"), method);
+            assertTrue(r.statements().stream().anyMatch(s -> s.fullId().contains("Use." + method + "@")
+                    && s.notes().stream().anyMatch(n -> n.contains("実行しないことがあります"))), method);
+        }
+        assertTrue(r.statements().stream().noneMatch(s -> s.fullId().contains("Use.same@")
+                && s.notes().stream().anyMatch(n -> n.contains("実行しないことがあります"))));
+    }
+
     @Test
     void readsSqlWhereItIsPassed() throws Exception {
         write("d/BaseDao.java", BASE);

@@ -148,7 +148,11 @@ class StringBuilderChangesTest {
                 class Other { StringBuilder kept = new StringBuilder(); void add() { kept.append("x"); } }
                 """);
         LoadResult r = load();
-        assertEquals(set("run", "runThis", "runAlias", "runInherited", "runOuter"), noted(r));
+        // 使うメソッドの中で足すものは値として読む。q は、位置の決まらない insert をほかのメソッドで呼ぶ
+        assertEquals(set("run", "runAlias", "runOuter"), noted(r));
+        assertEquals(set("t2x"), tables(r, "runThis"));
+        assertEquals(set("t0x"), tables(r, "runInherited"));
+        assertEquals(set("t1x"), tables(r, "runOuter"));
         assertTrue(tables(r, "runKept").contains("t4"));
     }
 
@@ -159,6 +163,7 @@ class StringBuilderChangesTest {
                 class L { JdbcTemplate j;
                   void listed() { StringBuilder sb = new StringBuilder("select * from a_tbl, base_ins"); sb.insert(25, " join joined on 1 = 1"); j.update(sb.toString()); }
                   void aliased() { StringBuilder sb = new StringBuilder("select * from a_tbl a, base_ins b where a.x = b.x"); sb.insert(27, " join joined on 1 = 1"); j.update(sb.toString()); }
+                  void hinted() { StringBuilder sb = new StringBuilder("select * from base_ins"); sb.insert(18, "/* x */ join joined on 1 = 1"); j.update(sb.toString()); }
                   void updated() { StringBuilder sb = new StringBuilder("update a_tbl, base_ins set x = 1"); sb.insert(18, " join joined on 1 = 1"); j.update(sb.toString()); }
                   void nested() { StringBuilder sb = new StringBuilder("select * from t where x in (select y from a_tbl, base_ins)"); sb.insert(53, " join joined on 1 = 1"); j.update(sb.toString()); }
                   void afterOn() { StringBuilder sb = new StringBuilder("select * from t join a_tbl on t.x = a_tbl.x, base_ins"); sb.insert(49, " join joined on 1 = 1"); j.update(sb.toString()); }
@@ -173,6 +178,7 @@ class StringBuilderChangesTest {
         LoadResult r = load();
         assertEquals(set("A_TBL", "BASE_INS", "JOINED"), upper(tables(r, "listed")), "listed");
         assertEquals(set("A_TBL", "BASE_INS", "JOINED"), upper(tables(r, "aliased")), "aliased");
+        assertEquals(set("BASE_INS", "JOINED"), upper(tables(r, "hinted")), "hinted");
         assertEquals(set("A_TBL", "BASE_INS", "JOINED"), upper(tables(r, "updated")), "updated");
         assertEquals(set("T", "A_TBL", "BASE_INS", "JOINED"), upper(tables(r, "nested")), "nested");
         assertEquals(set("T", "A_TBL", "BASE_INS", "JOINED"), upper(tables(r, "afterOn")), "afterOn");
@@ -182,7 +188,7 @@ class StringBuilderChangesTest {
         assertEquals(set("BASE_INS", "JOINED"), upper(tables(r, "commented")), "commented");
         assertEquals(set("BASE_INS"), upper(tables(r, "column")), "column");
         assertEquals(set("BASE_INS"), upper(tables(r, "assigned")), "assigned");
-        assertEquals(set("listed", "aliased", "updated", "nested", "afterOn", "selected", "quoted", "unicode", "commented"),
+        assertEquals(set("listed", "aliased", "hinted", "updated", "nested", "afterOn", "selected", "quoted", "unicode", "commented"),
                 ids(r, s -> s.notes().stream().anyMatch(n -> n.contains("テーブルの名前の途中"))));
     }
 

@@ -444,7 +444,7 @@ public final class JpaQueryReader {
             return;
         }
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, call.findAncestor(TypeDeclaration.class).orElse(null),
-                call.findAncestor(MethodDeclaration.class).orElse(null));
+                ExprEvaluator.callableOf(call));
         readQuery(file, lines, unit, call, call, bound -> evaluator.evalBound(call.getArgument(0), ctx, bound).trim(), null,
                 out, files, unreadable, unknownNames);
     }
@@ -529,6 +529,9 @@ public final class JpaQueryReader {
                 : template ? "Spring の HibernateTemplate の " : "EntityManager の ";
         if (runner != null) {
             owner = runner.label() + " に渡し、" + runner.place() + " で " + owner;
+            if (runner.maybe()) {
+                notes.add(PassedSql.MAYBE_NOTE);
+            }
         }
         notes.add(storedProcedure ? "EntityManager の createStoredProcedureQuery で、ストアドプロシージャを呼びます。"
                 : nativeQuery ? owner + call.getNameAsString() + " に渡した SQL です。"

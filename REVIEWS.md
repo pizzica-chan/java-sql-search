@@ -1656,7 +1656,7 @@
   - Liquibase の `JdbcConnection` のように java.sql ではない型の `prepareStatement` に渡した SQL を、警告も無く落としていた。OpenMRS では約 40 件の文が漏れていた
   - 無名クラスの中から使う、外側のメソッドのローカル変数の SQL を読めなかった
   - `+` で 40 回より多くつないだ SQL を読めなかった。式をたどる深さの上限にかかっていた。左の式から順につないで読む
-  - 残り: `"select " + rm.schema() + " where ..."` のように、ほかのオブジェクトのメソッドが返す SQL の一部。Fineract では 200 件ほどの文で `${rm.schema()}` の形で残り、その中のテーブルが入っていない
+  - 残り（「ほかのオブジェクトとフィールドから来る SQL の漏れ」の節で直した）: `"select " + rm.schema() + " where ..."` のように、ほかのオブジェクトのメソッドが返す SQL の一部。Fineract では 200 件ほどの文で `${rm.schema()}` の形で残り、その中のテーブルが入っていない
 
 ## 2026-12-23 設定値の読み取りと共通の DAO の検証への対応（6ebec7f のあと）
 
@@ -1671,3 +1671,34 @@
   - キーの始まりを書かない `@ConfigurationProperties`、`props.sql.find`、継承した設定のクラス、名前を書かない `@ConfigProperty`、レコードの成分の `@Value`、`this.bundle`、子クラスが `super(sql)` で渡す `@Value`、引数が 3 つの `getProperty`、YAML のアンカーを付けた値を読む
   - 9 つのプロジェクトでは文、テーブル、注意、呼び出し元の行、警告が変わらず、読み込みの時間もほぼ同じだった（芋道で 97 秒と 97 秒）
   - 直さないもの: YAML の `{ }`、リスト、`<<:` の値と、子クラスのセッターから親クラスのセッターに渡す値。値の分からない SQL として警告に出る。`app.find_sql` で `app.find-sql` と `app.findSql` の両方を候補にすることと、`messages.properties` やテストの設定ファイルの値を候補に入れることは、どの値を使うかがソースから決まらず、注意も出ているので、候補を残す
+
+## 2026-12-24 ほかのオブジェクトとフィールドから来る SQL の漏れ（d3ee19f のあと）
+
+- 観点: `"select " + rm.schema()` のように、SQL の一部をほかのオブジェクトのメソッドが返す文。調べる途中で見つけた、フィールドに入れ直す SQL
+- 範囲: `ExprEvaluator`、新しい `FieldValues`、`SqlAnalyzer`、`TableExtractor`、`InjectedSettings`。Fineract、OpenMRS、Roller、Openfire、芋道、ThingsBoard、Broadleaf、y3、petclinic、shopizer で、直す前と結果を比べた。画面は変えていないので対象外
+- モデル: Claude（エフォート: 不明）
+- 結果: 次のものを直した（`FieldValuesTest`）
+  - ほかのオブジェクトのメソッドが返す SQL を `${rm.schema()}` のまま残していた。Fineract では、テーブルの分からない文が 287 件から 53 件に減り、258 件の文でテーブルが増えた
+  - 初期値のあるフィールドに、ほかのメソッドかコンストラクターで入れ直すか足した SQL を、注意も無く落としていた
+  - 2 つのメソッドが同じフィールドに別の SQL を入れて実行すると、どちらの文も最初の SQL になっていた。使うメソッドの中で入れた値を使う
+  - コンストラクターと `static { }` の中の、ローカル変数に入れた SQL を読めなかった（警告には出ていた）
+  - 親クラスのフィールドに、子クラスが `super("users")` か代入で入れる値を読めなかった（注意には出ていた）
+  - `ALTER TABLE ${table} ADD CONSTRAINT ${name} ${definition}` で、実在しない `ADD` をテーブルにしていた。構文解析できない `ALTER TABLE` のテーブルを推定できなかった
+  - 設定ファイルの値を入れる引数を探すときに、`getValue(` を書いただけの子クラスのファイルも毎回読み直していた。ThingsBoard の読み込みが 97 秒から 62 秒になった
+  - 直さないもの: `new Query().from("users").build()` のように、オブジェクトのメソッドを続けて呼んで組み立てる SQL。入れた値は `${式}` の形で残り、注意に出る
+
+## 2026-12-24 ライブラリの接続と引数で渡す SQL の検証への対応（上の節と同じコミット）
+
+- 観点: 外部の検証で見つかった残り 8 項目（漏れ、実行しない SQL を実行するとする誤り）
+- 範囲: `JdbcQueryReader`、`PassedSql`、`ExprEvaluator`、`YamlFile`。画面は変えていないので対象外
+- モデル: Claude（エフォート: 不明）
+- 結果: 8 項目とも再現し、次のものを直した（`LibraryConnectionTest`、`PassedSqlTest`、`SettingValuesTest`、`StringBuilderChangesTest`）
+  - `var sql = "select ..."` の変数を渡すと、`JdbcTemplate` でも `Connection` でも、警告も無く落としていた。型の決まらない `var` をコールバックと見なしていた
+  - `executeQuery` か `executeUpdate` だけを使い、import にも JDBC の出てこないファイルを読まなかった
+  - 型の分からないものの `execute("delete from ...")` を落としていた。渡した値が SQL の文だと分かるときだけ読む
+  - ライブラリの接続を継承したクラスの中の `prepareStatement(...)`、`this.prepareStatement(...)`、`super.prepareStatement(...)` と、そのクラスの変数で呼ぶ形を落としていた
+  - 型の分からない接続のメソッド参照（`c::prepareStatement`）が警告に出なかった
+  - 子クラスか実装したクラスが、渡した SQL を実行しないメソッドでオーバーライドしていても、親クラスのメソッドが実行するとしていた。変数の型から動くメソッドを決め、どちらもありうるときは注意を付ける
+  - `@Value` を付けたレコードの成分を `props.sql()` で読む形、ほかのクラスのメソッドが引数に足して返す SQL、コメントで始まる `insert`、`find: &find |` の形の YAML を読む
+  - テストで `verify(connection).prepareStatement("...")` と書いて呼び出しを確かめるだけの所を、実行する文にしていた。芋道で 3 件
+  - 直さないもの: SQL の定数を別のファイルに書き、型の分からない相手の `execute` に渡すファイル。JDBC の言葉も SQL も出てこないので、読むファイルの選び方で外れる。`execute` を書いたファイルをすべて構文解析すると、読み込みが遅くなる

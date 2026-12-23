@@ -3,10 +3,14 @@ package javasqlsearch.javasrc;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
+import com.github.javaparser.ast.body.CallableDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.CompactConstructorDeclaration;
+import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
@@ -38,6 +42,7 @@ import com.github.javaparser.ast.expr.SwitchExpr;
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.nodeTypes.NodeWithSimpleName;
+import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.ForEachStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
@@ -88,13 +93,13 @@ final class ExprEvaluator {
      * this.table() や table() は Java と同じく receiver のクラスから探す（子クラスで上書きしたメソッドを使う）。
      * null なら type と同じ。
      */
-    record Ctx(CompilationUnit unit, TypeDeclaration<?> type, MethodDeclaration method,
+    record Ctx(CompilationUnit unit, TypeDeclaration<?> type, BodyDeclaration<?> method,
                JavaSources.TypeLocation receiver) {
-        Ctx(CompilationUnit unit, TypeDeclaration<?> type, MethodDeclaration method) {
+        Ctx(CompilationUnit unit, TypeDeclaration<?> type, BodyDeclaration<?> method) {
             this(unit, type, method, null);
         }
 
-        Ctx withMethod(MethodDeclaration m) {
+        Ctx withMethod(BodyDeclaration<?> m) {
             return new Ctx(unit, type, m, receiver);
         }
     }
@@ -117,6 +122,32 @@ final class ExprEvaluator {
     private Ctx calleeCtx(MethodCallExpr m, Ctx ctx, Callee callee) {
         return callee.self() == null ? calleeCtx(m, ctx, callee.owner(), callee.method())
                 : new Ctx(callee.owner().unit(), callee.owner().type(), callee.method(), callee.self());
+    }
+
+    /** at を囲む、いちばん内側のメソッド、コンストラクター、初期化子（static { ... } など）。無ければ null */
+    static BodyDeclaration<?> callableOf(Node at) {
+        for (Node p = at.getParentNode().orElse(null); p != null; p = p.getParentNode().orElse(null)) {
+            if (p instanceof BodyDeclaration<?> b && isCallable(b)) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    static boolean isCallable(BodyDeclaration<?> b) {
+        return b instanceof CallableDeclaration<?> || b instanceof InitializerDeclaration
+                || b instanceof CompactConstructorDeclaration;
+    }
+
+    /** メソッド、コンストラクター、初期化子の本体。抽象メソッドなら null */
+    static BlockStmt bodyOf(BodyDeclaration<?> c) {
+        return c instanceof MethodDeclaration m ? m.getBody().orElse(null) : c instanceof ConstructorDeclaration k ? k.getBody()
+                : c instanceof CompactConstructorDeclaration k ? k.getBody() : ((InitializerDeclaration) c).getBody();
+    }
+
+    /** メソッドかコンストラクターの、名前 name の引数 */
+    private static Optional<Parameter> parameter(BodyDeclaration<?> c, String name) {
+        return c instanceof CallableDeclaration<?> k ? k.getParameterByName(name) : Optional.empty();
     }
 
     private final JavaSources sources;
@@ -159,7 +190,7 @@ final class ExprEvaluator {
      * 分かれ道の、いまの回で通る側。通ることに決めてある側、まだ通っていない側、最後の側の順に選ぶ。
      * 1 つの値だけを読むときは、いつも 0 番目の側にする
      */
-    private int side(Node node, String name, int count) {
+    int side(Node node, String name, int count) {
         if (forks == null || count < 2) {
             return 0;
         }
@@ -179,6 +210,7 @@ final class ExprEvaluator {
     ExprEvaluator(JavaSources sources) {
         this.sources = sources;
         this.settings = new InjectedSettings(sources, this);
+        this.fields = new FieldValues(sources, this);
     }
 
     /** 設定ファイルの値の候補から、いまの回で使う値を選ぶ。値の中に、値の分からない ${名前} が残っていれば記録する */
@@ -241,6 +273,7 @@ final class ExprEvaluator {
             changesCache.clear();
             localCache.clear();
             branchCache.clear();
+            fields.clear();
             taken.clear();
             planned = Map.of();
         }
@@ -253,10 +286,10 @@ final class ExprEvaluator {
     /** {@link #eachIfBranch} で n 通りの値を読んだ文の注記。直前の {@link #eachIfBranch} の結果について書く */
     String ifBranchesNote(int n) {
         if (cutOff) {
-            return "if と else、条件演算子（条件 ? a : b）、switch、return、拡張 for 文の要素、子クラスのオーバーライドの分かれ道が多いので、" + MAX_IF_BRANCHES
+            return "if と else、条件演算子（条件 ? a : b）、switch、return、拡張 for 文の要素、フィールドに値を入れる所、子クラスのオーバーライドの分かれ道が多いので、" + MAX_IF_BRANCHES
                     + " 回まで側を変えて SQL を作り、残りの側は読んでいません。残りの側で使うテーブルと列は入っていません。";
         }
-        return "if と else、条件演算子（条件 ? a : b）、switch、return、拡張 for 文の要素、子クラスのオーバーライドで文字列が分かれるので、分かれ道の側ごとに " + n
+        return "if と else、条件演算子（条件 ? a : b）、switch、return、拡張 for 文の要素、フィールドに値を入れる所、子クラスのオーバーライドで文字列が分かれるので、分かれ道の側ごとに " + n
                 + " 通りの SQL を作り、すべてのテーブルと列を解析に含めています。表示しているのは、それぞれの分かれ道の"
                 + "最初の側の SQL です。";
     }
@@ -426,22 +459,21 @@ final class ExprEvaluator {
             if (local.isPresent()) {
                 return localValue(local.get(), ctx, e);
             }
-            if (ctx.method().getParameterByName(name).isPresent()) {
+            if (parameter(ctx.method(), name).isPresent()) {
                 return unchangedParameter(name, ctx, e);
             }
             // メソッドの中に書いた無名クラスかローカルクラスから使う、外側のメソッドのローカル変数と引数
-            for (MethodDeclaration outer = ctx.method().findAncestor(MethodDeclaration.class).orElse(null); outer != null;
-                    outer = outer.findAncestor(MethodDeclaration.class).orElse(null)) {
+            for (BodyDeclaration<?> outer = callableOf(ctx.method()); outer != null; outer = callableOf(outer)) {
                 Optional<VariableDeclarator> captured = findLocal(name, outer, e);
                 if (captured.isPresent()) {
                     return localValue(captured.get(), ctx.withMethod(outer), e);
                 }
-                if (outer.getParameterByName(name).isPresent()) {
+                if (parameter(outer, name).isPresent()) {
                     return evalName(name, e, ctx.withMethod(outer));
                 }
             }
         }
-        Optional<String> field = fieldValue(name, ctx.type(), ctx.unit());
+        Optional<String> field = fieldValue(name, e, ctx);
         if (field.isPresent()) {
             return field.get();
         }
@@ -452,7 +484,7 @@ final class ExprEvaluator {
     private String evalFieldAccess(FieldAccessExpr f, Ctx ctx) {
         String scope = f.getScope().toString();
         if (f.getScope() instanceof ThisExpr) {
-            return fieldValue(f.getNameAsString(), ctx.type(), ctx.unit()).orElseGet(() -> unknown(f));
+            return fieldValue(f.getNameAsString(), f, ctx).orElseGet(() -> unknown(f));
         }
         List<String> injected = settings.ofAccess(f, ctx);
         if (!injected.isEmpty()) {
@@ -648,8 +680,15 @@ final class ExprEvaluator {
         boolean byTypeName = scope.isPresent() && !(scope.get() instanceof ThisExpr) && !(scope.get() instanceof SuperExpr);
         List<Callee> callees = callees(m, ctx, md -> !byTypeName || md.isStatic());
         if (callees.isEmpty()) {
-            return unknown(m);
+            return byTypeName && instances ? ofInstance(m, scope.get(), ctx) : unknown(m);
         }
+        return called(m, callees, ctx, callee -> calleeCtx(m, ctx, callee), callee -> fields.current());
+    }
+
+    /** 呼び出し m で動くメソッド callees のどれかが返す値。on はメソッドを持つオブジェクト */
+    private String called(MethodCallExpr m, List<Callee> callees, Ctx ctx, java.util.function.Function<Callee, Ctx> at,
+                          java.util.function.Function<Callee, FieldValues.Instance> on) {
+        List<Expression> args = m.getArguments();
         Callee callee = callees.get(side(m, "overload", callees.size()));
         guessed |= callees.size() > 1 && forks == null;
         MethodDeclaration md = callee.method();
@@ -658,15 +697,132 @@ final class ExprEvaluator {
         for (int i = 0; i < args.size(); i++) {
             bound.put(md.getParameter(i).getNameAsString(), eval(args.get(i), ctx));
         }
-        Map<String, String> saved = new HashMap<>(overrides);
-        overrides.clear();
-        overrides.putAll(bound);
-        try {
-            return evalMethod(md, calleeCtx(m, ctx, callee));
-        } finally {
-            overrides.clear();
-            overrides.putAll(saved);
+        if (callsOwnMethod(m)) {
+            keepFields(bound);
         }
+        return withValues(bound, () -> fields.inside(on.apply(callee), () -> evalMethod(md, at.apply(callee))));
+    }
+
+    /**
+     * mapper.schema() のように、ほかのオブジェクトのメソッドを呼んだ値。new で作った所が分かれば、渡した引数の値も使う。
+     * 分からなければ、変数の型のメソッドと、それを子クラスでオーバーライドしたメソッドを読む
+     */
+    private String ofInstance(MethodCallExpr m, Expression scope, Ctx ctx) {
+        FieldValues.Instance object = instance(scope, ctx, 0);
+        if (object == null) {
+            return unknown(m);
+        }
+        List<JavaSources.TypeLocation> owners = new ArrayList<>();
+        addWithParents(object.type(), owners);
+        List<Callee> found = new ArrayList<>(callees(m, owners, md -> true));
+        if (object.arguments() == null) {
+            for (Callee declared : found.isEmpty() ? inherited(object.type(), m) : List.copyOf(found)) {
+                if (found.isEmpty() && declared.method().getBody().isPresent()) {
+                    found.add(declared);
+                }
+                if (Overrides.overridable(declared.method())) {
+                    addOverriders(object.type(), declared.method(), md -> true, found);
+                }
+            }
+        }
+        if (found.isEmpty()) {
+            // レコードの成分を返す、書かなくても使えるメソッド
+            List<String> component = m.getArguments().isEmpty()
+                    ? settings.ofComponent(m.getNameAsString(), object.type().type(), object.type().unit()) : List.of();
+            if (!component.isEmpty()) {
+                return setting(m, component);
+            }
+            return m.getArguments().isEmpty() ? fields.inside(object, () -> fields.component(m.getNameAsString(),
+                    object.type().type())).orElseGet(() -> unknown(m)) : unknown(m);
+        }
+        String value = called(m, found, ctx, c -> {
+            JavaSources.TypeLocation self = c.self() == null ? object.type() : c.self();
+            return new Ctx(c.owner().unit(), c.owner().type(), c.method(), self);
+        }, c -> c.self() == null || c.self() == object.type() ? object : new FieldValues.Instance(c.self(), null));
+        return FieldValues.known(value).orElseGet(() -> unknown(m));
+    }
+
+    /** 式 e のオブジェクトのクラスと、それを作った new に渡した値。読み込んだフォルダのクラスでなければ null */
+    private FieldValues.Instance instance(Expression e, Ctx ctx, int depth) {
+        if (e instanceof EnclosedExpr en) {
+            return instance(en.getInner(), ctx, depth);
+        }
+        if (e instanceof ObjectCreationExpr o) {
+            if (o.getAnonymousClassBody().isPresent()) {
+                return null;
+            }
+            Map<String, String> values = new HashMap<>(overrides);
+            FieldValues.Instance around = fields.current();
+            return resolveType(o.getType().getNameWithScope(), ctx).map(t -> new FieldValues.Instance(t,
+                    () -> quietly(() -> withValues(values, () -> fields.inside(around,
+                            () -> o.getArguments().stream().map(a -> eval(a, ctx)).toList()))))).orElse(null);
+        }
+        if (depth < 5) {
+            // 作った所が 1 つだけの変数とフィールドは、その new に渡した値を使う
+            String name = e instanceof NameExpr n ? n.getNameAsString()
+                    : e instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr ? f.getNameAsString() : null;
+            VariableDeclarator local = e instanceof NameExpr && ctx.method() != null
+                    ? findLocal(name, ctx.method(), e).orElse(null) : null;
+            if (local != null) {
+                if (local.getInitializer().orElse(null) instanceof ObjectCreationExpr o
+                        && ctx.method().findFirst(AssignExpr.class, a -> isVar(a.getTarget(), name)).isEmpty()) {
+                    return instance(o, ctx, depth + 1);
+                }
+            } else if (name != null && (ctx.method() == null || parameter(ctx.method(), name).isEmpty() || !(e instanceof NameExpr))) {
+                Expression made = creation(name, ctx.type());
+                if (made != null) {
+                    return instance(made, new Ctx(ctx.unit(), ctx.type(), callableOf(made), ctx.receiver()), depth + 1);
+                }
+            }
+        }
+        Declarations declarations = new Declarations();
+        declarations.withInheritedFields(sources.members());
+        String type = declarations.expressionTypeName(e);
+        return type == null || type.isEmpty() ? null
+                : resolveType(type.replaceAll("<.*", ""), ctx).map(t -> new FieldValues.Instance(t, null)).orElse(null);
+    }
+
+    /** 型 type のフィールド name に入れるオブジェクトを作る、ただ 1 つの new。無いか、2 つ以上あれば null */
+    private static Expression creation(String name, TypeDeclaration<?> type) {
+        VariableDeclarator v = type == null ? null : type.getFieldByName(name).flatMap(f -> f.getVariables().stream()
+                .filter(x -> x.getNameAsString().equals(name)).findFirst()).orElse(null);
+        if (v == null) {
+            return null;
+        }
+        List<Expression> made = new ArrayList<>(v.getInitializer().stream().toList());
+        type.findAll(AssignExpr.class, a -> isVar(a.getTarget(), FIELD + name)).forEach(a -> made.add(a.getValue()));
+        return made.size() == 1 && made.get(0) instanceof ObjectCreationExpr ? made.get(0) : null;
+    }
+
+    /** read の中で値の分からない部分があっても、記録しない */
+    <T> T quietly(java.util.function.Supplier<T> read) {
+        boolean before = guessed;
+        try {
+            return read.get();
+        } finally {
+            guessed = before;
+        }
+    }
+
+    /** 分かれ道の 1 つの側だけを読むときに、ほかの側を捨てたことを記録する */
+    void markSkipped() {
+        if (forks == null) {
+            guessed = true;
+            branched = true;
+        }
+    }
+
+    /** n の値を読み始める。もう読んでいる途中なら false */
+    boolean enter(Node n) {
+        return visiting.add(n);
+    }
+
+    void leave(Node n) {
+        visiting.remove(n);
+    }
+
+    boolean readsSubclasses() {
+        return subclasses;
     }
 
     /**
@@ -692,6 +848,18 @@ final class ExprEvaluator {
      */
     void readSubclasses() {
         subclasses = true;
+        readInstances();
+    }
+
+    /** mapper.schema() のように、ほかのオブジェクトのメソッドを呼ぶ式も読むか */
+    private boolean instances;
+
+    /**
+     * ほかのオブジェクトのメソッドを呼ぶ式も読む。変数の型とその子クラスを調べるので時間がかかる。SQL の式だけを読む所で使い、
+     * 文の id かもしれない式をすべて読む CallerFinder では使わない
+     */
+    void readInstances() {
+        instances = true;
     }
 
     private static final java.util.regex.Pattern BUILDER = java.util.regex.Pattern.compile(
@@ -869,15 +1037,29 @@ final class ExprEvaluator {
         if (bound == null) {
             return eval(e, ctx);
         }
+        return withValues(bound, () -> eval(e, ctx));
+    }
+
+    /** 名前の値を values に入れ替えて読む */
+    <T> T withValues(Map<String, String> values, java.util.function.Supplier<T> read) {
         Map<String, String> saved = new HashMap<>(overrides);
         overrides.clear();
-        overrides.putAll(bound);
+        overrides.putAll(values);
         try {
-            return eval(e, ctx);
+            return read.get();
         } finally {
             overrides.clear();
             overrides.putAll(saved);
         }
+    }
+
+    /** 自分のメソッドの中でも使う、値の決まっているフィールドを values に足す */
+    void keepFields(Map<String, String> values) {
+        overrides.forEach((name, value) -> {
+            if (name.startsWith(FIELD)) {
+                values.put(name, value);
+            }
+        });
     }
 
     /** this.f() や f() のように、自分のメソッドとして呼んでいれば true（型の名前で呼ぶものは static だけを読む） */
@@ -952,8 +1134,7 @@ final class ExprEvaluator {
         if (overrides.containsKey(name)) {
             return true;
         }
-        if (ctx.method() != null && (findLocal(name, ctx.method(), null).isPresent() || ctx.method().getParameters().stream()
-                .anyMatch(p -> p.getNameAsString().equals(name)))) {
+        if (ctx.method() != null && (findLocal(name, ctx.method(), null).isPresent() || parameter(ctx.method(), name).isPresent())) {
             return true;
         }
         for (TypeDeclaration<?> t = ctx.type(); t != null; t = t.getParentNode().filter(TypeDeclaration.class::isInstance)
@@ -966,7 +1147,7 @@ final class ExprEvaluator {
     }
 
     /** 型と、その親クラス（extends）をたどって足す */
-    private void addWithParents(JavaSources.TypeLocation start, List<JavaSources.TypeLocation> out) {
+    void addWithParents(JavaSources.TypeLocation start, List<JavaSources.TypeLocation> out) {
         JavaSources.TypeLocation t = start;
         for (int i = 0; t != null && i < 10; i++) {
             final TypeDeclaration<?> type = t.type();
@@ -1150,7 +1331,7 @@ final class ExprEvaluator {
      * @param key 分かれ道を見分けるための、変数の宣言
      * @param use 変数を使った所。StringBuilder を受け取ったメソッドの、終わりまでを読むときは null
      */
-    private String changedValue(String name, Node key, java.util.function.Supplier<String> initial, long declared,
+    String changedValue(String name, Node key, java.util.function.Supplier<String> initial, long declared,
                                 Node scope, Ctx ctx, Node use) {
         Changes changes = changesOf(name, key, declared, scope, ctx, use);
         noteUnread(name, key, declared, scope, ctx, use);
@@ -1169,6 +1350,8 @@ final class ExprEvaluator {
                         value = rewritten(m, name, value, ctx);
                     } else if (cut(m, name) >= 0) {
                         value = value.substring(0, Math.max(0, value.length() - cut(m, name)));
+                    } else if (fields.writer(m, name) != null) {
+                        value = fields.afterCall(m, name, value, ctx);
                     } else if (!isMutationOf(m, name)) {
                         Appends to = appendsInCall(m, name, ctx);
                         value = to == null ? value : appendedInCall(m, to, ctx, value);
@@ -1214,7 +1397,7 @@ final class ExprEvaluator {
     private Changes changesOf(String name, Node key, long declared, Node scope, Ctx ctx, Node use) {
         Node method = ctx.method();
         List<Node> mutations = new ArrayList<>(changesBefore(name, key, declared, scope, ctx, use));
-        if (use == null) {
+        if (use == null && !name.startsWith(FIELD)) {
             dropAfterRebinding(mutations, name, key, method);
         }
         // 値を入れ直す代入と、空にする setLength(0) など。必ず通るものより前の値は残らない
@@ -1263,7 +1446,7 @@ final class ExprEvaluator {
     private final Map<Fork, Map<Fork, List<Node>>> changesCache = new HashMap<>();
 
     /** 変数 name の値を変える式のうち、宣言から use までに書いたもの（どの側にあるかは見ない） */
-    private List<Node> changesBefore(String name, Node key, long declared, Node scope, Ctx ctx, Node use) {
+    List<Node> changesBefore(String name, Node key, long declared, Node scope, Ctx ctx, Node use) {
         Map<Fork, List<Node>> byUse = forks == null ? null
                 : changesCache.computeIfAbsent(new Fork(key, name), k -> new HashMap<>());
         List<Node> known = byUse == null ? null : byUse.get(new Fork(use, ""));
@@ -1286,7 +1469,7 @@ final class ExprEvaluator {
     /** m を書いた文が、use を含むブロック（use が null ならメソッドの本体）に直に書いてあり、use の前に必ず通るか */
     private static boolean alwaysReached(MethodCallExpr m, Node use, Node method) {
         return m.getParentNode().orElse(null) instanceof ExpressionStmt s
-                && s.getParentNode().orElse(null) instanceof com.github.javaparser.ast.stmt.BlockStmt block
+                && s.getParentNode().orElse(null) instanceof BlockStmt block
                 && (use == null ? block.getParentNode().orElse(null) == method : Declarations.contains(block, use));
     }
 
@@ -1327,9 +1510,8 @@ final class ExprEvaluator {
         Fork key = new Fork(ctx.method(), name);
         List<Node> known = forks == null ? null : mutationCache.get(key);
         if (known == null) {
-            known = new ArrayList<>(ctx.method().findAll(Node.class, n -> (isMutationOf(n, name)
-                    || n instanceof Expression e && (resets(e, name) || cut(e, name) >= 0 || rewrites(e, name))
-                    || !appendersIn(n, name, ctx).isEmpty()) && Declarations.refersTo(n, name, ctx.method())));
+            known = new ArrayList<>(ctx.method().findAll(Node.class, n -> (changes(n, name)
+                    || fields.writer(n, name) != null || !appendersIn(n, name, ctx).isEmpty()) && Declarations.refersTo(n, name, ctx.method())));
             known.sort(Comparator.comparingLong(ExprEvaluator::position));
             if (forks != null) {
                 mutationCache.put(key, known);
@@ -1381,7 +1563,7 @@ final class ExprEvaluator {
     /** StringBuilder の途中を書き換える式（sb.replace(0, 3, "x")、sb.delete(3, sb.length())、sb.deleteCharAt(0)）か */
     private static boolean rewrites(Expression e, String name) {
         return e instanceof MethodCallExpr m && REWRITERS.getOrDefault(m.getNameAsString(), -1) == m.getArguments().size()
-                && m.getScope().isPresent() && rootOf(m) instanceof NameExpr r && r.getNameAsString().equals(name)
+                && m.getScope().isPresent() && isVar(rootOf(m), name)
                 && !resets(m, name) && cut(m, name) < 0;
     }
 
@@ -1436,7 +1618,7 @@ final class ExprEvaluator {
     }
 
     /** 前の名前につながらない句 */
-    private static final java.util.regex.Pattern CLAUSE = java.util.regex.Pattern.compile("(?s)\\s.*\\w.*");
+    private static final java.util.regex.Pattern CLAUSE = java.util.regex.Pattern.compile("(?s)(?:\\s|/\\*|--).*\\w.*");
     private static final String NAME_PART = "(?:\"[^\"]*\"|`[^`]*`|\\[[^\\]]*]|(?:\\$\\{[^}]*}|[\\p{L}\\p{N}_$#@])+)";
     /** SQL の語。1 番目のグループは、名前（db.users のような形を含む）かキーワード */
     private static final java.util.regex.Pattern SQL_TOKEN = java.util.regex.Pattern.compile(
@@ -1505,7 +1687,7 @@ final class ExprEvaluator {
             int right = Integer.parseInt(i.getValue());
             return left < 0 ? -1 : b.getOperator() == BinaryExpr.Operator.PLUS ? left + right : left - right;
         }
-        if (e instanceof MethodCallExpr m && m.getScope().orElse(null) instanceof NameExpr s && s.getNameAsString().equals(name)) {
+        if (e instanceof MethodCallExpr m && isVar(m.getScope().orElse(null), name)) {
             String method = m.getNameAsString();
             if (method.equals("length") && m.getArguments().isEmpty()) {
                 return value.length();
@@ -1669,7 +1851,7 @@ final class ExprEvaluator {
             }
             if (p instanceof AssignExpr a) {
                 return a.getValue() == child && a.getOperator() == AssignExpr.Operator.ASSIGN
-                        && !(a.getTarget() instanceof NameExpr t && t.getNameAsString().equals(name));
+                        && !isVar(a.getTarget(), name);
             }
             if (p instanceof ReturnStmt || p instanceof ExpressionStmt) {
                 // () -> sb のように、変数そのものを返すラムダ
@@ -1700,7 +1882,7 @@ final class ExprEvaluator {
      * フィールドの StringBuilder v の中身を変えるか、ほかへ渡している所があれば、読めなかった所として覚える。フィールドの値は、
      * 宣言かコンストラクターで入れた値だけを読む。使うファイルと宣言したファイルの中を見る
      */
-    private void noteUnreadField(VariableDeclarator v, CompilationUnit unit) {
+    private void noteUnreadField(VariableDeclarator v, CompilationUnit unit, Use use) {
         if (!BUILDER.matcher(v.getTypeAsString()).matches()) {
             return;
         }
@@ -1713,15 +1895,19 @@ final class ExprEvaluator {
                 if (!plain && !reference && !(e instanceof FieldAccessExpr f && f.getNameAsString().equals(name))) {
                     continue;
                 }
-                var at = e.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class);
-                if ((plain || reference && !e.toString().contains(".")) && at.isPresent() && declaresLocal(at.get(), name)) {
+                BodyDeclaration<?> at = callableOf(e);
+                if ((plain || reference && !e.toString().contains(".")) && at instanceof CallableDeclaration<?> c && declaresLocal(c, name)) {
                     // 同じ名前のローカル変数か引数
                     continue;
                 }
                 if (!(e instanceof FieldAccessExpr) && declaredElsewhere(e, v)) {
                     continue;
                 }
-                if (reference || leaks(e, name, null, true)) {
+                // コンストラクターと、フィールドを使うメソッドの中で足すものは、値として読む
+                boolean read = at != null && isVar(e, FIELD + name) && (!(at instanceof MethodDeclaration)
+                        || use != null && Declarations.contains(at, use.at()));
+                if (reference || leaks(e, FIELD + name, read ? new Ctx(u, e.findAncestor(TypeDeclaration.class).orElse(null), at)
+                        : null, !read)) {
                     unread(e, true);
                     break;
                 }
@@ -1743,35 +1929,67 @@ final class ExprEvaluator {
     /** いちばん外側の式を書いたファイル */
     private CompilationUnit readingUnit;
 
+    /** フィールド x を、同じ名前のローカル変数と分けて表す名前（this.x）の始まり */
+    static final String FIELD = "this.";
+
+    /** e が変数 name を書いた式か。name が this.x なら、フィールド x を x か this.x と書いた式か */
+    static boolean isVar(Node e, String name) {
+        if (!name.startsWith(FIELD)) {
+            return e instanceof NameExpr n && n.getNameAsString().equals(name);
+        }
+        String field = bare(name);
+        return e instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr && f.getNameAsString().equals(field)
+                || e instanceof NameExpr n && n.getNameAsString().equals(field) && !hiddenByLocal(n, field);
+    }
+
+    /** n の位置で、フィールド name が、同じ名前の引数かローカル変数に隠れているか */
+    private static boolean hiddenByLocal(Node n, String name) {
+        for (Node p = n.getParentNode().orElse(null); p != null && !(p instanceof TypeDeclaration<?>); p = p.getParentNode().orElse(null)) {
+            if (p instanceof com.github.javaparser.ast.nodeTypes.NodeWithParameters<?> q
+                    && q.getParameters().stream().anyMatch(x -> x.getNameAsString().equals(name))
+                    || p instanceof BodyDeclaration<?> b && isCallable(b) && Declarations.visibleLocal(b, n, name).isPresent()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String bare(String text) {
+        return text.replace(FIELD, "");
+    }
+
+    /** 変数 name の値を変える式か（ほかのメソッドに渡して変えるものは含まない） */
+    static boolean changes(Node n, String name) {
+        return isMutationOf(n, name) || n instanceof Expression e && (resets(e, name) || cut(e, name) >= 0 || rewrites(e, name));
+    }
+
     /** 変数に別の値を入れ直すか、空にする式（t = "a"、sb.setLength(0)、sb.delete(0, sb.length())、list.clear()）か */
     private static boolean resets(Expression e, String name) {
         if (e instanceof AssignExpr a) {
-            return a.getOperator() == AssignExpr.Operator.ASSIGN && a.getTarget() instanceof NameExpr t
-                    && t.getNameAsString().equals(name) && !mentions(a.getValue(), name);
+            return a.getOperator() == AssignExpr.Operator.ASSIGN && isVar(a.getTarget(), name)
+                    && !mentions(a.getValue(), name);
         }
-        if (!(e instanceof MethodCallExpr m) || !(m.getScope().orElse(null) instanceof NameExpr s)
-                || !s.getNameAsString().equals(name)) {
+        if (!(e instanceof MethodCallExpr m) || !isVar(m.getScope().orElse(null), name)) {
             return false;
         }
         String args = m.getArguments().stream().map(Node::toString).collect(java.util.stream.Collectors.joining(","));
         return m.getNameAsString().equals("setLength") && args.equals("0")
-                || m.getNameAsString().equals("delete") && args.equals("0," + name + ".length()")
+                || m.getNameAsString().equals("delete") && bare(args).equals("0," + bare(name) + ".length()")
                 || m.getNameAsString().equals("clear") && args.isEmpty();
     }
 
     /** 末尾の文字を削る式（sb.setLength(sb.length() - 2)、sb.deleteCharAt(sb.length() - 1)）なら、削る数。違えば -1 */
     private static int cut(Expression e, String name) {
-        if (!(e instanceof MethodCallExpr m) || !(m.getScope().orElse(null) instanceof NameExpr s)
-                || !s.getNameAsString().equals(name) || m.getArguments().isEmpty()) {
+        if (!(e instanceof MethodCallExpr m) || !isVar(m.getScope().orElse(null), name) || m.getArguments().isEmpty()) {
             return -1;
         }
-        java.util.regex.Matcher last = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(name)
-                + "\\.length\\(\\) - (\\d{1,3})").matcher(m.getArgument(0).toString());
+        java.util.regex.Matcher last = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(bare(name))
+                + "\\.length\\(\\) - (\\d{1,3})").matcher(bare(m.getArgument(0).toString()));
         if (!last.matches()) {
             return -1;
         }
         boolean toEnd = m.getNameAsString().equals("delete") && m.getArguments().size() == 2
-                && m.getArgument(1).toString().equals(name + ".length()");
+                && bare(m.getArgument(1).toString()).equals(bare(name) + ".length()");
         return m.getNameAsString().equals("setLength") || toEnd ? Integer.parseInt(last.group(1))
                 : m.getNameAsString().equals("deleteCharAt") && last.group(1).equals("1") ? 1 : -1;
     }
@@ -1799,7 +2017,7 @@ final class ExprEvaluator {
     }
 
     private static boolean mentions(Expression e, String name) {
-        return e.findFirst(NameExpr.class, n -> n.getNameAsString().equals(name)).isPresent();
+        return e.findFirst(Expression.class, n -> isVar(n, name)).isPresent();
     }
 
     /** addConditions(sql) のように StringBuilder を渡したメソッドと、受け取る引数の番号 */
@@ -1832,7 +2050,7 @@ final class ExprEvaluator {
         }
         int index = -1;
         for (int i = 0; i < m.getArguments().size(); i++) {
-            if (m.getArgument(i) instanceof NameExpr a && a.getNameAsString().equals(name)) {
+            if (isVar(m.getArgument(i), name)) {
                 index = i;
             }
         }
@@ -1854,17 +2072,13 @@ final class ExprEvaluator {
                 bound.put(to.method().getParameter(i).getNameAsString(), eval(m.getArgument(i), ctx));
             }
         }
-        Map<String, String> saved = new HashMap<>(overrides);
-        overrides.clear();
-        overrides.putAll(bound);
+        keepFields(bound);
         visiting.add(to.method());
         try {
-            return changedValue(to.method().getParameter(to.index()).getNameAsString(), to.method(), () -> before,
-                    position(to.method()), to.method().getBody().get(), calleeCtx(m, ctx, to.callee()), null);
+            return withValues(bound, () -> changedValue(to.method().getParameter(to.index()).getNameAsString(), to.method(), () -> before,
+                    position(to.method()), to.method().getBody().get(), calleeCtx(m, ctx, to.callee()), null));
         } finally {
             visiting.remove(to.method());
-            overrides.clear();
-            overrides.putAll(saved);
         }
     }
 
@@ -1874,7 +2088,7 @@ final class ExprEvaluator {
             if (p instanceof com.github.javaparser.ast.expr.LambdaExpr) {
                 return false;
             }
-            if (p instanceof com.github.javaparser.ast.stmt.BlockStmt b && b.getStatements().isNonEmpty()
+            if (p instanceof BlockStmt b && b.getStatements().isNonEmpty()
                     && (b.getStatements().getLast().get() instanceof ReturnStmt && use != null
                             || b.getStatements().getLast().get() instanceof com.github.javaparser.ast.stmt.ThrowStmt)
                     && (use == null || !Declarations.contains(b, use))) {
@@ -1906,7 +2120,7 @@ final class ExprEvaluator {
         Set<Node> aroundUse = ancestors(use);
         for (Node p = a; p != null && p != method; p = p.getParentNode().orElse(null)) {
             Node parent = p.getParentNode().orElse(null);
-            if (p instanceof Statement s && parent instanceof com.github.javaparser.ast.stmt.BlockStmt block
+            if (p instanceof Statement s && parent instanceof BlockStmt block
                     && (use == null ? block.getParentNode().orElse(null) == method : aroundUse.contains(block))) {
                 return assigns(s, name) ? s : null;
             }
@@ -1931,7 +2145,7 @@ final class ExprEvaluator {
         if (s instanceof ExpressionStmt e) {
             return resets(e.getExpression(), name);
         }
-        if (s instanceof com.github.javaparser.ast.stmt.BlockStmt b) {
+        if (s instanceof BlockStmt b) {
             return b.getStatements().stream().anyMatch(x -> assigns(x, name)
                     || x instanceof ReturnStmt || x instanceof com.github.javaparser.ast.stmt.ThrowStmt);
         }
@@ -2149,7 +2363,7 @@ final class ExprEvaluator {
                 if (local.isPresent()) {
                     return Optional.of(localList(local.get(), ctx, n));
                 }
-                if (ctx.method().getParameterByName(n.getNameAsString()).isPresent()) {
+                if (parameter(ctx.method(), n.getNameAsString()).isPresent()) {
                     return Optional.empty();
                 }
             }
@@ -2199,8 +2413,8 @@ final class ExprEvaluator {
             if (local.isPresent()) {
                 return local.get().getType().isArrayType();
             }
-            if (ctx.method().getParameterByName(name).isPresent()) {
-                return ctx.method().getParameterByName(name).get().getType().isArrayType();
+            if (parameter(ctx.method(), name).isPresent()) {
+                return parameter(ctx.method(), name).get().getType().isArrayType();
             }
         }
         for (Node t = ctx.type(); t != null; t = t.getParentNode().orElse(null)) {
@@ -2465,7 +2679,7 @@ final class ExprEvaluator {
 
     private static boolean isMutationOf(Node n, String name) {
         if (n instanceof AssignExpr a) {
-            return a.getTarget() instanceof NameExpr t && t.getNameAsString().equals(name)
+            return isVar(a.getTarget(), name)
                     && (a.getOperator() == AssignExpr.Operator.PLUS || a.getOperator() == AssignExpr.Operator.ASSIGN);
         }
         if (n instanceof MethodCallExpr m) {
@@ -2474,7 +2688,7 @@ final class ExprEvaluator {
                 return false;
             }
             Expression root = rootOf(m);
-            return root instanceof NameExpr r && r.getNameAsString().equals(name) && m.getScope().isPresent();
+            return m.getScope().isPresent() && isVar(root, name);
         }
         return false;
     }
@@ -2491,7 +2705,7 @@ final class ExprEvaluator {
         return e;
     }
 
-    private static long position(Node n) {
+    static long position(Node n) {
         Node target = n instanceof MethodCallExpr m ? m.getName() : n;
         return target.getBegin().map(p -> p.line * 100000L + p.column).orElse(0L);
     }
@@ -2500,7 +2714,7 @@ final class ExprEvaluator {
      * メソッドの中の、at から見えるローカル変数の宣言（{@link Declarations#visibleLocal}）。兄弟のブロックで同じ名前を
      * 宣言し直していても、at のあるブロックの宣言を選ぶ。at が null なら、メソッドの中の最初の宣言
      */
-    private Optional<VariableDeclarator> findLocal(String name, MethodDeclaration method, Node at) {
+    private Optional<VariableDeclarator> findLocal(String name, BodyDeclaration<?> method, Node at) {
         if (forks == null) {
             return Declarations.visibleLocal(method, at, name);
         }
@@ -2510,6 +2724,28 @@ final class ExprEvaluator {
 
     /** 分かれ道の側ごとに読むあいだ覚えておく、{@link #findLocal} の答え（メソッドと名前、使った所の順に引く） */
     private final Map<Fork, Map<Fork, Optional<VariableDeclarator>>> localCache = new HashMap<>();
+
+    /** フィールドを読む所と、そこを評価する場所 */
+    record Use(Expression at, Ctx ctx) {
+    }
+
+    /** いま読むフィールドを使った所。型の名前で書いたもの（Tables.USERS）と static import したものは null */
+    private Use use;
+    final FieldValues fields;
+
+    /** at に x か this.x と書いたフィールド name の値 */
+    private Optional<String> fieldValue(String name, Expression at, Ctx ctx) {
+        String known = overrides.get(FIELD + name);
+        if (known != null) {
+            return Optional.of(known);
+        }
+        use = new Use(at, ctx);
+        try {
+            return fieldValue(name, ctx.type(), ctx.unit());
+        } finally {
+            use = null;
+        }
+    }
 
     /** 型（と、その外側の型、親の型）の定数の値。 */
     private Optional<String> fieldValue(String name, TypeDeclaration<?> type, CompilationUnit unit) {
@@ -2549,9 +2785,14 @@ final class ExprEvaluator {
     }
 
     private Optional<String> ownFieldValue(String name, TypeDeclaration<?> type, CompilationUnit unit) {
+        Use at = use;
         List<String> component = settings.ofComponent(name, type, unit);
         if (!component.isEmpty()) {
             return Optional.of(setting(type, component));
+        }
+        Optional<String> passed = fields.component(name, type);
+        if (passed.isPresent()) {
+            return passed;
         }
         for (BodyDeclaration<?> member : type.getMembers()) {
             if (member instanceof FieldDeclaration fd) {
@@ -2561,7 +2802,10 @@ final class ExprEvaluator {
                         if (!injected.isEmpty()) {
                             return Optional.of(setting(v, injected));
                         }
-                        noteUnreadField(v, unit);
+                        noteUnreadField(v, unit, at);
+                        if (FieldValues.changeable(v)) {
+                            return fields.value(v, new JavaSources.TypeLocation(null, unit, type), at);
+                        }
                     }
                     if (v.getNameAsString().equals(name) && v.getInitializer().isPresent()) {
                         if (!visiting.add(v)) {
@@ -2617,8 +2861,8 @@ final class ExprEvaluator {
             if (!own || a.findAncestor(TypeDeclaration.class).orElse(null) != type) {
                 continue;
             }
-            Optional<com.github.javaparser.ast.body.CallableDeclaration> at =
-                    a.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class);
+            Optional<CallableDeclaration> at =
+                    a.findAncestor(CallableDeclaration.class);
             if (at.isPresent() && usesOwnVariable(a.getValue(), at.get(), plain, name)) {
                 if (plain && declaresLocal(at.get(), name)) {
                     // 同じ名前のローカル変数への代入。フィールドではない
@@ -2634,7 +2878,7 @@ final class ExprEvaluator {
     }
 
     /** メソッドかコンストラクターに、name の引数かローカル変数があるか */
-    private static boolean declaresLocal(com.github.javaparser.ast.body.CallableDeclaration<?> at, String name) {
+    private static boolean declaresLocal(CallableDeclaration<?> at, String name) {
         return at.getParameters().stream().anyMatch(p -> p.getNameAsString().equals(name))
                 || !at.findAll(VariableDeclarator.class, d -> d.getNameAsString().equals(name)).isEmpty();
     }
@@ -2643,7 +2887,7 @@ final class ExprEvaluator {
      * 式が、メソッドかコンストラクターの引数かローカル変数を値に使うか。plain なら、フィールドと同じ名前のローカル変数
      * への代入かもしれないので、その名前のローカル変数か引数があるときも true
      */
-    private static boolean usesOwnVariable(Expression value, com.github.javaparser.ast.body.CallableDeclaration<?> at,
+    private static boolean usesOwnVariable(Expression value, CallableDeclaration<?> at,
                                            boolean plain, String field) {
         Set<String> own = new java.util.HashSet<>();
         for (Object p : at.getParameters()) {
@@ -2673,10 +2917,10 @@ final class ExprEvaluator {
 
     /** 式 e に書いた名前 name が、評価しているメソッドの引数なら、その引数。違えば null */
     private static Parameter parameterOf(String name, Ctx ctx, Expression e) {
-        if (ctx.method() == null || ctx.method().getBody().isEmpty() || !Declarations.contains(ctx.method(), e)) {
+        if (ctx.method() == null || bodyOf(ctx.method()) == null || !Declarations.contains(ctx.method(), e)) {
             return null;
         }
-        return ctx.method().getParameterByName(name).filter(p -> Declarations.refersTo(e, name, ctx.method())).orElse(null);
+        return parameter(ctx.method(), name).filter(p -> Declarations.refersTo(e, name, ctx.method())).orElse(null);
     }
 
     /** sql += " JOIN roles" のように、メソッドの中で引数に足すか入れ直した文字列も含めた、引数の値 */
@@ -2686,7 +2930,7 @@ final class ExprEvaluator {
         visiting.add(parameter);
         try {
             return changedValue(name, parameter, () -> passed != null ? passed : unchangedParameter(name, ctx, use),
-                    position(ctx.method()), ctx.method().getBody().get(), ctx, use);
+                    position(ctx.method()), bodyOf(ctx.method()), ctx, use);
         } finally {
             visiting.remove(parameter);
             if (passed != null) {
@@ -2697,7 +2941,7 @@ final class ExprEvaluator {
 
     /** 渡した値の分からない引数の値。設定ファイルの値を入れる引数なら、その値 */
     private String unchangedParameter(String name, Ctx ctx, Expression e) {
-        List<String> injected = settings.ofParameter(ctx.method(), name, ctx);
+        List<String> injected = settings.ofParameter((CallableDeclaration<?>) ctx.method(), name, ctx);
         return injected.isEmpty() ? unknown(e) : setting(ctx.method(), injected);
     }
 

@@ -2578,13 +2578,12 @@ public final class CallerFinder {
             return List.of();
         }
         TypeDeclaration<?> type = at.findAncestor(TypeDeclaration.class).orElse(null);
-        MethodDeclaration method = at.findAncestor(MethodDeclaration.class).orElse(null);
         evaluator.takeGuessed();
         evaluator.takeBranched();
         List<String> values;
         try {
             // flag ? NS + ".a" : NS + ".b" は、両方の id を候補にする
-            ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
+            ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, ExprEvaluator.callableOf(at));
             values = evaluator.eachIfBranch(() -> evaluator.eval(arg, ctx));
         } catch (RuntimeException | StackOverflowError | AssertionError e) {
             evaluator.takeGuessed();

@@ -156,7 +156,8 @@ public final class JdbcQueryReader {
             // javax.sql.DataSource だけを import して getConnection() で接続を受けるファイルもある
             if (!(text.contains("java.sql") || text.contains("javax.sql") || text.contains("jdbc")
                     || text.contains("Jdbc") || text.contains("DatabaseClient") || SqlReceivers.mayContain(text)
-                    || ONLY_JDBC.stream().anyMatch(text::contains) || (mayCall(text) || text.contains("super(")) && reaching.test(file))) {
+                    || ONLY_JDBC.stream().anyMatch(text::contains) || MOSTLY_JDBC.stream().anyMatch(text::contains)
+                    || text.contains("execute") && WHOLE_SQL.matcher(text).find() || (mayCall(text) || text.contains("super(")) && reaching.test(file))) {
                 continue;
             }
             Optional<CompilationUnit> unit;
@@ -282,22 +283,86 @@ public final class JdbcQueryReader {
 
     /**
      * 型の分からないものか、ライブラリの型（Liquibase の JdbcConnection、コネクションプールの型など）の変数で、
-     * JDBC と同じ名前のメソッドに SQL を渡しているか。読み込んだフォルダに書いた型なら、そのメソッドの中を読むので含めない
+     * JDBC と同じ名前のメソッドに SQL を渡しているか。読み込んだフォルダに書いた型なら、そのメソッドの中を読むので含めない。
+     * execute は SQL を実行しない型にも多い名前なので、渡した値が SQL の文だと分かるときだけにする
      */
     private boolean unknownConnection(MethodCallExpr call) {
         String name = call.getNameAsString();
-        if (call.getScope().isEmpty() || call.getArguments().isEmpty()
-                || !ONLY_JDBC.contains(name) && !MOSTLY_JDBC.contains(name)) {
-            return false;
-        }
-        Expression scope = call.getScope().get();
-        String written = declarations.receiverTypeName(scope);
-        if (scope instanceof ThisExpr || scope.isSuperExpr() || written != null && !written.isEmpty()
-                && members.projectType(call, written.replaceAll("<.*", "")) != null) {
+        if (call.getArguments().isEmpty() || !ONLY_JDBC.contains(name) && !MOSTLY_JDBC.contains(name) && !name.equals("execute")
+                || !unknownReceiver(call, call.getScope().orElse(null), name, call.getArguments().size())) {
             return false;
         }
         Expression sql = call.getArgument(0);
+        if (name.equals("execute")) {
+            ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(call.findCompilationUnit().orElse(null),
+                    call.findAncestor(TypeDeclaration.class).orElse(null), ExprEvaluator.callableOf(call));
+            return !isNonStringArgument(sql) && value(sql, ctx, WHOLE_SQL);
+        }
         return ONLY_JDBC.contains(name) && !isNonStringArgument(sql) || isStringArgument(sql);
+    }
+
+    /** SQL の文の全体らしい文字列。execute("update") のような、SQL ではない語だけの値を除く */
+    private static final Pattern WHOLE_SQL = Pattern.compile("(?is)\\b(?:select\\b.+?\\bfrom|insert\\s+into|update\\s+\\S+\\s+set|delete\\s+from"
+            + "|merge\\s+into|truncate\\s+table|(?:create|alter|drop)\\s+(?:\\w+\\s+){0,3}(?:table|view|index))\\s+\\S");
+
+    /** 引数の数が args のメソッド name を呼ぶ相手 scope が、型の分からないものか、ライブラリの型か */
+    private boolean unknownReceiver(Expression at, Expression scope, String name, int args) {
+        if (scope == null || scope instanceof ThisExpr || scope.isSuperExpr()) {
+            return inheritsFromLibrary(at, name, args, scope != null && scope.isSuperExpr());
+        }
+        if (scope instanceof MethodCallExpr m && MOCK_CALLS.contains(m.getNameAsString())) {
+            return false;
+        }
+        String written = declarations.receiverTypeName(scope);
+        String full = written == null || written.isEmpty() ? null : members.projectType(at, written.replaceAll("<.*", ""));
+        // ライブラリの接続を継承した自分のクラスの変数では、継承したメソッドを呼ぶ
+        return full == null || type(full).filter(t -> libraryMethod(t, name, args)).isPresent();
+    }
+
+    /** テストで、呼んだことを確かめるか、戻り値を置き換える Mockito のメソッド（verify(jdbc).execute("...")）。SQL を実行しない */
+    private static final Set<String> MOCK_CALLS = Set.of("verify", "when", "should");
+
+    /** ライブラリのクラス（Liquibase の JdbcConnection など）を継承したクラスの中で、受け継いだメソッド name を呼んでいるか */
+    private boolean inheritsFromLibrary(Node at, String name, int args, boolean parent) {
+        for (Node n = at.getParentNode().orElse(null); n != null; n = n.getParentNode().orElse(null)) {
+            if (!(n instanceof TypeDeclaration<?>) && !(n instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o
+                    && o.getAnonymousClassBody().isPresent())) {
+                continue;
+            }
+            if (!parent && !Overrides.methods(n, name, args).isEmpty()) {
+                return false;
+            }
+            List<String> lineage = members.lineage(n);
+            if (lineage.stream().skip(n instanceof TypeDeclaration<?> ? 1 : 0).anyMatch(t -> type(t)
+                    .filter(l -> !Overrides.methods(l.type(), name, args).isEmpty()).isPresent())) {
+                return false;
+            }
+            if (extendsLibrary(n, lineage)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 自分のクラス t が、メソッド name を自分では書かずに、ライブラリのクラスから受け継ぐか */
+    private boolean libraryMethod(JavaSources.TypeLocation t, String name, int args) {
+        List<String> lineage = members.lineage(t.type());
+        return extendsLibrary(t.type(), lineage) && lineage.stream().noneMatch(x -> type(x)
+                .filter(l -> !Overrides.methods(l.type(), name, args).isEmpty()).isPresent());
+    }
+
+    /** 名前から接続か文の型と分かる、ライブラリの型を継承しているか */
+    private boolean extendsLibrary(Node type, List<String> lineage) {
+        return lineage.stream().skip(type instanceof TypeDeclaration<?> ? 1 : 0).anyMatch(t -> !members.isProjectType(t)
+                && LIBRARY_CONNECTION.matcher(simpleName(t)).matches());
+    }
+
+    private static final Pattern LIBRARY_CONNECTION = Pattern.compile(".*(?:Connection|Statement|Conn|Stmt)\\w*");
+
+    private Optional<JavaSources.TypeLocation> type(String full) {
+        int dot = full.lastIndexOf('.');
+        return sources.findType(full.substring(dot + 1), dot < 0 ? "" : full.substring(0, dot))
+                .filter(l -> l.type().getFullyQualifiedName().orElse("").equals(full));
     }
 
     /**
@@ -439,6 +504,9 @@ public final class JdbcQueryReader {
             return false;
         }
         String type = scopeType(ref.getScope());
+        if ((ONLY_JDBC.contains(name) || MOSTLY_JDBC.contains(name)) && (type == null || !KNOWN_TYPES.contains(type))) {
+            return unknownReceiver(ref, ref.getScope(), name, 1);
+        }
         return type != null && (SPRING_METHODS.contains(name) && SPRING_TYPES.contains(type)
                 || Set.of("prepareStatement", "prepareCall", "addBatch").contains(name) && JDBC_TYPES.contains(type)
                 || name.equals("sql") && CLIENT_TYPES.contains(type));
@@ -661,9 +729,8 @@ public final class JdbcQueryReader {
         // 2 つめから先に SQL の文字列があり、どの引数も String でないと分からなければ、可変長の形とする。
         // 値の分からない引数（makeSql() など）も SQL として読み、読めなければ警告に出す
         TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
-        MethodDeclaration method = call.findAncestor(MethodDeclaration.class).orElse(null);
         CompilationUnit unit = call.findCompilationUnit().orElse(null);
-        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, ExprEvaluator.callableOf(call));
         List<Expression> rest = call.getArguments().subList(1, call.getArguments().size());
         boolean sqlAfterFirst = rest.stream().anyMatch(x -> isStringArgument(x)
                 || readable(x, ctx));
@@ -680,7 +747,12 @@ public final class JdbcQueryReader {
 
     /** 値が SQL の文字列だと分かる式か */
     private boolean readable(Expression x, ExprEvaluator.Ctx ctx) {
-        boolean sql = SQL_WORD.matcher(evaluator.eval(x, ctx).trim()).find();
+        return value(x, ctx, SQL_WORD);
+    }
+
+    /** x の値の中に pattern に合う所があるか */
+    private boolean value(Expression x, ExprEvaluator.Ctx ctx, Pattern pattern) {
+        boolean sql = pattern.matcher(evaluator.eval(x, ctx).trim()).find();
         evaluator.takeGuessed();
         evaluator.takeBranched();
         return sql;
@@ -719,6 +791,11 @@ public final class JdbcQueryReader {
         if (name != null) {
             Declarations.Found found = declarations.find(x, name, fieldsOnly);
             String t = found == null ? "" : found.type();
+            Expression init = t.equals(Declarations.VAR_UNKNOWN) ? declarations.varInitializer(x, name) : null;
+            if (init != null && !(init instanceof NameExpr) && isStringArgument(init)) {
+                // var sql = "select ..."
+                return true;
+            }
             return t.isEmpty() || t.equals(Declarations.VAR_UNKNOWN) || varOfTypeVariable(x, name) ? null
                     : t.equals("String") || t.equals("java.lang.String");
         }
@@ -805,7 +882,7 @@ public final class JdbcQueryReader {
             return;
         }
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, call.findAncestor(TypeDeclaration.class).orElse(null),
-                call.findAncestor(MethodDeclaration.class).orElse(null));
+                ExprEvaluator.callableOf(call));
         readSql(file, lines, unit, call, owner, bound -> evaluator.evalBound(arg, ctx, bound).trim(), idSuffix, procedure,
                 null, out, unreadable);
     }
@@ -862,6 +939,9 @@ public final class JdbcQueryReader {
         }
         List<String> notes = new ArrayList<>();
         notes.add((runner == null ? owner : runner.label() + " に渡し、" + runner.place() + " で " + owner) + (procedure ? " に渡した名前のストアドプロシージャを呼びます。" : " に渡した SQL です。"));
+        if (runner != null && runner.maybe()) {
+            notes.add(PassedSql.MAYBE_NOTE);
+        }
         if (procedure || owner.startsWith("Spring の ")) {
             notes.add("SQL を渡した所と、作ったオブジェクトの execute や update などを呼ぶ所を、呼び出し元にしています。型の分からない変数で呼ぶ所は、呼び出し元に出ません。");
         }
@@ -920,7 +1000,8 @@ public final class JdbcQueryReader {
             type = c.getType().asString();
         } else if (e instanceof NameExpr n) {
             Declarations.Found found = declarations.find(n, n.getNameAsString(), false);
-            type = found == null ? null : found.type();
+            // 初期値から型の決まらない var（var sql = "..."、var sql = make()）は、文字列かもしれないので SQL として読む
+            type = found == null || found.type().equals(Declarations.VAR_UNKNOWN) ? null : found.type();
         }
         if (type == null || type.isEmpty()) {
             return false;
@@ -1077,7 +1158,7 @@ public final class JdbcQueryReader {
 
     private static ExprEvaluator.Ctx ctx(Expression e, CompilationUnit unit) {
         return new ExprEvaluator.Ctx(unit, e.findAncestor(TypeDeclaration.class).orElse(null),
-                e.findAncestor(com.github.javaparser.ast.body.MethodDeclaration.class).orElse(null));
+                ExprEvaluator.callableOf(e));
     }
 
     /** 設定のメソッドに渡した名前。if と else などで値が分かれるときは、それぞれの値 */

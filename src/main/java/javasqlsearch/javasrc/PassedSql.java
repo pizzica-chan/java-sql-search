@@ -52,8 +52,16 @@ final class PassedSql {
      * @param sql    実行する SQL の値の読み方
      * @param by     SQL を実行する呼び出しについて、読む側が覚えておくもの
      * @param part   SQL の一部だけを引数で受け取るときの、その SQL の文。SQL の全体を受け取るなら null
+     * @param maybe  呼ぶ変数が、渡した SQL を実行しないメソッドでオーバーライドしたクラスのオブジェクトかもしれないか
      */
-    record Runner(String owner, String place, MethodDeclaration method, Value sql, Object by, Part part) {
+    record Runner(String owner, String place, MethodDeclaration method, Value sql, Object by, Part part, boolean maybe) {
+        Runner(String owner, String place, MethodDeclaration method, Value sql, Object by, Part part) {
+            this(owner, place, method, sql, by, part, false);
+        }
+
+        Runner asMaybe() {
+            return new Runner(owner, place, method, sql, by, part, true);
+        }
 
         /** 「BaseDao.find」の形の名前 */
         String label() {
@@ -83,6 +91,9 @@ final class PassedSql {
             return sqls.size() > MAX_SQLS;
         }
     }
+
+    /** 渡した SQL を実行しないメソッドが動くかもしれない所の注意（{@link Runner#maybe}） */
+    static final String MAYBE_NOTE = "渡した先のメソッドは、子クラスか実装したクラスによって、受け取った SQL を実行しないことがあります。";
 
     /** 呼び出し元が渡す値を入れた SQL を足した文の注意 */
     static String note(Part part) {
@@ -251,7 +262,7 @@ final class PassedSql {
                     continue;
                 }
                 for (Runner r : called) {
-                    found.add(r);
+                    found.add(new Runner(r.owner(), r.place(), r.method(), r.sql(), r.by(), r.part()));
                     if (r.part() != null) {
                         collect(file, call, passed(unit, call, r), r.part());
                     } else {
@@ -267,7 +278,7 @@ final class PassedSql {
     /** call で渡した値を引数に入れて、r の実行する SQL を読む読み方 */
     private Value passed(CompilationUnit unit, MethodCallExpr call, Runner r) {
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, call.findAncestor(TypeDeclaration.class).orElse(null),
-                call.findAncestor(MethodDeclaration.class).orElse(null));
+                ExprEvaluator.callableOf(call));
         return bound -> {
             Map<String, String> values = new HashMap<>();
             List<Parameter> parameters = r.method().getParameters();
@@ -284,11 +295,12 @@ final class PassedSql {
         if (scope == null || scope instanceof ThisExpr || scope instanceof SuperExpr) {
             for (Node n = call.getParentNode().orElse(null); n != null; n = n.getParentNode().orElse(null)) {
                 if (n instanceof TypeDeclaration<?> || n instanceof ObjectCreationExpr o && o.getAnonymousClassBody().isPresent()) {
-                    List<String> lineage = members.lineage(n);
                     boolean parentOnly = scope instanceof SuperExpr;
-                    List<Runner> own = nearest(call, candidates, parentOnly ? lineage.subList(1, lineage.size()) : lineage);
+                    List<String> all = members.lineage(n);
+                    List<String> lineage = parentOnly ? all.subList(1, all.size()) : all;
+                    List<Runner> own = nearest(call, candidates, lineage);
                     if (!own.isEmpty()) {
-                        return own;
+                        return moving(call, candidates, own, lineage, parentOnly);
                     }
                 }
             }
@@ -306,12 +318,74 @@ final class PassedSql {
             return type == null || type.isEmpty() || type.equals(Declarations.VAR_UNKNOWN) ? null : List.of();
         }
         List<Runner> own = nearest(call, candidates, members.lineage(full));
-        if (!own.isEmpty()) {
-            return own;
+        return moving(call, candidates, own, members.lineage(full), scope instanceof ObjectCreationExpr);
+    }
+
+    /**
+     * lineage のはじめの型の変数か this で call を呼んだときに、実際に動くメソッド。own は、その型か親クラスに書いたもので、
+     * もっと近い型でオーバーライドしていれば動かない。exact でなければ、子クラスと実装したクラスのメソッドも動く
+     */
+    private List<Runner> moving(MethodCallExpr call, List<Runner> candidates, List<Runner> own, List<String> lineage,
+                                boolean exact) {
+        String declared = lineage.get(0);
+        Set<Runner> out = new java.util.LinkedHashSet<>(own.stream().filter(r -> !overridden(r, lineage)).toList());
+        if (exact) {
+            return List.copyOf(out);
         }
-        // インターフェースか親クラスの型の変数で呼ぶと、それを実装したクラスのメソッドが動く
-        String declared = full;
-        return overloads(call, candidates.stream().filter(r -> members.lineage(r.owner()).contains(declared)).toList());
+        out.addAll(overloads(call, candidates.stream().filter(r -> !r.owner().equals(declared)
+                && members.lineage(r.owner()).contains(declared)).toList()));
+        return out.stream().anyMatch(r -> mayNotRun(r, declared, call, candidates))
+                ? out.stream().map(Runner::asMaybe).toList() : List.copyOf(out);
+    }
+
+    /** r のメソッドを、lineage の中の r より近い型でオーバーライドしているか */
+    private boolean overridden(Runner r, List<String> lineage) {
+        for (String t : lineage) {
+            if (t.equals(r.owner())) {
+                return false;
+            }
+            if (type(t).stream().flatMap(l -> l.type().getMethodsByName(r.method().getNameAsString()).stream())
+                    .anyMatch(m -> m.getBody().isPresent() && Overrides.overrides(members, m, r.method()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 型 declared の変数で r を呼んだときに、渡した SQL を実行しないメソッドが動くこともあるか */
+    private boolean mayNotRun(Runner r, String declared, MethodCallExpr call, List<Runner> candidates) {
+        // 親クラスかインターフェースで宣言した、呼び出しの見えるメソッド
+        JavaSources.TypeLocation base = members.lineage(declared).stream().map(t -> type(t).orElse(null))
+                .filter(java.util.Objects::nonNull).filter(t -> t.type().getMethodsByName(r.method().getNameAsString()).stream()
+                        .anyMatch(m -> MemberTypes.accepts(m, call.getArguments().size()))).findFirst().orElse(null);
+        if (base == null || base.file() == null) {
+            return false;
+        }
+        String owner = base.type().getFullyQualifiedName().orElse("");
+        return base.type().getMethodsByName(r.method().getNameAsString()).stream()
+                .filter(m -> MemberTypes.accepts(m, call.getArguments().size()))
+                .anyMatch(m -> overriders.computeIfAbsent(owner + "#" + m.getSignature() + "#" + declared, k -> Overrides.find(sources, base.file(), owner, m)
+                        .stream().filter(o -> members.lineage(o.body()).contains(declared) && o.method().findFirst(SuperExpr.class).isEmpty())
+                        .map(PassedSql::where).collect(Collectors.toSet())).stream()
+                        .anyMatch(o -> candidates.stream().noneMatch(c -> where(c.method()).equals(o))));
+    }
+
+    /** 型とメソッドから、オーバーライドしたメソッドを書いた所。super のメソッドを呼ぶものは含まない */
+    private final Map<String, Set<String>> overriders = new HashMap<>();
+
+    private static String where(Overrides.Found o) {
+        return where(o.method());
+    }
+
+    private static String where(MethodDeclaration m) {
+        return m.findAncestor(TypeDeclaration.class).flatMap(t -> ((TypeDeclaration<?>) t).getFullyQualifiedName()).orElse("")
+                + m.getBegin().map(Object::toString).orElse("");
+    }
+
+    private java.util.Optional<JavaSources.TypeLocation> type(String full) {
+        int dot = full.lastIndexOf('.');
+        return sources.findType(full.substring(dot + 1), dot < 0 ? "" : full.substring(0, dot))
+                .filter(l -> l.type().getFullyQualifiedName().orElse("").equals(full));
     }
 
     /** lineage の型に書いたもののうち、いちばん近い型のもの */
