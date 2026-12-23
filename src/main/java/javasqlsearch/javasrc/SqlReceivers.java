@@ -16,20 +16,26 @@ import java.util.stream.Stream;
  * JdbcTemplate のほかの、SQL の文字列を受け取るライブラリの型。
  *
  * <ul>
- *   <li>Spring の org.springframework.jdbc.object の MappingSqlQuery、SqlUpdate など（コンストラクターと setSql）</li>
+ *   <li>Spring の org.springframework.jdbc.object の MappingSqlQuery、SqlUpdate、StoredProcedure など（コンストラクターと setSql）</li>
  *   <li>Spring Batch の JdbcCursorItemReader と JdbcBatchItemWriter（setSql と、Builder の sql）</li>
  *   <li>Apache Commons DbUtils の QueryRunner（query、update など）</li>
  * </ul>
  */
 final class SqlReceivers {
 
-    /** SQL を受け取っている所。owner は文の注意に書く呼び名 */
-    record Found(Expression sql, String owner) {
+    /** SQL を受け取っている所。owner は文の注意に書く呼び名、procedure はストアドプロシージャの名前を受け取る型か */
+    record Found(Expression sql, String owner, boolean procedure) {
+        Found(Expression sql, String owner) {
+            this(sql, owner, false);
+        }
     }
 
     /** コンストラクターの 2 つめに SQL を受け取る型 */
     private static final Set<String> SQL_OBJECTS = Set.of("MappingSqlQuery", "MappingSqlQueryWithParameters",
-            "UpdatableSqlQuery", "SqlQuery", "GenericSqlQuery", "SqlUpdate", "BatchSqlUpdate", "SqlFunction");
+            "UpdatableSqlQuery", "SqlQuery", "GenericSqlQuery", "SqlUpdate", "BatchSqlUpdate", "SqlFunction",
+            "StoredProcedure", "GenericStoredProcedure", "SqlCall");
+    /** SQL_OBJECTS のうち、SQL の代わりにストアドプロシージャの名前を受け取る型 */
+    private static final Set<String> PROCEDURES = Set.of("StoredProcedure", "GenericStoredProcedure", "SqlCall");
     /** setSql で SQL を受け取る Spring Batch の型と、sql で受け取るその Builder */
     private static final Set<String> BATCH = Set.of("JdbcCursorItemReader", "JdbcBatchItemWriter");
     private static final Set<String> BATCH_BUILDERS = Set.of("JdbcCursorItemReaderBuilder", "JdbcBatchItemWriterBuilder");
@@ -69,11 +75,11 @@ final class SqlReceivers {
     Found find(Node node, CompilationUnit unit) {
         if (node instanceof ObjectCreationExpr o && o.getArguments().size() > 1
                 && SQL_OBJECTS.contains(o.getType().getNameAsString())) {
-            return new Found(o.getArgument(1), "Spring の " + o.getType().getNameAsString());
+            return sqlObject(o.getArgument(1), o.getType().getNameAsString(), "");
         }
         if (node instanceof ExplicitConstructorInvocationStmt s && !s.isThis() && s.getArguments().size() > 1) {
             String parent = parentOf.apply(s, SQL_OBJECTS);
-            return parent == null ? null : new Found(s.getArgument(1), "Spring の " + parent);
+            return parent == null ? null : sqlObject(s.getArgument(1), parent, "");
         }
         if (!(node instanceof MethodCallExpr m) || m.getArguments().isEmpty()) {
             return null;
@@ -82,7 +88,7 @@ final class SqlReceivers {
         if (name.equals("setSql") && m.getArguments().size() == 1) {
             String type = m.getScope().isEmpty() || m.getScope().get().isThisExpr() || m.getScope().get().isSuperExpr()
                     ? parentOf.apply(m, OWN_SQL) : typeOf.apply(m.getScope().get());
-            return type == null ? null : SQL_OBJECTS.contains(type) ? new Found(m.getArgument(0), "Spring の " + type + " の setSql")
+            return type == null ? null : SQL_OBJECTS.contains(type) ? sqlObject(m.getArgument(0), type, " の setSql")
                     : BATCH.contains(type) ? new Found(m.getArgument(0), "Spring Batch の " + type + " の setSql") : null;
         }
         if (name.equals("sql") && m.getScope().isPresent()) {
@@ -102,6 +108,10 @@ final class SqlReceivers {
             return new Found(m.getArgument(connection ? 1 : 0), "Commons DbUtils の QueryRunner の " + name);
         }
         return null;
+    }
+
+    private static Found sqlObject(Expression sql, String type, String method) {
+        return new Found(sql, "Spring の " + type + method, PROCEDURES.contains(type));
     }
 
     /** Builder のメソッドを続けて呼んだ式の、はじめの new の型か、変数の型。Spring Batch の Builder でなければ null */

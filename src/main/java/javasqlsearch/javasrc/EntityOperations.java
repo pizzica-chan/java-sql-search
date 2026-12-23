@@ -157,7 +157,7 @@ final class EntityOperations {
                 // em.unwrap(Session.class).saveOrUpdate(...)
                 return known(c.getType().asString(), unit, scope);
             }
-            String type = declarations.expressionTypeName(m);
+            String type = declarations.receiverTypeName(m);
             if (type != null && !type.isEmpty()) {
                 return known(type, unit, scope);
             }

@@ -162,6 +162,50 @@ class InheritedFieldsTest {
         assertEquals(List.of("persist1 users(C)"), statements());
     }
 
+    /** DI コンテナーなどに型のクラスを渡して受け取る */
+    @Test
+    void lookedUpByClass() throws Exception {
+        write("d/Entities.java", ENTITIES);
+        write("d/Use.java", """
+                package d;
+                import jakarta.persistence.EntityManager;
+                import org.springframework.context.ApplicationContext;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                class Use {
+                    ApplicationContext ctx;
+                    void bean1(User u) { ctx.getBean(EntityManager.class).persist(u); }
+                    void bean2(User u) { ctx.getBean("em", EntityManager.class).persist(u); }
+                    void bean3() { ctx.getBean(JdbcTemplate.class).update("UPDATE t1 SET a = 1"); }
+                    void bean4(User u) { ctx.getBeanProvider(EntityManager.class).getObject().persist(u); }
+                    void bean5(User u) { ctx.<EntityManager>getBean("em").persist(u); }
+                    void other(User u) { ctx.getBean(java.util.Set.class).remove(u); }
+                }
+                """);
+        assertEquals(List.of("bean1 users(C)", "bean2 users(C)", "bean3 t1(U)", "bean4 users(C)", "bean5 users(C)"), statements());
+    }
+
+    /** リスト、配列、Map に入れた JdbcTemplate */
+    @Test
+    void elementsOfContainers() throws Exception {
+        write("d/Use.java", """
+                package d;
+                import java.util.*;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                class Use {
+                    List<JdbcTemplate> list;
+                    JdbcTemplate[] array;
+                    Map<String, JdbcTemplate> map;
+                    Map<String, List<JdbcTemplate>> nested;
+                    void list1() { list.get(0).update("UPDATE t1 SET a = 1"); }
+                    void array1() { array[0].update("UPDATE t2 SET a = 1"); }
+                    void map1(String key) { map.get(key).update("UPDATE t3 SET a = 1"); }
+                    void map2(String key) { map.getOrDefault(key, null).update("UPDATE t4 SET a = 1"); }
+                    void nested1(String key) { nested.get(key).get(0).update("UPDATE t5 SET a = 1"); }
+                }
+                """);
+        assertEquals(List.of("array1 t2(U)", "list1 t1(U)", "map1 t3(U)", "map2 t4(U)", "nested1 t5(U)"), statements());
+    }
+
     /** 条件演算子や代入で渡す値が分かれるときは、候補のエンティティをすべて読む */
     @Test
     void severalEntities() throws Exception {

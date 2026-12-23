@@ -85,6 +85,9 @@ public final class JdbcQueryReader {
             "(?i)^\\s*\\(?\\s*(select|insert|update|delete|merge|replace|with|call|\\{\\s*(\\?\\s*=\\s*)?call|"
                     + "truncate|create|alter|drop)\\b");
 
+    /** ストアドプロシージャの名前（スキーマとパッケージを含む） */
+    private static final Pattern PROCEDURE_NAME = Pattern.compile("[\\w$#@\"\\[\\]]+(?:\\.[\\w$#@\"\\[\\]]+){0,3}");
+
     /** テーブルを使わない、接続の設定やトランザクションの文 */
     private static final Pattern SESSION_WORD = Pattern.compile(
             "(?i)^\\s*(set|reset|show|begin|start\\s+transaction|commit|rollback|savepoint|release|use|pragma|discard|"
@@ -149,7 +152,7 @@ public final class JdbcQueryReader {
             // javax.sql.DataSource だけを import して getConnection() で接続を受けるファイルもある
             if (!(text.contains("java.sql") || text.contains("javax.sql") || text.contains("jdbc")
                     || text.contains("Jdbc") || text.contains("DatabaseClient") || SqlReceivers.mayContain(text)
-                    || mayCall(text) && reaching.test(file))) {
+                    || (mayCall(text) || text.contains("super(")) && reaching.test(file))) {
                 continue;
             }
             Optional<CompilationUnit> unit;
@@ -279,7 +282,7 @@ public final class JdbcQueryReader {
             try {
                 SqlReceivers.Found found = receivers.find(node, unit);
                 if (found != null) {
-                    readSql(file, lines, unit, node, found.owner(), found.sql(), "", out, unreadable);
+                    readSql(file, lines, unit, node, found.owner(), found.sql(), "", found.procedure(), out, unreadable);
                 }
             } catch (RuntimeException | StackOverflowError e) {
                 unreadable.add(sources.relative(file) + ":" + node.getBegin().map(p -> p.line).orElse(0));
@@ -290,7 +293,7 @@ public final class JdbcQueryReader {
     /** 変数と式の型の単純名。JdbcTemplate などのほかの型も返す。分からなければ null */
     private String receiverType(Expression e) {
         String type = e instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o ? o.getType().getNameAsString()
-                : declarations.expressionTypeName(e);
+                : declarations.receiverTypeName(e);
         if (type == null || type.isEmpty()) {
             return null;
         }
@@ -352,7 +355,7 @@ public final class JdbcQueryReader {
         } else if (scope instanceof MethodCallExpr m && m.getArguments().isEmpty()) {
             String declared = m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr ? getterType(m) : null;
             if (declared == null) {
-                declared = declarations.expressionTypeName(m);
+                declared = declarations.receiverTypeName(m);
             }
             if (declared != null && !declared.isEmpty()) {
                 return springType(scope, declared);
@@ -365,7 +368,9 @@ public final class JdbcQueryReader {
             String declared = declarations.expressionTypeName(f);
             return declared != null ? springType(scope, declared) : typeByName(f.getNameAsString());
         } else {
-            return null;
+            // templates.get("main")、templates[0]、ctx.getBean(JdbcTemplate.class) など
+            String declared = declarations.receiverTypeName(scope);
+            return declared == null || declared.isEmpty() ? null : springType(scope, declared);
         }
         Declarations.Found found = declarations.find(scope, name, fieldsOnly);
         if (found == null) {
@@ -656,6 +661,12 @@ public final class JdbcQueryReader {
 
     private void readSql(Path file, String[] lines, CompilationUnit unit, Node call, String owner,
                          Expression arg, String idSuffix, List<ResolvedStatement> out, List<String> unreadable) {
+        readSql(file, lines, unit, call, owner, arg, idSuffix, false, out, unreadable);
+    }
+
+    /** @param procedure arg が、SQL ではなくストアドプロシージャの名前かもしれないか */
+    private void readSql(Path file, String[] lines, CompilationUnit unit, Node call, String owner, Expression arg,
+                         String idSuffix, boolean procedure, List<ResolvedStatement> out, List<String> unreadable) {
         if (arg instanceof LambdaExpr || arg instanceof com.github.javaparser.ast.expr.MethodReferenceExpr
                 || arg instanceof com.github.javaparser.ast.expr.ObjectCreationExpr) {
             // JdbcTemplate の update(PreparedStatementCreator) や execute(ConnectionCallback) に渡したコールバック。
@@ -675,6 +686,9 @@ public final class JdbcQueryReader {
         List<String> values = new ArrayList<>(evaluator.eachIfBranch(() -> evaluator.eval(arg, ctx).trim()));
         boolean guessed = evaluator.takeGuessed();
         boolean branched = evaluator.takeBranched();
+        if (procedure) {
+            values.replaceAll(v -> PROCEDURE_NAME.matcher(v).matches() ? "{call " + v + "}" : v);
+        }
         if (!guessed && values.stream().allMatch(v -> SESSION_WORD.matcher(v).find())) {
             // SET search_path TO public や COMMIT のような、テーブルを使わない文
             return;
@@ -685,7 +699,10 @@ public final class JdbcQueryReader {
             return;
         }
         List<String> notes = new ArrayList<>();
-        notes.add(owner + " に渡した SQL です。");
+        notes.add(owner + (procedure ? " に渡した名前のストアドプロシージャを呼びます。" : " に渡した SQL です。"));
+        if (procedure || owner.startsWith("Spring の ")) {
+            notes.add("SQL を渡した所を呼び出し元にしています。作ったオブジェクトの execute などを呼ぶ所は、呼び出し元に出ません。");
+        }
         if (guessed) {
             notes.add("SQL の文字列に、ソースから値が決まらない部分があります。その部分は ${式} の形で残しました。");
         }

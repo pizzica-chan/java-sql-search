@@ -1494,3 +1494,16 @@
   - 入れ子の `if` を 70 段並べた Provider の読み込みに、書き方によって 10 秒ほどかかった。JavaParser の `isAncestorOf` は中の構文木をすべて調べるので、親をたどる `Declarations.contains` に替え、分かれ道の側ごとに同じ計算をしないようにした。試した 20 通りの書き方では、いちばん遅いもので約 2 秒になった。レビューにある 17.6 秒の書き方そのものは手元に無く、確かめていない
   - 比べた 7 つのプロジェクトでは、Broadleaf Commerce の注意の言い回しのほかは変わらなかった。読み込みの時間は、芋道（約 91 秒）では変わらず、JPA を使う Broadleaf Commerce と OpenMRS では、調べるファイルが増えるので 2 秒ほど延びた（14.7 秒から 16.9 秒、9.1 秒から 11.6 秒）
   - 直さないもの: ほかのオブジェクトのフィールドの `SimpleJdbcInsert`（`other.insert.execute(...)`）。テーブルの名前が分からない呼び出しとして警告に出す
+
+## 2026-12-23 ほかのクラスから受け取る形の検証への対応（01c632e のあと）
+
+- 観点: 外部の検証で見つかった、何も出ない書き方 3 つと、継承の子のテーブルが検索に入らないことが、今のコードにも当てはまるか。同じ原因の漏れがほかの書き方に無いか
+- 範囲: `Declarations`、`EntityOperations`、`JdbcQueryReader`、`SqlReceivers`、`SpringDataMethods`。`EntityManager` と `JdbcTemplate` の受け取り方を 40 種類ほど書いて読んだ。Broadleaf Commerce、OpenMRS、shopizer、samples、ruoyi-vue-plus、芋道などの 7 つのプロジェクトで、直す前と結果を比べた。画面は変えていないので対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 4 件とも当てはまったので直した（`InheritedFieldsTest`、`SqlLibrariesTest`、`JpaJoinedInheritanceTest`）
+  - `ctx.getBean(EntityManager.class).persist(user)` のように、型を渡して受け取った値をすぐに使う形が、何も出なかった。変数に入れてから使う形だけを読んでいた。`getBeanProvider(...).getObject()` と `ctx.<EntityManager>getBean("em")` も読む
+  - リスト、配列、Map から取り出した `JdbcTemplate` をすぐに使う形（`templates.get(key).update(...)`）が、何も出なかった
+  - Spring の `StoredProcedure` と `SqlCall` を読んでいなかった。渡した名前のプロシージャを呼ぶ文にする。確かめる途中で、`SqlUpdate` なども含めて、ほかのファイルの親クラスを通して継承したクラスのコンストラクターの `super(ds, "...")` が漏れることがあると分かり、一緒に直した
+  - 親のエンティティの型で `persist` や `save` をするとき、`JOINED` の子のテーブルは注意に出すだけだった。1 つのテーブルにまとめる継承では、子だけにある列が注意も無く抜けていた。どちらも子のエンティティの SQL を足す
+  - 比べた 7 つのプロジェクトでは、Broadleaf Commerce の 8 件の推定した SQL か注意が変わっただけで（文のテーブルと列は同じ）、読み込みの時間もほぼ同じだった
+  - 直さないもの: `SqlUpdate` や `StoredProcedure` のオブジェクトの `execute` や `update` を呼ぶ所を、呼び出し元に出すこと。出ないことを文の注意に書く

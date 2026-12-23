@@ -66,6 +66,31 @@ class JpaJoinedInheritanceTest {
                 && columns.contains("savings_detail.memo"), columns);
     }
 
+    /** 親のエンティティの型で渡しても、子のエンティティかもしれないので、子のテーブルと、子だけにある列も入れる */
+    @Test
+    void savingWithParentType() throws Exception {
+        write("d/Entities.java", """
+                package d;
+                import jakarta.persistence.*;
+                @Entity @Table(name = "animals") @Inheritance(strategy = InheritanceType.JOINED)
+                class Animal { @Id Long id; String name; }
+                @Entity @Table(name = "dogs") class Dog extends Animal { String breed; }
+                @Entity @Table(name = "payments") class Payment { @Id Long id; }
+                @Entity class CardPayment extends Payment { @Column(name = "card_no") String cardNo; }
+                class Dao {
+                    EntityManager em;
+                    void joined(Animal a) { em.persist(a); }
+                    void single(Payment p) { em.merge(p); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        SqlStatement joined = r.statements().stream().filter(s -> s.id().startsWith("joined@")).findFirst().orElseThrow();
+        assertEquals("animals(C), dogs(C)", joined.tables());
+        assertTrue(joined.analysis().columnsLabel().contains("dogs.breed(SET)"), joined.analysis().columnsLabel());
+        SqlStatement single = r.statements().stream().filter(s -> s.id().startsWith("single@")).findFirst().orElseThrow();
+        assertTrue(single.analysis().columnsLabel().contains("payments.card_no(SET)"), single.analysis().columnsLabel());
+    }
+
     @Test
     void inheritedMethodsAndDerivedQueries() throws Exception {
         write("d/Animal.java", """

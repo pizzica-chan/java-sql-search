@@ -49,6 +49,28 @@ class SqlLibrariesTest {
         assertTrue(r.warnings().stream().noneMatch(w -> w.contains("SQL を読まないライブラリ")), r.warnings()::toString);
     }
 
+    /** StoredProcedure と SqlCall は、SQL の代わりにプロシージャの名前を受け取る */
+    @Test
+    void readsStoredProcedureObjects() throws Exception {
+        write("Procs.java", """
+                package d;
+                import javax.sql.DataSource;
+                import org.springframework.jdbc.object.*;
+                class First extends StoredProcedure { First(DataSource ds) { super(ds, "pkg.proc1"); } }
+                class Second extends StoredProcedure { Second(DataSource ds) { setDataSource(ds); setSql("proc2"); } }
+                class Third extends SqlCall { Third(DataSource ds) { super(ds, "{call proc3(?)}"); } }
+                class Base extends StoredProcedure { Base(DataSource ds, String name) { super(ds, name); } }
+                """);
+        // 子クラスのファイルには、ライブラリの名前も SQL を渡すメソッドの名前も無い
+        write("Fourth.java", "package d;\nclass Fourth extends Base { Fourth(javax.sql.DataSource ds) { super(ds, \"proc4\"); } }\n");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals(List.of("{call pkg.proc1}", "{call proc2}", "{call proc3(?)}", "{call proc4}"),
+                r.statements().stream().map(s -> s.plainSql().trim()).sorted().toList());
+        // 名前を引数で受け取る Base は、警告に出す
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("合わせて 1 か所") && w.contains("Procs.java:7")),
+                r.warnings()::toString);
+    }
+
     @Test
     void readsHibernateTemplate() throws Exception {
         write("UserDao.java", """

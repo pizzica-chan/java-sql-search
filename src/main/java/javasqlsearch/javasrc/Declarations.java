@@ -1325,6 +1325,38 @@ final class Declarations {
         return t == null ? null : t instanceof ClassOrInterfaceType ? typeName(t) : t.asString();
     }
 
+    /** 引数に渡したクラスの値を包んだ入れ物から、その値を取り出すメソッド（getBeanProvider(X.class).getObject() など） */
+    private static final Set<String> UNWRAPPERS = Set.of("get", "getObject", "getIfAvailable", "getIfUnique", "getInstance",
+            "orElse", "orElseGet", "orElseThrow", "join");
+
+    /**
+     * 呼んだ式の型の名前。宣言から決まらなければ、渡したクラスの型とする（ctx.getBean(EntityManager.class)、
+     * injector.getInstance(JdbcTemplate.class)）。宣言の見えないメソッドが別の型を返すこともあるので、SQL を実行する型か
+     * どうかを見る所だけで使う。分からなければ null
+     */
+    String receiverTypeName(Expression e) {
+        String type = expressionTypeName(e);
+        if (type != null && !type.isEmpty()) {
+            return type;
+        }
+        while (e instanceof EnclosedExpr en) {
+            e = en.getInner();
+        }
+        if (!(e instanceof MethodCallExpr m)) {
+            return type;
+        }
+        for (Expression a : m.getArguments()) {
+            if (a instanceof ClassExpr c) {
+                return typeName(c.getType());
+            }
+        }
+        // ctx.<EntityManager>getBean("em")
+        if (m.getTypeArguments().isPresent() && m.getTypeArguments().get().size() == 1) {
+            return typeName(m.getTypeArguments().get().get(0));
+        }
+        return m.getScope().isPresent() && UNWRAPPERS.contains(m.getNameAsString()) ? receiverTypeName(m.getScope().get()) : type;
+    }
+
     /** Class&lt;User&gt; と Class&lt;? extends User&gt; の型の式なら User。型引数から決まらなければ null */
     String classArgumentName(Expression e) {
         List<Type> args = typeArguments(exprType(e));

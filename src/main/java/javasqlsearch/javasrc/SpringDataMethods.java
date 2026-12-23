@@ -186,10 +186,6 @@ public final class SpringDataMethods {
                 joinTables(e, entities, sqls, notes, true);
                 notes.add("Spring Data JPA の save は、新しいエンティティなら INSERT を、そうでなければ UPDATE を実行します。"
                         + "その前に主キーで SELECT することもあります。cascade を書いた関連のエンティティの書き込みは入っていません。");
-                if (!children.isEmpty()) {
-                    notes.add("子のエンティティを渡すと、子のテーブル（" + String.join("、", children)
-                            + "）にも書き込みます。このテーブルへの書き込みは入っていません。");
-                }
             }
             case "findById", "getOne", "getById", "getReferenceById" -> {
                 sqls.add(select + " WHERE " + byIdAliased);
@@ -289,7 +285,8 @@ public final class SpringDataMethods {
             sqls.clear();
         }
         // 継承の TABLE_PER_CLASS の親のエンティティは、子のテーブルでも同じことをする（保存では、渡した子のテーブルに入れる）
-        for (JpaEntities.Entity child : entities.unionEntities(e)) {
+        // 保存では、JOINED の子のテーブルと、1 つのテーブルにまとめる継承の子だけにある列にも書き込む
+        for (JpaEntities.Entity child : method.startsWith("save") ? entities.descendants(e) : entities.unionEntities(e)) {
             Query q = query(method, child, entities, interfaces, store);
             if (q != null) {
                 q.sqls().stream().filter(sql -> !sqls.contains(sql)).forEach(sqls::add);
@@ -319,7 +316,10 @@ public final class SpringDataMethods {
         }
         Set<String> own = new java.util.HashSet<>(entities.otherTables(e).keySet());
         own.add(e.table());
-        entities.unionEntities(e).forEach(child -> own.add(child.table()));
+        for (JpaEntities.Entity child : entities.descendants(e)) {
+            own.add(child.table());
+            own.addAll(entities.otherTables(child).keySet());
+        }
         List<String> sqls = new ArrayList<>();
         for (String sql : base.sqls()) {
             String[] words = sql.split("\\s+", 4);
