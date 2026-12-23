@@ -700,6 +700,12 @@ Maven と JDK 17 以降が必要です。`build.bat` は `start.bat` と同じ�
 | `src/main/resources/web` | 画面の HTML、CSS、JavaScript |
 | `src/dist` | 配布する `start.bat`、`cli.bat`、`stop.bat` |
 
-SQL の構文解析には [JSqlParser](https://github.com/JSQLParser/JSqlParser)、Java のソースの解析には [JavaParser](https://javaparser.org/) を使います。どちらも Apache License 2.0 で使い、ライセンスの文書を jar の `META-INF/licenses` に入れています。
+SQL の構文解析には [JSqlParser](https://github.com/JSQLParser/JSqlParser)、Java のソースの解析には [JavaParser](https://javaparser.org/) を使います。
 
 改修するときのルールは [CONTRIBUTING.md](CONTRIBUTING.md) にあります。
+
+## ライセンス
+
+Copyright 2026 pizzica-chan
+
+このツールは [Apache License 2.0](LICENSE) で公開しています。jar に含める JSqlParser と JavaParser も Apache License 2.0 で使い、ライセンスの文書を jar の `META-INF/licenses` に入れています。
