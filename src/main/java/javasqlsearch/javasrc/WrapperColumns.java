@@ -675,7 +675,7 @@ public final class WrapperColumns {
         private boolean inDeferred(Node n, Node declared, Node in) {
             for (Node p = n.getParentNode().orElse(null); p != null && p != in; p = p.getParentNode().orElse(null)) {
                 if ((p instanceof LambdaExpr || p instanceof ObjectCreationExpr o && o.getAnonymousClassBody().isPresent())
-                        && (declared == null || !p.isAncestorOf(declared))) {
+                        && (declared == null || !Declarations.contains(p, declared))) {
                     return true;
                 }
             }
@@ -689,8 +689,8 @@ public final class WrapperColumns {
                 Node block = a.getParentNode().flatMap(Node::getParentNode).orElse(null);
                 if (a.getTarget().toString().equals(name) && a.getOperator() == AssignExpr.Operator.ASSIGN
                         && !name.equals(rootName(a.getValue())) && !uses(a.getValue(), name)
-                        && block instanceof com.github.javaparser.ast.stmt.BlockStmt && block.isAncestorOf(until)
-                        && !a.isAncestorOf(until) && before(a, until) && (last == null || before(last, a))) {
+                        && block instanceof com.github.javaparser.ast.stmt.BlockStmt && Declarations.contains(block, until)
+                        && !Declarations.contains(a, until) && before(a, until) && (last == null || before(last, a))) {
                     last = a;
                 }
             }

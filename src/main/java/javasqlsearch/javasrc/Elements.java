@@ -9,12 +9,18 @@ import com.github.javaparser.ast.expr.ArrayAccessExpr;
 import com.github.javaparser.ast.expr.ArrayCreationExpr;
 import com.github.javaparser.ast.expr.ArrayInitializerExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
+import com.github.javaparser.ast.expr.CastExpr;
+import com.github.javaparser.ast.expr.ConditionalExpr;
+import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
+import com.github.javaparser.ast.stmt.ExpressionStmt;
 import com.github.javaparser.ast.stmt.ForEachStmt;
+import com.github.javaparser.ast.stmt.ReturnStmt;
 import java.util.List;
 import java.util.Set;
 
@@ -28,7 +34,87 @@ final class Elements {
     private static final Set<String> READERS = Set.of("forEach", "stream", "size", "isEmpty", "contains", "get", "iterator",
             "indexOf", "toString");
 
+    /** 同じ要素を、別のリストとして返すメソッド。返したリストを変えると、もとのリストも変わる */
+    private static final Set<String> VIEWS = Set.of("subList", "listIterator", "asList", "reversed", "headSet", "tailSet",
+            "subSet", "descendingSet", "descendingIterator");
+    /** リストか配列の中身を、並べ替えるか減らすだけのメソッド */
+    private static final Set<String> REDUCERS = Set.of("remove", "removeIf", "removeAll", "retainAll", "removeFirst",
+            "removeLast", "pop", "poll", "clear", "sort", "ensureCapacity", "trimToSize");
+    /** 中身を読むだけのメソッド */
+    private static final Set<String> VIEWERS = Set.of("parallelStream", "containsAll", "lastIndexOf", "getFirst", "getLast",
+            "peek", "element", "toArray", "clone", "equals", "hashCode", "getClass");
+
     private Elements() {
+    }
+
+    /**
+     * ローカル変数のリストか配列を使っている式 e の書き方が、{@link ExprEvaluator} の読まない所で要素を変えるかもしれないか。
+     * ほかの変数に入れる、フィールドに入れる、subList のように中身を共有するリストを作る、知らないメソッドを呼ぶ、など。
+     * ほかのメソッドの引数に渡すだけのものは、ExprEvaluator が別に調べる
+     *
+     * @param read 要素を入れるものとして読んでいるメソッドの名前
+     */
+    static boolean escapes(Expression e, Set<String> read) {
+        Node parent = e.getParentNode().orElse(null);
+        if (parent instanceof EnclosedExpr || parent instanceof CastExpr
+                || parent instanceof ConditionalExpr c && c.getCondition() != e) {
+            return escapes((Expression) parent, read);
+        }
+        if (parent instanceof MethodReferenceExpr r) {
+            return !read.contains(r.getIdentifier()) && !known(r.getIdentifier());
+        }
+        if (parent instanceof MethodCallExpr m && m.getScope().orElse(null) == e) {
+            return VIEWS.contains(m.getNameAsString()) ? viewChanges(m)
+                    : !read.contains(m.getNameAsString()) && !known(m.getNameAsString());
+        }
+        if (parent instanceof MethodCallExpr m && VIEWS.contains(m.getNameAsString())) {
+            // Arrays.asList(array)
+            return viewChanges(m);
+        }
+        return parent instanceof VariableDeclarator || parent instanceof AssignExpr a && a.getValue() == e
+                || parent instanceof ArrayInitializerExpr;
+    }
+
+    private static boolean known(String method) {
+        return READERS.contains(method) || VIEWERS.contains(method) || REDUCERS.contains(method);
+    }
+
+    /** 中身を共有するリスト view の使い方が、要素を変えるかもしれないか */
+    private static boolean viewChanges(MethodCallExpr view) {
+        Node parent = view.getParentNode().orElse(null);
+        if (parent instanceof MethodCallExpr m && m.getScope().orElse(null) == view) {
+            return VIEWS.contains(m.getNameAsString()) ? viewChanges(m) : !known(m.getNameAsString());
+        }
+        if (parent instanceof MethodCallExpr m) {
+            return !Set.of("String", "List", "Set", "Stream").contains(m.getScope().map(Node::toString).orElse(""))
+                    && !m.getNameAsString().equals("addAll");
+        }
+        return !(parent instanceof ForEachStmt || parent instanceof ReturnStmt || parent instanceof ExpressionStmt
+                || parent instanceof ObjectCreationExpr o && o.getType().getNameAsString().matches("ArrayList|LinkedList|.*Set|ArrayDeque|Vector"));
+    }
+
+    /**
+     * ほかのファイルで、型 type の、変えられるリストか配列のフィールド name の要素を変えているか。代入（Cols.ALL[0] = "a"）と、
+     * 要素を変えるメソッドの呼び出しだけを調べる
+     */
+    private static boolean changedElsewhere(VariableDeclarator v, TypeDeclaration<?> type, JavaSources sources) {
+        return !unmodifiable(v) && sources.usesOf(type, v.getNameAsString()).stream().anyMatch(e -> {
+            Node parent = e.getParentNode().orElse(null);
+            boolean argument = parent instanceof MethodCallExpr m && m.getScope().orElse(null) != e;
+            boolean mutates = argument && Set.of("sort", "fill", "setAll", "addAll", "replaceAll", "swap", "shuffle")
+                    .contains(((MethodCallExpr) parent).getNameAsString());
+            return parent instanceof VariableDeclarator alias && Declarations.scopeOf(alias) != null
+                    ? changed(alias, Declarations.scopeOf(alias))
+                    : (!argument || mutates) && (parent instanceof ArrayAccessExpr || parent instanceof MethodCallExpr)
+                            && changes(e, v.getType().isArrayType());
+        });
+    }
+
+    /** 初期値が、変えられないリスト（List.of("a")、Collections.unmodifiableList(...)）か */
+    private static boolean unmodifiable(VariableDeclarator v) {
+        return v.getInitializer().orElse(null) instanceof MethodCallExpr m
+                && (m.getNameAsString().equals("of") || m.getNameAsString().equals("copyOf")
+                || m.getNameAsString().startsWith("unmodifiable"));
     }
 
     /**
@@ -55,15 +141,15 @@ final class Elements {
     }
 
     /**
-     * リストか配列のフィールド name に、宣言で入れた式。final でないものと、同じ型の中で要素を変えているかもしれないものは
-     * 読まずに null にする
+     * リストか配列のフィールド name に、宣言で入れた式。final でないものと、要素を変えているかもしれないものは読まずに
+     * null にする。private でないフィールドは、ほかのファイルで変えているかも調べる
      */
-    static Expression fieldInitializer(TypeDeclaration<?> type, String name) {
+    static Expression fieldInitializer(TypeDeclaration<?> type, String name, JavaSources sources) {
         for (FieldDeclaration fd : type.getFields()) {
             for (VariableDeclarator v : fd.getVariables()) {
                 if (v.getNameAsString().equals(name)) {
                     boolean constant = fd.isFinal() || type instanceof ClassOrInterfaceDeclaration c && c.isInterface();
-                    return constant && !changed(v, type) ? v.getInitializer().orElse(null) : null;
+                    return constant && !changed(v, type) && (fd.isPrivate() || !changedElsewhere(v, type, sources)) ? v.getInitializer().orElse(null) : null;
                 }
             }
         }
@@ -72,7 +158,7 @@ final class Elements {
 
     /** scope の中で、リストか配列の変数 v の要素を変えるかもしれないか。List.of(...) などの変えられないリストは変えない */
     static boolean changed(VariableDeclarator v, Node scope) {
-        if (v.getInitializer().orElse(null) instanceof MethodCallExpr m && m.getNameAsString().equals("of")) {
+        if (unmodifiable(v)) {
             return false;
         }
         String name = v.getNameAsString();

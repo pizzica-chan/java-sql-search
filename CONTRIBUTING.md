@@ -35,6 +35,7 @@
 | Spring Data のリポジトリが受け継ぐメソッド（`save`、`findById` など）と、その SQL | `javasrc.SpringDataMethods`。インターフェースを足すときは 1 行足す |
 | `EntityManager` と Hibernate の `Session` の、エンティティを渡して読み書きするメソッド（`find`、`persist` など）と、渡したエンティティの型 | `javasrc.EntityOperations`。実行する SQL は `SpringDataMethods.operation` で、受け継ぐメソッドの SQL から選ぶ。渡した型がインターフェースのときのエンティティの候補は `JpaEntities.implementations` |
 | `SimpleJdbcInsert` と `SimpleJdbcCall` に渡したテーブル、列、プロシージャの名前の式 | `javasrc.SimpleJdbc` |
+| ほかのファイルに書いた `EntityManager` や `JdbcTemplate` を使うファイル（親クラスのフィールド、ほかのクラスのメソッドの戻り値）を、構文解析の前に選ぶ | `javasrc.Inheritors`。JPA と JDBC の読み取りで使う。ファイルにライブラリの名前があるかだけで選ぶと、使う側のファイルが漏れる |
 | `JdbcTemplate` のほかの、SQL の文字列を受け取るライブラリの型とメソッド（`SqlUpdate`、`QueryRunner` など） | `javasrc.SqlReceivers` |
 | データベースを使うが、SQL を読まないライブラリ（jOOQ、Doma など） | `javasrc.UnreadLibrary`。ライブラリを足すときは 1 行足し、読めるようにしたら消す |
 | JPQL を SQL に書き換える | `javasrc.Jpql`。メソッド名から作るクエリ（`javasrc.DerivedQuery`）も、JPQL にしてからここで書き換える |

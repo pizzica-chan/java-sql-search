@@ -3212,7 +3212,7 @@ public final class CallerFinder {
                     node.findAncestor(com.github.javaparser.ast.body.FieldDeclaration.class);
             if (field.isPresent()) {
                 for (com.github.javaparser.ast.body.VariableDeclarator v : field.get().getVariables()) {
-                    if (v.isAncestorOf(node)) {
+                    if (Declarations.contains(v, node)) {
                         return type.isEmpty() ? v.getNameAsString() : type + "." + v.getNameAsString();
                     }
                 }

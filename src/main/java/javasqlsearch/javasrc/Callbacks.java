@@ -234,7 +234,7 @@ final class Callbacks {
             return;
         }
         for (NameExpr use : body.findAll(NameExpr.class, x -> x.getNameAsString().equals(v.getNameAsString()))) {
-            if (!v.isAncestorOf(use)) {
+            if (!Declarations.contains(v, use)) {
                 follow(use, declarations, out, depth + MAX_DEPTH / 4, through);
             }
         }

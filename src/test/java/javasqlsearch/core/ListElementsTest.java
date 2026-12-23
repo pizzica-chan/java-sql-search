@@ -107,6 +107,29 @@ class ListElementsTest {
         m.put("joinString", """
                 String one = "c_x";
                 return "SELECT " + String.join(", ", one) + " FROM t_a";""");
+        // 別の名前の変数で足した要素と、その場で書き換えた要素
+        m.put("alias", """
+                List<String> list = new ArrayList<>(List.of("c_x"));
+                List<String> same = list;
+                same.add("c_y");
+                return "SELECT " + String.join(", ", list) + " FROM t_a";""");
+        m.put("replaceAll", """
+                List<String> list = new ArrayList<>(List.of("c_x"));
+                if (k > 0) { list.replaceAll(c -> c + "_z"); }
+                return "SELECT " + String.join(", ", list) + " FROM t_a";""");
+        m.put("fillArray", """
+                String[] a = {"c_x", "c_y"};
+                if (k > 0) { Arrays.fill(a, "c_z"); }
+                return "SELECT " + String.join(", ", a) + " FROM t_a";""");
+        m.put("appendToElement", """
+                String[] a = {"c_x"};
+                a[0] += "_z";
+                return "SELECT " + String.join(", ", a) + " FROM t_a";""");
+        m.put("addedInLoop", """
+                List<String> list = new ArrayList<>(List.of("c_x"));
+                String s = "";
+                for (int i = 0; i < 2; i++) { s = String.join(", ", list); list.add("c_y"); }
+                return "SELECT " + s + " FROM t_a";""");
         return m;
     }
 
@@ -157,15 +180,24 @@ class ListElementsTest {
 
     @Test
     void unknownElementsAreNoted() throws Exception {
+        // 公開した配列の要素は、final のフィールドでも、ほかのクラスが書き換えられる
+        Files.writeString(dir.resolve("Shared.java"), "package p;\npublic class Shared { public static final String[] NAMES = {\"c_x\"}; }\n");
+        Files.writeString(dir.resolve("Changer.java"), "package p;\nclass Changer { void change() { Shared.NAMES[0] = \"c_y\"; } }\n");
         LoadResult r = load(Map.of(
                 "forCall", "StringBuilder sb = new StringBuilder(\"SELECT c_id FROM t_a\");\n"
                         + "for (String t : names(k)) { sb.append(\" JOIN \").append(t).append(\" USING (c_id)\"); }\nreturn sb.toString();",
                 "fromCall", "List<String> l = names(k);\nl.add(\"c_x\");\nreturn \"SELECT \" + String.join(\", \", l) + \" FROM t_a\";",
                 "filled", "List<String> l = new ArrayList<>();\nl.add(\"c_x\");\nfill(l);\n"
                         + "return \"SELECT \" + String.join(\", \", l) + \" FROM t_a\";",
+                "part", "List<String> l = new ArrayList<>(List.of(\"c_x\", \"c_y\"));\nfill(l.subList(0, 1));\n"
+                        + "return \"SELECT \" + String.join(\", \", l) + \" FROM t_a\";",
+                "array", "String[] a = {\"c_x\"};\nfill(Arrays.asList(a));\nreturn \"SELECT \" + String.join(\", \", a) + \" FROM t_a\";",
+                "iterator", "List<String> l = new ArrayList<>(List.of(\"c_x\"));\nvar it = l.listIterator();\nit.next();\nit.set(\"c_y\");\n"
+                        + "return \"SELECT \" + String.join(\", \", l) + \" FROM t_a\";",
+                "changedByOther", "return \"SELECT \" + String.join(\", \", Shared.NAMES) + \" FROM t_a\";",
                 "copied", "List<String> l = new ArrayList<>(names(k));\nl.add(\"c_x\");\n"
                         + "return \"SELECT \" + String.join(\", \", l) + \" FROM t_a\";"));
-        assertEquals(4, r.statements().size());
+        assertEquals(8, r.statements().size());
         for (SqlStatement s : r.statements()) {
             assertTrue(s.notes().stream().anyMatch(n -> n.contains("値が決まらない部分")), s.id() + s.notes() + s.plainSql());
         }

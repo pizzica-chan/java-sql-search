@@ -1478,3 +1478,19 @@
   - 型を探すときに、同じパッケージのファイルをすべて構文解析していた。その名前の型を宣言していそうなファイルだけにする（`JavaSources.mayDeclare`、`MayDeclareTest`）
   - 呼び出し元の 24 種類はすべて見つかった。SQL の 54 種類で抜けたのは、`CALL p1((SELECT x FROM t1))` の引数に書いた副問い合わせのテーブルだけだった
   - 直さないもの: 上の `CALL` の引数の副問い合わせ。使うテーブルが分からないことは、文の注意に出している
+
+## 2026-12-23 JPA、JDBC、Provider の漏れのレビューと、Issue #12 の残りへの対応（5219bd3 のあと）
+
+- 観点: 外部のレビューで見つかった 7 件と、Issue #12 に残っていた 2 件が今のコードにも当てはまるか。同じ原因の漏れがほかの書き方に無いか
+- 範囲: `EntityOperations`、`JpaQueryReader`、`JdbcQueryReader`、`SqlReceivers`、`SimpleJdbc`、`UnreadLibrary`、`Elements`、`ExprEvaluator`、`VariableTracer`。Provider とリストの操作は、乱数で作った Java を本物の MyBatis で動かした SQL と比べた。samples、ruoyi-vue-plus、芋道など 4 つの MyBatis のプロジェクトと、Broadleaf Commerce、shopizer、OpenMRS では、直す前と結果を比べた。画面は変えていないので対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 9 件とも当てはまったので直した（`InheritedFieldsTest`、`SimpleJdbcTest`、`SqlLibrariesTest`、`ListElementsTest`、`TracedValuesTest`、`ExprBudgetTest`）
+  - 親クラスのフィールドの `EntityManager`、`JdbcTemplate`、`QueryRunner` で実行する SQL が、文にも警告にも出なかった。使う側のファイルにライブラリの名前が無く、読むファイルに選ばれていなかった。テストを書く途中で、`JpaUtil.em().persist(user)` のようにほかのクラスのメソッドから受け取る形と、`JdbcTemplate` を継承したクラスをほかのファイルで使う形も同じ理由で漏れると分かり、一緒に直した（`Inheritors`）
+  - `import` の後ろがタブだと、読まないライブラリの警告が出なかった
+  - `em.persist(b ? user : role)` のように渡す値が分かれるとき、片方のエンティティしか読んでいなかった
+  - `SimpleJdbcInsert` で、同じ名前のローカル変数とフィールドの設定が混ざり、条件演算子で分かれる設定が抜けていた
+  - リストの別名での追加、`replaceAll` や `Arrays.fill` での置き換え、ほかのメソッドやクラスでの変更を知らせずに、変える前の要素だけを読んでいた。リストを操作する Provider 1,200 件で、注意の出ない漏れは 676 件から 0 件になった。このうち 475 件は、`${変数名}` を足して値が決まらないと注意に出すもの。リストを操作しない Provider 4,800 件では漏れは無い
+  - メソッドが自分自身を呼んで渡す `${...}` の値が、`col:` などの検索に入らなかった
+  - 入れ子の `if` を 70 段並べた Provider の読み込みに、書き方によって 10 秒ほどかかった。JavaParser の `isAncestorOf` は中の構文木をすべて調べるので、親をたどる `Declarations.contains` に替え、分かれ道の側ごとに同じ計算をしないようにした。試した 20 通りの書き方では、いちばん遅いもので約 2 秒になった。レビューにある 17.6 秒の書き方そのものは手元に無く、確かめていない
+  - 比べた 7 つのプロジェクトでは、Broadleaf Commerce の注意の言い回しのほかは変わらなかった。読み込みの時間は、芋道（約 91 秒）では変わらず、JPA を使う Broadleaf Commerce と OpenMRS では、調べるファイルが増えるので 2 秒ほど延びた（14.7 秒から 16.9 秒、9.1 秒から 11.6 秒）
+  - 直さないもの: ほかのオブジェクトのフィールドの `SimpleJdbcInsert`（`other.insert.execute(...)`）。テーブルの名前が分からない呼び出しとして警告に出す

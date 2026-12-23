@@ -2,12 +2,12 @@ package javasqlsearch.javasrc;
 
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.CallableDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.CastExpr;
 import com.github.javaparser.ast.expr.ClassExpr;
-import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
@@ -17,6 +17,9 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.stmt.ReturnStmt;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -49,8 +52,11 @@ final class EntityOperations {
 
     private final Declarations declarations = new Declarations();
 
+    private final MemberTypes members;
+
     EntityOperations(MemberTypes members) {
-        declarations.members(members);
+        this.members = members;
+        declarations.withInheritedFields(members);
     }
 
     /** 新しいファイルを読む前に呼ぶ */
@@ -63,6 +69,27 @@ final class EntityOperations {
         return (text.contains("persistence") || text.contains("hibernate"))
                 && (text.contains("EntityManager") || text.contains("entityManager") || text.contains("Session")
                 || text.contains("ibernateTemplate"));
+    }
+
+    /** ほかのクラスから受け取ってエンティティを読み書きする型と、それを返すメソッドを持つ親クラス */
+    static final Set<String> PROVIDED = Set.of("EntityManager", "EntityManagerFactory", "Session", "StatelessSession",
+            "SessionFactory", "HibernateTemplate", "HibernateOperations", "HibernateDaoSupport");
+
+    /** {@link #mayContain} のファイルのクラスを継承したファイルに、読むメソッドの呼び出しがあるかもしれないか */
+    static boolean mayCall(String text) {
+        return JPA.keySet().stream().anyMatch(n -> calls(text, n)) || HIBERNATE.keySet().stream().anyMatch(n -> calls(text, n));
+    }
+
+    /** ソースの文字列に、.name( か ::name があるか */
+    static boolean calls(String text, String name) {
+        for (int at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+            int end = at + name.length();
+            if (at > 0 && (text.charAt(at - 1) == '.' && end < text.length() && text.charAt(end) == '('
+                    || text.charAt(at - 1) == ':')) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 呼び出し（メソッド参照の em::persist も）で使うメソッドの名前。呼び出しでなければ null */
@@ -104,17 +131,22 @@ final class EntityOperations {
         while (scope instanceof EnclosedExpr en) {
             scope = en.getInner();
         }
+        List<Expression> sides = Declarations.alternatives(scope);
+        if (sides.size() > 1) {
+            return sides.stream().map(side -> owner(side, unit)).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+        }
         String name = scope instanceof NameExpr n ? n.getNameAsString()
-                : scope instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr ? f.getNameAsString()
+                : scope instanceof FieldAccessExpr f && (f.getScope() instanceof ThisExpr || f.getScope().isSuperExpr())
+                ? f.getNameAsString()
                 : Declarations.referredVariable(scope);
         if (name != null) {
             Declarations.Found found = declarations.find(scope, name, scope instanceof FieldAccessExpr);
             if (found == null) {
-                // 親クラスで宣言したフィールドは、名前から決める
+                // 読み込んだフォルダに無い親クラスで宣言したフィールドは、名前から決める
                 return name.equals("em") || name.equals("entityManager") ? "EntityManager" : null;
             }
             if (!found.type().isEmpty() && !found.type().equals(Declarations.VAR_UNKNOWN)) {
-                return known(found.type(), unit);
+                return known(found.type(), unit, scope);
             }
             Expression init = declarations.varInitializer(scope, name);
             return init == null || init == scope || init instanceof NameExpr ? null : owner(init, unit);
@@ -123,50 +155,63 @@ final class EntityOperations {
             if (m.getNameAsString().equals("unwrap") && m.getArguments().size() == 1
                     && m.getArgument(0) instanceof ClassExpr c) {
                 // em.unwrap(Session.class).saveOrUpdate(...)
-                return known(c.getType().asString(), unit);
+                return known(c.getType().asString(), unit, scope);
             }
             String type = declarations.expressionTypeName(m);
             if (type != null && !type.isEmpty()) {
-                return known(type, unit);
+                return known(type, unit, scope);
             }
             return MANAGER_GETTERS.contains(m.getNameAsString()) ? "EntityManager"
                     : m.getNameAsString().equals("getHibernateTemplate") ? TEMPLATE
                     : SESSION_GETTERS.contains(m.getNameAsString()) ? "Session" : null;
         }
         String type = declarations.expressionTypeName(scope);
-        return type == null || type.isEmpty() ? null : known(type, unit);
+        return type == null || type.isEmpty() ? null : known(type, unit, scope);
     }
 
-    private static String known(String type, CompilationUnit unit) {
+    private static final Set<String> TYPES = Set.of("EntityManager", TEMPLATE);
+
+    private String known(String type, CompilationUnit unit, Node at) {
         String simple = type.substring(type.lastIndexOf('.') + 1);
-        if (simple.equals("EntityManager") || simple.equals(TEMPLATE)) {
-            return simple;
-        }
         if (!simple.equals("Session") && !simple.equals("StatelessSession")) {
-            return null;
+            // 自分で EntityManager を継承した型も、EntityManager とする
+            return members.kindOf(unit, type, TYPES);
         }
         // Session は、メールや WebSocket などのライブラリにもある名前なので、Hibernate のものだけにする
         Imports imports = Imports.of(unit);
         String full = type.contains(".") ? type : imports.single(simple);
-        return full != null ? full.startsWith("org.hibernate.") ? "Session" : null
-                : imports.stars().stream().anyMatch(p -> p.startsWith("org.hibernate")) ? "Session" : null;
+        if (full != null) {
+            return full.startsWith("org.hibernate.") ? "Session" : null;
+        }
+        // 親クラスから受け継いだフィールドとメソッドの型は、親クラスのファイルで import している
+        return hibernate(imports, simple) || members.importsOfSupers(at, simple).stream().anyMatch(i -> hibernate(i, simple))
+                ? "Session" : null;
+    }
+
+    private static boolean hibernate(Imports imports, String simple) {
+        String full = imports.single(simple);
+        return full != null ? full.startsWith("org.hibernate.")
+                : imports.stars().stream().anyMatch(p -> p.startsWith("org.hibernate"));
     }
 
     /**
-     * 読み書きするエンティティの型の名前（ソースに書いた形）。find(User.class, id) では User、persist(user) では user の型。
-     * 分からなければ null
+     * 読み書きするエンティティの型の名前（ソースに書いた形）の候補。find(User.class, id) では User、persist(user) では user の型。
+     * persist(b ? user : role) のように値が分かれるときは、すべての値の型を返す。型の分からない値は null にする
      */
-    String entityType(Expression call, CompilationUnit unit, JpaEntities entities) {
+    Set<String> entityTypes(Expression call, CompilationUnit unit, JpaEntities entities) {
+        Set<String> types = new LinkedHashSet<>();
         if (call instanceof MethodReferenceExpr ref) {
             // users.forEach(em::persist) は要素の型。ids.map(em::find) のように、値がエンティティでないものは決まらない
-            return declarations.referenceArgumentType(ref);
+            types.add(declarations.referenceArgumentType(ref));
+            return types;
         }
-        String type = entityType(((MethodCallExpr) call).getArgument(0), 0);
+        entityTypes(((MethodCallExpr) call).getArgument(0), 0, types);
         // (User) em.find(entityClass, id) や User user = em.find(entityClass, id) のように、クラスの分からない find は、
         // 結果を受ける型にする
-        boolean known = entities.resolve(type, unit) != null || !entities.implementations(type, unit).isEmpty();
-        return known || !Set.of("find", "getReference", "get", "load").contains(method(call)) ? type
-                : receivedType(call);
+        boolean known = types.stream().allMatch(t -> entities.resolve(t, unit) != null
+                || !entities.implementations(t, unit).isEmpty());
+        return known || !Set.of("find", "getReference", "get", "load").contains(method(call)) ? types
+                : java.util.Collections.singleton(receivedType(call));
     }
 
     /** 式の値を受ける型（キャスト、宣言した変数、代入した変数、return を書いたメソッドの戻り値の型）。分からなければ null */
@@ -194,42 +239,63 @@ final class EntityOperations {
         return null;
     }
 
-    private String entityType(Expression e, int depth) {
-        while (e instanceof EnclosedExpr en) {
-            e = en.getInner();
-        }
-        if (e instanceof ClassExpr c) {
-            return c.getType().asString();
+    private void entityTypes(Expression e, int depth, Set<String> out) {
+        if (e instanceof EnclosedExpr en) {
+            entityTypes(en.getInner(), depth, out);
+            return;
         }
         if (depth > 4) {
-            return null;
+            out.add(null);
+            return;
         }
-        if (e instanceof ConditionalExpr c) {
-            // em.remove(em.contains(user) ? user : em.merge(user))
-            String type = entityType(c.getThenExpr(), depth + 1);
-            return type != null ? type : entityType(c.getElseExpr(), depth + 1);
+        // em.persist(b ? user : role) や em.remove(em.contains(user) ? user : em.merge(user)) は、どの値の型も候補にする
+        List<Expression> sides = Declarations.alternatives(e);
+        if (sides.size() > 1) {
+            sides.forEach(side -> entityTypes(side, depth + 1, out));
+            return;
         }
-        String type = declarations.expressionTypeName(e);
-        if (type != null && type.matches("(?:java\\.lang\\.)?Class\\b.*")) {
+        String type = e instanceof ClassExpr c ? c.getType().asString() : declarations.expressionTypeName(e);
+        if (!(e instanceof ClassExpr) && type != null && type.matches("(?:java\\.lang\\.)?Class\\b.*")) {
             // Class<User> type の変数なら User。Class<?> と Class<T> からは決まらない
-            return declarations.classArgumentName(e);
+            out.add(declarations.classArgumentName(e));
+            return;
         }
         if (type != null && !type.isEmpty() && !type.equals("Object") && !type.equals(Declarations.VAR_UNKNOWN)) {
-            return type;
+            out.add(type);
+            return;
         }
         if (e instanceof MethodCallExpr m && !m.getArguments().isEmpty()
                 && Set.of("find", "getReference", "merge", "get", "load").contains(m.getNameAsString())) {
             // em.remove(em.find(User.class, id)) と em.remove(em.merge(user))
-            return entityType(m.getArgument(0), depth + 1);
+            entityTypes(m.getArgument(0), depth + 1, out);
+            return;
         }
-        if (e instanceof NameExpr n) {
-            Expression init = declarations.varInitializer(e, n.getNameAsString());
-            return init == null || same(init, e) ? null : entityType(init, depth + 1);
+        List<Expression> values = e instanceof NameExpr n ? localValues(n) : List.of();
+        if (values.isEmpty()) {
+            out.add(null);
         }
-        return null;
+        for (Expression value : values) {
+            entityTypes(value, depth + 1, out);
+        }
     }
 
-    private static boolean same(Node a, Node b) {
-        return a == b || a.equals(b);
+    /** Object か var で宣言したローカル変数に入れる値（初期値と、あとの代入）。ローカル変数でなければ空 */
+    private static List<Expression> localValues(NameExpr n) {
+        Node method = n.findAncestor(CallableDeclaration.class).orElse(null);
+        VariableDeclarator v = method == null ? null
+                : Declarations.visibleLocal(method, n, n.getNameAsString()).orElse(null);
+        if (v == null) {
+            return List.of();
+        }
+        List<Expression> out = new ArrayList<>();
+        v.getInitializer().filter(i -> !i.isNullLiteralExpr() && !Declarations.contains(i, n)).ifPresent(out::add);
+        Node scope = Declarations.scopeOf(v);
+        for (AssignExpr a : (scope == null ? method : scope).findAll(AssignExpr.class)) {
+            if (a.getTarget() instanceof NameExpr t && t.getNameAsString().equals(n.getNameAsString())
+                    && !a.getValue().isNullLiteralExpr() && !Declarations.contains(a, n)) {
+                out.add(a.getValue());
+            }
+        }
+        return out;
     }
 }

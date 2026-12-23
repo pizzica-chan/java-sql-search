@@ -5,7 +5,11 @@ import com.github.javaparser.ParseResult;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.DataKey;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.NameExpr;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
@@ -256,7 +260,7 @@ public final class JavaSources {
     }
 
     /**
-     * パッケージのフォルダに、その単純名のファイルがあるか。ファイルの場所だけで決め、ファイルは読まない。
+     * パッケージのフォルダに、その単純名のファイルがあるか。ファイルの場所で決め、無ければ package の行で決める。
      * パッケージの無いファイルでは、読み込んだフォルダの直下のファイルだけを見る
      */
     public boolean hasTypeFile(String pkg, String simpleName) {
@@ -276,17 +280,44 @@ public final class JavaSources {
     private final Map<String, Optional<Path>> typeFiles = new java.util.concurrent.ConcurrentHashMap<>();
 
     private Path searchTypeFile(String pkg, String simpleName) {
-        String dir = pkg.replace('.', '/');
         for (Path f : bySimpleName.getOrDefault(simpleName, List.of())) {
-            Path parent = f.getParent();
-            String rel = parent == null ? "" : root.relativize(parent).toString().replace('\\', '/');
-            // javac はフォルダの名前を確かめないので、「example.app/model」のように「.」を含むフォルダも同じに扱う
-            rel = rel.replace('.', '/');
-            if (pkg.isEmpty() ? rel.isEmpty() : rel.equals(dir) || rel.endsWith("/" + dir)) {
+            if (inPackageDir(folder(f), pkg.replace('.', '/'))) {
                 return f;
             }
         }
-        return null;
+        // フォルダの名前がパッケージと違うファイル（javac は確かめない）は、package の行で決める
+        return bySimpleName.getOrDefault(simpleName, List.of()).stream().filter(f -> !pkg.isEmpty() && writtenPackage(f).equals(pkg))
+                .findFirst().orElse(null);
+    }
+
+    private final Map<Path, String> writtenPackages = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.regex.Pattern PACKAGE = java.util.regex.Pattern.compile(
+            "(?m)(?:^\\uFEFF?|;|\\*/)[ \\t]*package\\s+([\\w.$]+)\\s*;");
+
+    /** ファイルの package の行のパッケージ。無ければ空 */
+    private String writtenPackage(Path file) {
+        return writtenPackages.computeIfAbsent(file, f -> {
+            java.util.regex.Matcher m = PACKAGE.matcher(textOnce(f));
+            return m.find() ? m.group(1) : "";
+        });
+    }
+
+    /**
+     * ファイルのあるフォルダ。区切りは / にする。パッケージの途中のフォルダ
+     * （src/main/java/com/example）を読み込むこともあるので、読み込んだフォルダより上の名前も残す。
+     * javac はフォルダの名前を確かめないので、「example.app/model」のように「.」を含むフォルダも同じに扱う
+     */
+    private static String folder(Path f) {
+        Path parent = f.toAbsolutePath().normalize().getParent();
+        return parent == null ? "" : slashed(parent);
+    }
+
+    private static String slashed(Path folder) {
+        return "/" + folder.toString().replace('\\', '/').replace('.', '/');
+    }
+
+    private boolean inPackageDir(String folder, String dir) {
+        return dir.isEmpty() ? folder.equals(slashed(root.toAbsolutePath().normalize())) : folder.endsWith("/" + dir);
     }
 
     /** ファイルの名前と違う型の名前から、その型を書いたファイル。はじめて使うときに、すべてのファイルの文字列から作る */
@@ -300,8 +331,48 @@ public final class JavaSources {
         return members;
     }
 
+    /** ほかのファイルで、型 type のフィールド name を使っている式。フィールドごとに覚える */
+    List<Expression> usesOf(TypeDeclaration<?> type, String name) {
+        return uses.computeIfAbsent(type.getFullyQualifiedName().orElse(type.getNameAsString()) + "#" + name, k -> {
+            List<Expression> out = new ArrayList<>();
+            String simple = type.getNameAsString();
+            CompilationUnit own = type.findCompilationUnit().orElse(null);
+            for (Path f : allFiles) {
+                String text = textOnce(f);
+                CompilationUnit unit = text.contains(name) && text.contains(simple) ? parseOnce(f).orElse(null) : null;
+                if (unit == null) {
+                    continue;
+                }
+                // 同じファイルのほかの型からの Cols.ALL も調べる。型の中は、呼び出す側が別に調べる
+                unit.findAll(FieldAccessExpr.class, x -> x.getNameAsString().equals(name)
+                        && (x.getScope().toString().equals(simple) || x.getScope().toString().endsWith("." + simple)))
+                        .forEach(out::add);
+                // static import したものと、継承したクラスから使うもの
+                if (unit != own && (Imports.of(unit).staticTypes(name).stream().anyMatch(t -> t.endsWith("." + simple))
+                        || unit.findFirst(ClassOrInterfaceDeclaration.class, c -> java.util.stream.Stream
+                                .concat(c.getExtendedTypes().stream(), c.getImplementedTypes().stream())
+                                .anyMatch(t -> t.getNameAsString().equals(simple))).isPresent())) {
+                    out.addAll(unit.findAll(NameExpr.class, x -> x.getNameAsString().equals(name)));
+                }
+            }
+            return out;
+        });
+    }
+
+    private final Map<String, List<Expression>> uses = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private Inheritors inheritors;
+
+    /** 親クラスから受け継いだフィールドを使うかもしれないファイル。はじめて使うときに、すべてのファイルの文字列から作る */
+    Inheritors inheritors() {
+        if (inheritors == null) {
+            inheritors = new Inheritors(this, allFiles);
+        }
+        return inheritors;
+    }
+
     /** 文字列の中の、class などの後ろに書いた名前（コメントの中のものも含む） */
-    private static Set<String> typeNames(String text) {
+    static Set<String> typeNames(String text) {
         Set<String> out = new java.util.LinkedHashSet<>();
         for (String word : TYPE_WORDS) {
             for (int at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + word.length())) {
@@ -343,7 +414,7 @@ public final class JavaSources {
             return files;
         }
         List<Path> inPackage = filesInPackageDir(pkg.replace('.', '/'));
-        return files.stream().filter(inPackage::contains).toList();
+        return files.stream().filter(f -> inPackage.contains(f) || !pkg.isEmpty() && writtenPackage(f).equals(pkg)).toList();
     }
 
     /** 単純名でクラスを探す。同じ名前のクラスが複数あるときは、パッケージ名が近いものを優先する。 */
@@ -445,7 +516,7 @@ public final class JavaSources {
         return Optional.empty();
     }
 
-    /** ファイルごとの、読み込んだフォルダから見たフォルダ（区切りは /、「.」も / にする）。はじめて使うときに作る */
+    /** ファイルごとの {@link #folder}。はじめて使うときに作る */
     private String[] folderOf;
     /** パッケージのフォルダごとの、そのフォルダのファイル（allFiles の順） */
     private final Map<String, List<Path>> packageDirFiles = new HashMap<>();
@@ -458,15 +529,13 @@ public final class JavaSources {
         if (folderOf == null) {
             folderOf = new String[allFiles.size()];
             for (int i = 0; i < folderOf.length; i++) {
-                Path parent = allFiles.get(i).getParent();
-                folderOf[i] = parent == null ? ""
-                        : root.relativize(parent).toString().replace('\\', '/').replace('.', '/');
+                folderOf[i] = folder(allFiles.get(i));
             }
         }
         return packageDirFiles.computeIfAbsent(dir, d -> {
             List<Path> out = new ArrayList<>();
             for (int i = 0; i < folderOf.length; i++) {
-                if (folderOf[i].equals(d) || folderOf[i].endsWith("/" + d)) {
+                if (inPackageDir(folderOf[i], d)) {
                     out.add(allFiles.get(i));
                 }
             }

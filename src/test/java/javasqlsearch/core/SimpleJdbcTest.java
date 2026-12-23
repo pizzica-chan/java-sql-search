@@ -58,6 +58,53 @@ class SimpleJdbcTest {
         assertTrue(warnings.size() == 1 && warnings.get(0).contains("Dao.java:20"), r.warnings()::toString);
     }
 
+    /** 同じ名前のローカル変数、ほかのオブジェクトのフィールド、2 回目の設定を、別の SimpleJdbcInsert の設定に混ぜない */
+    @Test
+    void settingsOfOthers() throws Exception {
+        Files.writeString(dir.resolve("Dao.java"), """
+                package d;
+                import java.util.Map;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                import org.springframework.jdbc.core.simple.SimpleJdbcInsert;
+                class Dao {
+                    JdbcTemplate jt;
+                    SimpleJdbcInsert ins = new SimpleJdbcInsert(jt).withTableName("t1");
+                    void field() { ins.execute(Map.of()); }
+                    void local() { SimpleJdbcInsert ins = new SimpleJdbcInsert(jt); ins.withTableName("t2"); ins.execute(Map.of()); }
+                    void either(boolean b) {
+                        SimpleJdbcInsert i = b ? new SimpleJdbcInsert(jt).withTableName("t3") : new SimpleJdbcInsert(jt).withTableName("t4");
+                        i.execute(Map.of());
+                    }
+                    void chosen(boolean b) {
+                        SimpleJdbcInsert i = new SimpleJdbcInsert(jt).withTableName("t5");
+                        SimpleJdbcInsert j = new SimpleJdbcInsert(jt).withTableName("t6");
+                        (b ? i : j).execute(Map.of());
+                    }
+                    void again() {
+                        SimpleJdbcInsert i = new SimpleJdbcInsert(jt).withTableName("t7").usingColumns("a");
+                        i.execute(Map.of());
+                        i.usingColumns("b");
+                        i.execute(Map.of());
+                    }
+                    void renamed() {
+                        SimpleJdbcInsert i = new SimpleJdbcInsert(jt).withTableName("t8");
+                        SimpleJdbcInsert j = i.usingColumns("c");
+                        j.execute(Map.of());
+                    }
+                }
+                class Other { SimpleJdbcInsert ins = new SimpleJdbcInsert(null).withTableName("t9"); }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("t1(C)", tables(r, "field"));
+        assertEquals("t2(C)", tables(r, "local"));
+        assertEquals("t3(C), t4(C)", tables(r, "either"));
+        assertEquals("t5(C), t6(C)", tables(r, "chosen"));
+        List<String> again = r.statements().stream().filter(s -> s.id().startsWith("again@")).map(s -> s.analysis().columns().keySet().toString())
+                .toList();
+        assertTrue(again.size() == 2 && again.stream().allMatch(c -> c.contains("t7.a") && c.contains("t7.b")), again::toString);
+        assertTrue(sql(r, "renamed").contains("t8 (c)"), sql(r, "renamed"));
+    }
+
     @Test
     void methodReferencesAreCounted() throws Exception {
         Files.writeString(dir.resolve("Runner.java"), """

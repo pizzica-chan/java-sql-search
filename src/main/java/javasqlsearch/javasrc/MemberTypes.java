@@ -1,6 +1,7 @@
 package javasqlsearch.javasrc;
 
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.NodeList;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
@@ -9,6 +10,7 @@ import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.type.ArrayType;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
@@ -74,10 +76,11 @@ final class MemberTypes {
     /**
      * @param typeParams 型変数の名前
      * @param supers     継承した型（型引数を含む）
+     * @param imports    型を書いたファイルの import
      * @param components レコードの成分の型
      */
     private record Info(List<String> typeParams, Map<String, List<Method>> methods, Map<String, Type> fields,
-                        List<Type> components, List<ClassOrInterfaceType> supers) {
+                        List<Type> components, List<ClassOrInterfaceType> supers, Imports imports) {
     }
 
     /** 継承をたどる深さの上限 */
@@ -202,6 +205,67 @@ final class MemberTypes {
     /** 型 owner のフィールド（レコードの成分を含む）の型。分からなければ null */
     Type field(CompilationUnit unit, ClassOrInterfaceType owner, String name) {
         return single(findAll(Imports.of(unit), owner, 0, info -> listOf(info.fields().get(name))));
+    }
+
+    /** 型の宣言か無名クラス node が継承した、フィールド name の型。分からなければ null */
+    Type inheritedField(Node node, String name) {
+        CompilationUnit unit = node.findCompilationUnit().orElse(null);
+        for (ClassOrInterfaceType s : unit == null ? List.<ClassOrInterfaceType>of() : supers(node)) {
+            Type t = field(unit, s, name);
+            if (t != null) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    /** 型の宣言か無名クラスが、継承すると書いた型 */
+    private static List<ClassOrInterfaceType> supers(Node node) {
+        List<ClassOrInterfaceType> out = new ArrayList<>();
+        if (node instanceof ClassOrInterfaceDeclaration c) {
+            out.addAll(c.getExtendedTypes());
+            out.addAll(c.getImplementedTypes());
+        } else if (node instanceof ObjectCreationExpr o && o.getAnonymousClassBody().isPresent()) {
+            out.add(o.getType());
+        }
+        return out;
+    }
+
+    /**
+     * at を書いたクラスか外側のクラスが継承した、読み込んだフォルダの型のうち、単純名 simple の型を import しているものの
+     * import。親クラスから受け継いだフィールドの型（Session）が、どのライブラリの型かを決めるのに使う。無ければ空
+     */
+    List<Imports> importsOfSupers(Node at, String simple) {
+        CompilationUnit unit = at.findCompilationUnit().orElse(null);
+        List<Imports> out = new ArrayList<>();
+        for (Node n = at; unit != null && n != null; n = n.getParentNode().orElse(null)) {
+            for (ClassOrInterfaceType s : supers(n)) {
+                importsOfSupers(Imports.of(unit), s, 0, out);
+            }
+        }
+        return out.stream().filter(i -> i.single(simple) != null || !i.stars().isEmpty()).toList();
+    }
+
+    private void importsOfSupers(Imports imports, ClassOrInterfaceType type, int depth, List<Imports> out) {
+        Info info = depth > MAX_DEPTH ? null : info(imports, type.getNameWithScope());
+        if (info != null) {
+            out.add(info.imports());
+            info.supers().forEach(s -> importsOfSupers(Imports.NONE, s, depth + 1, out));
+        }
+    }
+
+    /** node を書いたクラスか外側のクラスが継承した、names のどれかの型の名前。親クラスの親クラスまでたどる。無ければ null */
+    String inheritedKind(Node node, java.util.Set<String> names) {
+        CompilationUnit unit = node.findCompilationUnit().orElse(null);
+        for (Node n = node.getParentNode().orElse(null); unit != null && n != null; n = n.getParentNode().orElse(null)) {
+            for (ClassOrInterfaceType s : supers(n)) {
+                String kind = kindOf(unit, s.getNameWithScope(), names);
+                if (kind != null) {
+                    return kind;
+                }
+            }
+        }
+        return null;
     }
 
     /** レコード owner の index 番目の成分の型。分からなければ null */
@@ -432,7 +496,7 @@ final class MemberTypes {
                 fields.put(v.getNameAsString(), qualify(v.getType(), imports, own, typeParams));
             }
         }
-        return new Info(typeParams, methods, fields, components, supers);
+        return new Info(typeParams, methods, fields, components, supers, imports);
     }
 
     private static boolean mentions(Type t, String variable) {

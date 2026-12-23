@@ -2,13 +2,15 @@ package javasqlsearch.javasrc;
 
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * JdbcTemplate のほかの、SQL の文字列を受け取るライブラリの型。
@@ -38,11 +40,25 @@ final class SqlReceivers {
     private static final Set<String> WORDS = Set.of("jdbc.object", "batch.item.database",
             "batch.infrastructure.item.database", "commons.dbutils");
 
-    private final Function<Expression, String> typeOf;
+    private static final Set<String> OWN_SQL = Stream.of(SQL_OBJECTS, BATCH).flatMap(Set::stream)
+            .collect(Collectors.toUnmodifiableSet());
+    /** SQL を受け取る型と、その Builder の単純名 */
+    static final Set<String> TYPES = Stream.of(SQL_OBJECTS, BATCH, BATCH_BUILDERS, RUNNERS).flatMap(Set::stream)
+            .collect(Collectors.toUnmodifiableSet());
+    /** SQL を受け取るメソッドの名前 */
+    static final Set<String> METHODS = Stream.concat(RUNNER_METHODS.stream(), Stream.of("setSql"))
+            .collect(Collectors.toUnmodifiableSet());
 
-    /** @param typeOf 式の型の単純名を返す。分からなければ null */
-    SqlReceivers(Function<Expression, String> typeOf) {
+    private final Function<Expression, String> typeOf;
+    private final BiFunction<Node, Set<String>, String> parentOf;
+
+    /**
+     * @param typeOf   式の型の単純名を返す。分からなければ null
+     * @param parentOf ノードを書いたクラスが継承した型のうち、渡した名前のどれかを返す。無ければ null
+     */
+    SqlReceivers(Function<Expression, String> typeOf, BiFunction<Node, Set<String>, String> parentOf) {
         this.typeOf = typeOf;
+        this.parentOf = parentOf;
     }
 
     static boolean mayContain(String text) {
@@ -56,7 +72,7 @@ final class SqlReceivers {
             return new Found(o.getArgument(1), "Spring の " + o.getType().getNameAsString());
         }
         if (node instanceof ExplicitConstructorInvocationStmt s && !s.isThis() && s.getArguments().size() > 1) {
-            String parent = parent(s, SQL_OBJECTS);
+            String parent = parentOf.apply(s, SQL_OBJECTS);
             return parent == null ? null : new Found(s.getArgument(1), "Spring の " + parent);
         }
         if (!(node instanceof MethodCallExpr m) || m.getArguments().isEmpty()) {
@@ -65,7 +81,7 @@ final class SqlReceivers {
         String name = m.getNameAsString();
         if (name.equals("setSql") && m.getArguments().size() == 1) {
             String type = m.getScope().isEmpty() || m.getScope().get().isThisExpr() || m.getScope().get().isSuperExpr()
-                    ? parent(m, SQL_OBJECTS) : typeOf.apply(m.getScope().get());
+                    ? parentOf.apply(m, OWN_SQL) : typeOf.apply(m.getScope().get());
             return type == null ? null : SQL_OBJECTS.contains(type) ? new Found(m.getArgument(0), "Spring の " + type + " の setSql")
                     : BATCH.contains(type) ? new Found(m.getArgument(0), "Spring Batch の " + type + " の setSql") : null;
         }
@@ -73,8 +89,9 @@ final class SqlReceivers {
             String type = builder(m.getScope().get());
             return type == null ? null : new Found(m.getArgument(0), "Spring Batch の " + type + " の sql");
         }
-        if (RUNNER_METHODS.contains(name) && m.getScope().isPresent()) {
-            String type = typeOf.apply(m.getScope().get());
+        if (RUNNER_METHODS.contains(name)) {
+            boolean own = m.getScope().isEmpty() || m.getScope().get().isThisExpr() || m.getScope().get().isSuperExpr();
+            String type = own ? parentOf.apply(m, RUNNERS) : typeOf.apply(m.getScope().get());
             if (type == null || !RUNNERS.contains(type)) {
                 return null;
             }
@@ -94,12 +111,5 @@ final class SqlReceivers {
         }
         String type = e instanceof ObjectCreationExpr o ? o.getType().getNameAsString() : typeOf.apply(e);
         return type != null && BATCH_BUILDERS.contains(type) ? type : null;
-    }
-
-    /** node を書いたクラスが継承した、types のどれかの型の名前。無ければ null */
-    private static String parent(Node node, Set<String> types) {
-        ClassOrInterfaceDeclaration c = node.findAncestor(ClassOrInterfaceDeclaration.class).orElse(null);
-        return c == null ? null : c.getExtendedTypes().stream().map(t -> t.getNameAsString()).filter(types::contains)
-                .findFirst().orElse(null);
     }
 }

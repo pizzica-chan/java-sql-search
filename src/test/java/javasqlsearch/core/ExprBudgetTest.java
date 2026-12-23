@@ -43,4 +43,20 @@ class ExprBudgetTest {
         SqlStatement s = r.statements().get(0);
         assertTrue(s.notes().stream().anyMatch(n -> n.contains("値が決まらない部分")), s.notes()::toString);
     }
+
+    /** 入れ子の if と else の 70 段で StringBuilder を空にし直すと、分かれ道の 64 通りごとの読み取りに時間がかかる（直す前は 10 秒ほど） */
+    @Test
+    void deeplyNestedBranches() throws Exception {
+        StringBuilder body = new StringBuilder("StringBuilder sb = new StringBuilder(\"SELECT a FROM t\");\n");
+        for (int i = 0; i < 70; i++) {
+            body.append("if (k > ").append(i).append(") { sb.append(\" JOIN w").append(i).append(" ON 1 = 1\"); if (k == ").append(i)
+                    .append(") { sb.setLength(0); sb.append(\"SELECT a FROM x").append(i).append("\"); } else { sb.append(\" JOIN y")
+                    .append(i).append(" ON 1 = 1\"); }\n");
+        }
+        Files.writeString(dir.resolve("ItemMapper.java"), "package p;\nimport org.apache.ibatis.annotations.*;\npublic interface ItemMapper {\n"
+                + "    @SelectProvider(type = Sql.class, method = \"q\") int q(int k);\n    class Sql { public String q(int k) {\n" + body
+                + "}".repeat(70) + " return sb.toString(); } }\n}\n", StandardCharsets.UTF_8);
+        LoadResult r = assertTimeoutPreemptively(Duration.ofSeconds(8), () -> MapperScanner.load(dir, null, false));
+        assertTrue(r.statements().get(0).analysis().tables().size() > 100, r.statements().get(0).tables());
+    }
 }

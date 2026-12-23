@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import javasqlsearch.core.MapperScanner;
@@ -61,6 +62,14 @@ class TracedValuesTest {
     void recursiveCalls() throws Exception {
         assertEquals("[id, name]", values(" void f(String s) {\n if (s == null) { f(\"id\"); return; }\n m.q(s);\n }\n"
                 + " void c() { f(\"name\"); }"));
+    }
+
+    /** 再帰で渡す値は、呼び出し元をさかのぼらずに読めるので、検索の列にも入る */
+    @Test
+    void recursiveValuesAreSearched() throws Exception {
+        assertEquals("[c1, c2, id, name]", values(" void f(String s, int d) {\n if (d > 0) { f(\"id\", 0); this.f(d > 1 ? \"c1\" : \"c2\", 0); f(s, 0); }\n"
+                + " m.q(s);\n }\n void c() { f(\"name\", 1); }"));
+        assertTrue(result.statements().get(0).analysis().columns().keySet().containsAll(List.of("t.id", "t.c1", "t.c2")));
     }
 
     /** 1 行にいくつものメソッドを書いたファイルでは、どのメソッドの引数か決まらないので、値が決まらないとする */

@@ -108,7 +108,7 @@ public final class JdbcQueryReader {
         this.warn = warn;
         this.evaluator = new ExprEvaluator(sources);
         this.members = sources.members();
-        this.declarations.members(members);
+        this.declarations.withInheritedFields(members);
     }
 
     /** 文を読めた Java のソースの数 */
@@ -140,13 +140,16 @@ public final class JdbcQueryReader {
         List<String> unreadable = new ArrayList<>();
         unsureBatches.clear();
         UnreadLibrary.Files unread = new UnreadLibrary.Files();
+        java.util.function.Predicate<Path> reaching = sources.inheritors().reaching(
+                t -> HOLDERS.stream().anyMatch(t::contains), PROVIDED);
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             unread.add(sources.relative(file), text);
-            // 親クラスのフィールドの jdbcTemplate を使うだけのファイルは、import が無い
+            // 親クラスのフィールドの jdbcTemplate や、ほかのクラスのメソッドが返す JdbcTemplate を使うだけのファイルは、import が無い
             // javax.sql.DataSource だけを import して getConnection() で接続を受けるファイルもある
             if (!(text.contains("java.sql") || text.contains("javax.sql") || text.contains("jdbc")
-                    || text.contains("Jdbc") || text.contains("DatabaseClient") || SqlReceivers.mayContain(text))) {
+                    || text.contains("Jdbc") || text.contains("DatabaseClient") || SqlReceivers.mayContain(text)
+                    || mayCall(text) && reaching.test(file))) {
                 continue;
             }
             Optional<CompilationUnit> unit;
@@ -162,9 +165,6 @@ public final class JdbcQueryReader {
             String[] lines = text.split("\\r\\n|\\n|\\r", -1);
             int before = out.size();
             for (MethodCallExpr call : unit.get().findAll(MethodCallExpr.class)) {
-                if (call.getScope().isEmpty()) {
-                    continue;
-                }
                 Kind kind = kind(call);
                 if (kind == null || call.getArguments().isEmpty() && kind != Kind.SIMPLE_INSERT
                         && kind != Kind.SIMPLE_CALL) {
@@ -180,7 +180,7 @@ public final class JdbcQueryReader {
                     unreadable.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
                 }
             }
-            if (SqlReceivers.mayContain(text)) {
+            if (SqlReceivers.mayContain(text) || reaching.test(file)) {
                 readReceivers(file, lines, unit.get(), out, unreadable);
             }
             for (com.github.javaparser.ast.expr.MethodReferenceExpr ref
@@ -223,7 +223,8 @@ public final class JdbcQueryReader {
         if (!jdbc && !spring && !client && !insert && !simpleCall) {
             return null;
         }
-        String type = scopeType(call.getScope().get());
+        String type = call.getScope().isEmpty() || call.getScope().get() instanceof ThisExpr
+                || call.getScope().get().isSuperExpr() ? inheritedType(call) : scopeType(call.getScope().get());
         if (type == null) {
             return null;
         }
@@ -245,10 +246,35 @@ public final class JdbcQueryReader {
         return client && type.equals("JdbcClient") ? Kind.CLIENT : null;
     }
 
+    /**
+     * JdbcTemplate や QueryRunner を継承したクラスの中で、受け継いだメソッドを呼んでいれば、その継承した型の単純名。
+     * 引数の数の同じ、自分で書いたメソッドを呼んでいれば null
+     */
+    private String inheritedType(MethodCallExpr call) {
+        for (Node n = call; n != null; n = n.getParentNode().orElse(null)) {
+            if (n instanceof TypeDeclaration<?> t && t.getMethodsByName(call.getNameAsString()).stream()
+                    .anyMatch(m -> MemberTypes.accepts(m, call.getArguments().size()))
+                    && !call.getScope().map(Expression::isSuperExpr).orElse(false)) {
+                return null;
+            }
+        }
+        return members.inheritedKind(call, INHERITED_TYPES);
+    }
+
+    /** 親クラスのフィールドの型として、ファイルの文字列から探す言葉 */
+    private static final Set<String> HOLDERS = Set.of("JdbcTemplate", "JdbcOperations", "SimpleJdbc", "JdbcClient",
+            "DatabaseClient", "java.sql.Connection", "java.sql.Statement", "java.sql.PreparedStatement", "java.sql.*",
+            "javax.sql.DataSource", "QueryRunner", "jdbc.object", "JdbcCursorItemReader", "JdbcBatchItemWriter");
+
+    private static boolean mayCall(String text) {
+        return java.util.stream.Stream.of(JDBC_METHODS, SPRING_METHODS, INSERT_METHODS, CALL_METHODS, SqlReceivers.METHODS)
+                .flatMap(Set::stream).anyMatch(text::contains);
+    }
+
     /** JdbcTemplate のほかの、SQL の文字列を受け取るライブラリ（{@link SqlReceivers}）に渡した SQL を読む */
     private void readReceivers(Path file, String[] lines, CompilationUnit unit, List<ResolvedStatement> out,
                                List<String> unreadable) {
-        SqlReceivers receivers = new SqlReceivers(this::receiverType);
+        SqlReceivers receivers = new SqlReceivers(this::receiverType, this::receiverParent);
         unit.walk(node -> {
             try {
                 SqlReceivers.Found found = receivers.find(node, unit);
@@ -265,7 +291,18 @@ public final class JdbcQueryReader {
     private String receiverType(Expression e) {
         String type = e instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o ? o.getType().getNameAsString()
                 : declarations.expressionTypeName(e);
-        return type == null || type.isEmpty() ? null : simpleName(type.replaceAll("<.*", ""));
+        if (type == null || type.isEmpty()) {
+            return null;
+        }
+        // QueryRunner などを継承した自分のクラスは、継承した型の名前にする
+        String written = type.replaceAll("<.*", "");
+        String kind = e.findCompilationUnit().map(u -> members.kindOf(u, written, SqlReceivers.TYPES)).orElse(null);
+        return kind != null ? kind : simpleName(written);
+    }
+
+    /** node を書いたクラスが継承した、types のどれかの型の名前。親クラスの親クラスまでたどる。無ければ null */
+    private String receiverParent(Node node, Set<String> types) {
+        return members.inheritedKind(node, types);
     }
 
     /** SQL を受け取るメソッドのメソッド参照（jdbcTemplate::execute、connection::prepareStatement）か */
@@ -284,6 +321,11 @@ public final class JdbcQueryReader {
     private String scopeType(Expression scope) {
         // new SimpleJdbcInsert(ds).withTableName("pets").execute(...) のように、変数に入れずに続けて呼んだもの
         scope = SimpleJdbc.root(scope);
+        // (slave ? readTemplate : template).query(...) のように分かれる値は、型の分かる側の型にする
+        List<Expression> sides = Declarations.alternatives(scope);
+        if (sides.size() > 1) {
+            return sides.stream().map(this::scopeType).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+        }
         if (scope instanceof com.github.javaparser.ast.expr.CastExpr c) {
             return springType(scope, Declarations.typeName(c.getType()));
         }
@@ -297,7 +339,7 @@ public final class JdbcQueryReader {
             name = n.getNameAsString();
         } else if (Declarations.referredVariable(scope) != null) {
             name = Declarations.referredVariable(scope);
-        } else if (scope instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr) {
+        } else if (scope instanceof FieldAccessExpr f && (f.getScope() instanceof ThisExpr || f.getScope().isSuperExpr())) {
             name = f.getNameAsString();
             fieldsOnly = true;
         } else if (scope instanceof MethodCallExpr m && JDBC_RETURNS.containsKey(m.getNameAsString())) {
@@ -327,7 +369,7 @@ public final class JdbcQueryReader {
         }
         Declarations.Found found = declarations.find(scope, name, fieldsOnly);
         if (found == null) {
-            // 親クラスで宣言したフィールドなど。jdbcTemplate のような名前から決める
+            // 読み込んだフォルダに無い親クラスで宣言したフィールドなど。jdbcTemplate のような名前から決める
             return typeByName(name);
         }
         String type = found.type();
@@ -343,6 +385,15 @@ public final class JdbcQueryReader {
     /** SQL を受け取る型の単純名 */
     private static final Set<String> KNOWN_TYPES = java.util.stream.Stream.of(JDBC_TYPES, SPRING_TYPES, INSERT_TYPES,
             CALL_TYPES, CLIENT_TYPES).flatMap(Set::stream).collect(java.util.stream.Collectors.toUnmodifiableSet());
+
+    /** ほかのクラスから受け取って SQL を実行する型と、それを返すメソッドを持つ親クラス */
+    private static final Set<String> PROVIDED = java.util.stream.Stream.of(KNOWN_TYPES, SqlReceivers.TYPES,
+            Set.of("DataSource", "JdbcDaoSupport", "NamedParameterJdbcDaoSupport")).flatMap(Set::stream)
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+
+    /** 受け継いだメソッドを、受け手を書かずに呼べる型 */
+    private static final Set<String> INHERITED_TYPES = java.util.stream.Stream.of(SPRING_TYPES, INSERT_TYPES, CALL_TYPES)
+            .flatMap(Set::stream).collect(java.util.stream.Collectors.toUnmodifiableSet());
 
     /** 型の単純名。JdbcTemplate などを継承した自分のクラスなら、継承した型の名前にする */
     private String springType(Node at, String type) {
@@ -797,7 +848,7 @@ public final class JdbcQueryReader {
             Expression array = written.get(0);
             TypeDeclaration<?> type = array.findAncestor(TypeDeclaration.class).orElse(null);
             if (array instanceof NameExpr n && type != null) {
-                Expression field = Elements.fieldInitializer(type, n.getNameAsString());
+                Expression field = Elements.fieldInitializer(type, n.getNameAsString(), sources);
                 array = field == null ? array : field;
             }
             List<Expression> elements = Elements.of(array);

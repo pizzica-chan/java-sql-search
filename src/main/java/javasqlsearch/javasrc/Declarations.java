@@ -76,6 +76,21 @@ final class Declarations {
         this.members = members;
     }
 
+    /** ほかのファイルの親クラスから受け継いだフィールドも、変数の宣言として探すか */
+    private boolean inherited;
+
+    /** 親クラスから受け継いだフィールドも、変数の宣言として探すようにする */
+    void withInheritedFields(MemberTypes members) {
+        this.members = members;
+        inherited = true;
+    }
+
+    /** 型の宣言か無名クラス n が受け継いだフィールドの型。探さないか、分からなければ null */
+    private Type inheritedField(Node n, String name) {
+        return inherited && (n instanceof TypeDeclaration<?> || n instanceof ObjectCreationExpr)
+                ? members.inheritedField(n, name) : null;
+    }
+
     Declarations(boolean preferCreatedType) {
         this.preferCreatedType = preferCreatedType;
     }
@@ -319,6 +334,10 @@ final class Declarations {
                     return new Found(t, true);
                 }
             }
+            Type parent = inheritedField(n, name);
+            if (parent != null) {
+                return new Found(typeName(parent), true);
+            }
         }
         return null;
     }
@@ -409,11 +428,11 @@ final class Declarations {
                         || d.getParentNode().orElse(null) instanceof ForEachStmt
                         // 初期値の中の at（var t = t.next(); の t）からは、その宣言を読まない。こうすると、たどる初期値は
                         // ファイルの前のほうへ移っていくだけになり、たどる処理は終わる
-                        || v.isAncestorOf(at) || !v.getBegin().map(p -> p.isBefore(here)).orElse(false)) {
+                        || contains(v, at) || !v.getBegin().map(p -> p.isBefore(here)).orElse(false)) {
                     continue;
                 }
                 Node scope = scopeOf(v);
-                if (scope != null && scope.isAncestorOf(at)) {
+                if (scope != null && contains(scope, at)) {
                     return v.getInitializer().get();
                 }
             }
@@ -436,12 +455,25 @@ final class Declarations {
     }
 
     /**
+     * inner が outer の中（outer 自身は含まない）にあるか。JavaParser の isAncestorOf は outer の中をすべて調べるので、
+     * 長いメソッドで何度も呼ぶと時間がかかる。ここでは inner から親をたどる
+     */
+    static boolean contains(Node outer, Node inner) {
+        for (Node p = inner == null ? null : inner.getParentNode().orElse(null); p != null; p = p.getParentNode().orElse(null)) {
+            if (p == outer) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * body の中で宣言した、名前 name のローカル変数のうち、at から見える宣言。at を含む範囲（{@link #scopeOf}）で、
      * at より前に宣言したもののうち、いちばん内側のもの。兄弟のブロックで同じ名前を宣言し直しても、at のある
      * ブロックの宣言を選ぶ。at から見える宣言が無ければ空（at が body の外にあるか null なら、body の最初の宣言）
      */
     static Optional<VariableDeclarator> visibleLocal(Node body, Node at, String name) {
-        boolean inside = at != null && body.isAncestorOf(at);
+        boolean inside = at != null && contains(body, at);
         Position here = inside ? at.getBegin().orElse(null) : null;
         VariableDeclarator best = null;
         for (VariableDeclarator v : body.findAll(VariableDeclarator.class)) {
@@ -453,9 +485,9 @@ final class Declarations {
             }
             Node scope = scopeOf(v);
             // 初期値の中（String sql = sql + ...）からは、その宣言は見えない
-            if (scope != null && scope.isAncestorOf(at) && !v.isAncestorOf(at)
+            if (scope != null && contains(scope, at) && !contains(v, at)
                     && v.getBegin().map(p -> p.isBefore(here)).orElse(false)
-                    && (best == null || best.isAncestorOf(v) || scopeOf(best).isAncestorOf(v))) {
+                    && (best == null || contains(best, v) || contains(scopeOf(best), v))) {
                 best = v;
             }
         }
@@ -487,15 +519,16 @@ final class Declarations {
     }
 
     /**
-     * 変数を変える式 n が、そのあとに書いた use の前に動くことがあるか。n と use を同じ繰り返し（for、while、do）が囲み、
+     * 変数を変える式 n が、そのあとに書いた use の前に動くことがあるか。n と use を同じ繰り返し（for、while、do と、
+     * list.forEach(x -> ...) のように何度も動くかもしれないラムダ式）が囲み、
      * その繰り返しが変数の宣言を使える範囲 scope の中にあれば、前の回で n が動いてから use が動く
      */
     static boolean loopCarried(Node n, Node use, Node scope) {
         for (Node p = n.getParentNode().orElse(null); p != null && p != scope; p = p.getParentNode().orElse(null)) {
             if ((p instanceof com.github.javaparser.ast.stmt.ForStmt || p instanceof ForEachStmt
                     || p instanceof com.github.javaparser.ast.stmt.WhileStmt
-                    || p instanceof com.github.javaparser.ast.stmt.DoStmt)
-                    && p.isAncestorOf(use) && (scope == null || scope.isAncestorOf(p))) {
+                    || p instanceof com.github.javaparser.ast.stmt.DoStmt || p instanceof LambdaExpr)
+                    && contains(p, use) && (scope == null || contains(scope, p))) {
                 return true;
             }
         }
@@ -586,10 +619,10 @@ final class Declarations {
             }
             Node statement = p.findAncestor(com.github.javaparser.ast.stmt.SwitchEntry.class)
                     .map(e -> (Node) e).orElse(null);
-            if (statement == null || !statement.isAncestorOf(at)) {
+            if (statement == null || !contains(statement, at)) {
                 statement = p.findAncestor(com.github.javaparser.ast.stmt.Statement.class).orElse(null);
             }
-            if (statement != null && statement.isAncestorOf(at)) {
+            if (statement != null && contains(statement, at)) {
                 inner = p;
             }
             before = p;
@@ -909,7 +942,7 @@ final class Declarations {
             Type held = heldType(m);
             return held != null ? held : memberType(m);
         }
-        if (e instanceof FieldAccessExpr f && !(f.getScope() instanceof ThisExpr)) {
+        if (e instanceof FieldAccessExpr f && !(f.getScope() instanceof ThisExpr || f.getScope().isSuperExpr())) {
             // ほかのオブジェクトのフィールド（holder.mappers）
             ClassOrInterfaceType owner = members == null ? null : ownerType(f.getScope());
             return owner == null ? null : f.findCompilationUnit()
@@ -1535,7 +1568,7 @@ final class Declarations {
         if (e instanceof NameExpr n) {
             name = n.getNameAsString();
             fieldsOnly = false;
-        } else if (e instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr) {
+        } else if (e instanceof FieldAccessExpr f && (f.getScope() instanceof ThisExpr || f.getScope().isSuperExpr())) {
             name = f.getNameAsString();
             fieldsOnly = true;
         } else {
@@ -1584,6 +1617,10 @@ final class Declarations {
                         }
                     }
                 }
+            }
+            Type parent = inheritedField(n, name);
+            if (parent != null) {
+                return parent;
             }
         }
         return null;

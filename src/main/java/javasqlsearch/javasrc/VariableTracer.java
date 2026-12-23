@@ -1098,7 +1098,7 @@ public final class VariableTracer {
         String setter = "set" + Character.toUpperCase(key.charAt(0)) + key.substring(1);
         // ラムダ式の中の呼び出しは、いつ動くか分からないので、あとに書いた書き込みも届くものとする
         boolean later = deferred(call, scope) != null;
-        for (NameExpr u : scope.findAll(NameExpr.class, x -> x.getNameAsString().equals(name) && !x.isDescendantOf(call)
+        for (NameExpr u : scope.findAll(NameExpr.class, x -> x.getNameAsString().equals(name) && !Declarations.contains(call, x)
                 && Declarations.refersTo(x, name, scope))) {
             String how = position(u) >= callAt && !later && !inSameLoop(u, call, scope) ? null
                     : changedBy(u, key, setter, typeName);
@@ -1112,7 +1112,7 @@ public final class VariableTracer {
         List<Expression> anytime = new ArrayList<>();
         for (Node x : scope.findAll(Node.class, y -> y instanceof MethodCallExpr || y instanceof AssignExpr
                 || y instanceof com.github.javaparser.ast.expr.ObjectCreationExpr)) {
-            if (x == call || call.isDescendantOf(x) || !Declarations.refersTo(x, name, scope)) {
+            if (x == call || Declarations.contains(x, call) || !Declarations.refersTo(x, name, scope)) {
                 continue;
             }
             // mapper の呼び出しよりあとの書き込みは、同じループの中なら次の回の呼び出しに届く
@@ -1121,7 +1121,7 @@ public final class VariableTracer {
                 continue;
             }
             Node lambda = deferred(x, scope);
-            List<Expression> written = lambda == null || call.isDescendantOf(lambda) ? writes : anytime;
+            List<Expression> written = lambda == null || Declarations.contains(lambda, call) ? writes : anytime;
             if (x instanceof AssignExpr a) {
                 // cond.sortColumn = "name"
                 if (a.getTarget() instanceof FieldAccessExpr f && f.getScope() instanceof NameExpr s
@@ -1352,7 +1352,7 @@ public final class VariableTracer {
         for (Node p = call.getParentNode().orElse(null); p != null && p != scope; p = p.getParentNode().orElse(null)) {
             if ((p instanceof com.github.javaparser.ast.stmt.ForStmt || p instanceof com.github.javaparser.ast.stmt.ForEachStmt
                     || p instanceof com.github.javaparser.ast.stmt.WhileStmt || p instanceof com.github.javaparser.ast.stmt.DoStmt)
-                    && x.isDescendantOf(p)) {
+                    && Declarations.contains(p, x)) {
                 return true;
             }
         }
@@ -1444,7 +1444,7 @@ public final class VariableTracer {
             }
             block = block.getParentNode().orElse(null);
         }
-        return block != null && call.isDescendantOf(block);
+        return block != null && Declarations.contains(block, call);
     }
 
     /**
@@ -1633,7 +1633,7 @@ public final class VariableTracer {
             }
             for (Node t = n; t != null; t = t.getParentNode().orElse(null)) {
                 if (t instanceof TypeDeclaration<?> type && type.getFieldByName(n.getNameAsString()).isPresent()) {
-                    Expression init = Elements.fieldInitializer(type, n.getNameAsString());
+                    Expression init = Elements.fieldInitializer(type, n.getNameAsString(), sources);
                     return init == null ? null : elements(init, level + 1);
                 }
             }
@@ -1641,7 +1641,7 @@ public final class VariableTracer {
         }
         if (list instanceof FieldAccessExpr f) {
             Optional<JavaSources.TypeLocation> type = typeOfScope(f.getScope());
-            Expression init = type.map(t -> Elements.fieldInitializer(t.type(), f.getNameAsString())).orElse(null);
+            Expression init = type.map(t -> Elements.fieldInitializer(t.type(), f.getNameAsString(), sources)).orElse(null);
             return init == null ? null : elements(init, level + 1);
         }
         if (list instanceof MethodCallExpr m && m.getNameAsString().equals("stream") && m.getScope().isPresent()) {
@@ -1662,7 +1662,7 @@ public final class VariableTracer {
 
     /** メソッド cd の引数 name を n で使うときの値。n より前で入れ直していれば、入れた値も候補にする */
     private Val parameterValue(NameExpr n, String name, CallableDeclaration<?> cd) {
-        Val unchanged = new Val(Kind.PARAMETER, List.of(), name, false, "", 0);
+        Val unchanged = withSelfCalls(n, name, cd);
         List<AssignExpr> assigns = cd.findAll(AssignExpr.class, a -> a.getTarget() instanceof NameExpr t
                 && t.getNameAsString().equals(name) && Declarations.refersTo(t, name, cd));
         if (assigns.stream().anyMatch(a -> a.getOperator() != AssignExpr.Operator.ASSIGN)
@@ -1688,6 +1688,33 @@ public final class VariableTracer {
     }
 
     /**
+     * メソッド cd の引数 name に、呼び出し元が渡す値。cd の中で自分自身を呼んで渡す値（rec("id")）は、呼び出し元を
+     * さかのぼらなくても読めるので、候補に入れる。読めない値は、さかのぼって読むときに扱うので、ここでは入れない
+     */
+    private Val withSelfCalls(NameExpr n, String name, CallableDeclaration<?> cd) {
+        Val out = new Val(Kind.PARAMETER, List.of(), name, false, "", 0);
+        int index = 0;
+        while (index < cd.getParameters().size() && !cd.getParameter(index).getNameAsString().equals(name)) {
+            index++;
+        }
+        if (!(cd instanceof MethodDeclaration) || index == cd.getParameters().size() || cd.getParameter(index).isVarArgs()) {
+            return out;
+        }
+        for (MethodCallExpr call : cd.findAll(MethodCallExpr.class, m -> m.getNameAsString().equals(cd.getNameAsString())
+                && m.getArguments().size() == cd.getParameters().size()
+                && m.getScope().map(ThisExpr.class::isInstance).orElse(true))) {
+            Expression passed = call.getArgument(index);
+            if (Numbers.converts(cd.getParameter(index).getType(), passed)) {
+                continue;
+            }
+            Val v = guarded(n, () -> eval(passed));
+            Val both = v.kind() == Kind.UNKNOWN ? null : Val.either(out, v.withoutOrigin());
+            out = both == null ? out : both;
+        }
+        return out;
+    }
+
+    /**
      * 使った場所 use より前で、declaredAt で宣言した変数に入れた値の候補。use まで必ず通る場所で最後に入れた値（宣言の値 initial か、
      * use を囲むブロックに書いた = の値）と、そのあとで if などの中で入れた値を返す（String t = "x"; t = "y"; なら "y"、
      * if と else で入れたなら両方）。use と同じ繰り返しの中で use よりあとに入れた値も、次の回で使うので返す
@@ -1702,7 +1729,7 @@ public final class VariableTracer {
             Node stmt = a.getParentNode().orElse(null);
             Node block = stmt instanceof com.github.javaparser.ast.stmt.ExpressionStmt ? stmt.getParentNode().orElse(null) : null;
             // s = s == null ? "id" : s の右側の s は、入れ直す前の値
-            if (p < at && !a.isAncestorOf(use) && p > lastAt && block instanceof com.github.javaparser.ast.stmt.BlockStmt && use.isDescendantOf(block)) {
+            if (p < at && !Declarations.contains(a, use) && p > lastAt && block instanceof com.github.javaparser.ast.stmt.BlockStmt && Declarations.contains(block, use)) {
                 last = a.getValue();
                 lastAt = p;
             }
@@ -1714,8 +1741,8 @@ public final class VariableTracer {
         for (AssignExpr a : assigns) {
             long p = position(a);
             // use よりあとでも、use と同じ繰り返しの中なら、前の回で入れた値を use で使う
-            if (p < at && !a.isAncestorOf(use) && p > lastAt
-                    || (p > at || a.isAncestorOf(use)) && Declarations.loopCarried(a, use, scope)) {
+            if (p < at && !Declarations.contains(a, use) && p > lastAt
+                    || (p > at || Declarations.contains(a, use)) && Declarations.loopCarried(a, use, scope)) {
                 out.add(a.getValue());
             }
         }
@@ -1733,7 +1760,7 @@ public final class VariableTracer {
             VariableDeclarator best = null;
             for (VariableDeclarator v : body.findAll(VariableDeclarator.class, v -> v.getNameAsString().equals(name)
                     && v.findAncestor(FieldDeclaration.class).isEmpty())) {
-                if (position(v) < at && n.isDescendantOf(scopeOf(v)) && (best == null || position(v) > position(best))) {
+                if (position(v) < at && Declarations.contains(scopeOf(v), n) && (best == null || position(v) > position(best))) {
                     best = v;
                 }
             }
@@ -1980,7 +2007,7 @@ public final class VariableTracer {
                 for (com.github.javaparser.ast.stmt.ReturnStmt r
                         : md.getBody().get().findAll(com.github.javaparser.ast.stmt.ReturnStmt.class)) {
                     // ラムダや無名クラスの中の return は、このメソッドの戻り値ではない
-                    if (r.findAncestor(LambdaExpr.class).filter(l -> l.isDescendantOf(md)).isPresent()
+                    if (r.findAncestor(LambdaExpr.class).filter(l -> Declarations.contains(md, l)).isPresent()
                             || r.findAncestor(CallableDeclaration.class).orElse(null) != md) {
                         continue;
                     }

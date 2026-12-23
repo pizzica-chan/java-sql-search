@@ -218,6 +218,10 @@ final class ExprEvaluator {
         } finally {
             forks = null;
             mutationCache.clear();
+            alwaysCache.clear();
+            assignCache.clear();
+            changesCache.clear();
+            localCache.clear();
             branchCache.clear();
             taken.clear();
             planned = Map.of();
@@ -978,14 +982,7 @@ final class ExprEvaluator {
     /** 変数 name の値を変える式のうち、いまの回で動くもの。引数は {@link #changedValue} と同じ */
     private Changes changesOf(String name, Node key, long declared, Node scope, Ctx ctx, Node use) {
         Node method = ctx.method();
-        List<Node> mutations = new ArrayList<>();
-        for (Node n : mutationsOf(name, ctx)) {
-            if (position(n) > declared && (scope == null || scope.isAncestorOf(n))
-                    && (use == null || position(n) <= position(use) || Declarations.loopCarried(n, use, scope))
-                    && !leavesBefore(n, use, method)) {
-                mutations.add(n);
-            }
-        }
+        List<Node> mutations = new ArrayList<>(changesBefore(name, key, declared, scope, ctx, use));
         if (use == null) {
             dropAfterRebinding(mutations, name, key, method);
         }
@@ -996,7 +993,7 @@ final class ExprEvaluator {
             if (n instanceof Expression a && resets(a, name)) {
                 Statement whole = alwaysRuns(a, name, use, method);
                 if (whole != null) {
-                    starts.removeIf(s -> !whole.isAncestorOf(s));
+                    starts.removeIf(s -> !Declarations.contains(whole, s));
                     fromInitial = false;
                 }
                 starts.add(a);
@@ -1011,7 +1008,8 @@ final class ExprEvaluator {
         java.util.LinkedList<Node> nodes = new java.util.LinkedList<>();
         for (int i = mutations.size() - 1; i >= 0; i--) {
             Node n = mutations.get(i);
-            if (starts.contains(n) || start != null && (position(n) < position(start) || otherSide(n, start))
+            // Node の equals は中身を比べるので、同じ式かどうかは == で見る
+            if (starts.stream().anyMatch(s -> s == n) || start != null && (position(n) < position(start) || otherSide(n, start))
                     || afterOtherStart(n, start, starts, name, method)
                     || forks != null && !onChosenBranch(n, name, ctx, start)) {
                 continue;
@@ -1029,11 +1027,35 @@ final class ExprEvaluator {
         return new Changes(start, false, nodes);
     }
 
+    /** 分かれ道の側ごとに読むあいだ覚えておく、{@link #changesBefore} の答え（変数の宣言、使った所の順に引く） */
+    private final Map<Fork, Map<Fork, List<Node>>> changesCache = new HashMap<>();
+
+    /** 変数 name の値を変える式のうち、宣言から use までに書いたもの（どの側にあるかは見ない） */
+    private List<Node> changesBefore(String name, Node key, long declared, Node scope, Ctx ctx, Node use) {
+        Map<Fork, List<Node>> byUse = forks == null ? null
+                : changesCache.computeIfAbsent(new Fork(key, name), k -> new HashMap<>());
+        List<Node> known = byUse == null ? null : byUse.get(new Fork(use, ""));
+        if (known == null) {
+            known = new ArrayList<>();
+            for (Node n : mutationsOf(name, ctx)) {
+                if (position(n) > declared && (scope == null || Declarations.contains(scope, n))
+                        && (use == null || position(n) <= position(use) || Declarations.loopCarried(n, use, scope))
+                        && !leavesBefore(n, use, ctx.method())) {
+                    known.add(n);
+                }
+            }
+            if (byUse != null) {
+                byUse.put(new Fork(use, ""), known);
+            }
+        }
+        return known;
+    }
+
     /** m を書いた文が、use を含むブロック（use が null ならメソッドの本体）に直に書いてあり、use の前に必ず通るか */
     private static boolean alwaysReached(MethodCallExpr m, Node use, Node method) {
         return m.getParentNode().orElse(null) instanceof ExpressionStmt s
                 && s.getParentNode().orElse(null) instanceof com.github.javaparser.ast.stmt.BlockStmt block
-                && (use == null ? block.getParentNode().orElse(null) == method : block.isAncestorOf(use));
+                && (use == null ? block.getParentNode().orElse(null) == method : Declarations.contains(block, use));
     }
 
     /** StringBuilder の変数 name を渡した先で、いまの回で空にするか */
@@ -1055,13 +1077,13 @@ final class ExprEvaluator {
      * n の前に、選んだ代入 start とは別の代入を必ず通るか（if の中で空にしてから足す append は、空にしない側では動かない）。
      * if と else の両方で入れ直すときのように、start を含む文の代入は、start の代わりに動くものなので数えない
      */
-    private static boolean afterOtherStart(Node n, Node start, List<Node> starts, String name, Node method) {
+    private boolean afterOtherStart(Node n, Node start, List<Node> starts, String name, Node method) {
         return starts.stream().anyMatch(s -> {
             if (s == start || position(s) > position(n) || start != null && position(s) < position(start)) {
                 return false;
             }
             Statement whole = alwaysRuns((Expression) s, name, n, method);
-            return whole != null && (start == null || !whole.isAncestorOf(start));
+            return whole != null && (start == null || !Declarations.contains(whole, start));
         });
     }
 
@@ -1214,7 +1236,7 @@ final class ExprEvaluator {
             if (p instanceof com.github.javaparser.ast.stmt.BlockStmt b && b.getStatements().isNonEmpty()
                     && (b.getStatements().getLast().get() instanceof ReturnStmt && use != null
                             || b.getStatements().getLast().get() instanceof com.github.javaparser.ast.stmt.ThrowStmt)
-                    && (use == null || !b.isAncestorOf(use))) {
+                    && (use == null || !Declarations.contains(b, use))) {
                 return true;
             }
         }
@@ -1225,20 +1247,46 @@ final class ExprEvaluator {
      * 代入 a を含む文のうち、use の前に必ず通り、どの側でも変数に値を入れるもの（代入の文か、すべての側で入れる if と else
      * など）。無ければ null
      */
-    private static Statement alwaysRuns(Expression a, String name, Node use, Node method) {
-        Statement found = null;
+    private Statement alwaysRuns(Expression a, String name, Node use, Node method) {
+        if (forks == null) {
+            return findAlwaysRuns(a, name, use, method);
+        }
+        Map<Fork, Optional<Statement>> known = alwaysCache.computeIfAbsent(new Fork(a, name), k -> new HashMap<>());
+        return known.computeIfAbsent(new Fork(use, ""), k -> Optional.ofNullable(findAlwaysRuns(a, name, use, method)))
+                .orElse(null);
+    }
+
+    /** 分かれ道の側ごとに読むあいだ覚えておく、{@link #alwaysRuns} の答え（代入と変数、使った所の順に引く） */
+    private final Map<Fork, Map<Fork, Optional<Statement>>> alwaysCache = new HashMap<>();
+    /** 分かれ道の側ごとに読むあいだ覚えておく、{@link #assigns(Statement, String)} の答え */
+    private final Map<Fork, Boolean> assignCache = new HashMap<>();
+
+    private Statement findAlwaysRuns(Expression a, String name, Node use, Node method) {
+        Set<Node> aroundUse = ancestors(use);
         for (Node p = a; p != null && p != method; p = p.getParentNode().orElse(null)) {
             Node parent = p.getParentNode().orElse(null);
             if (p instanceof Statement s && parent instanceof com.github.javaparser.ast.stmt.BlockStmt block
-                    && (use == null ? block.getParentNode().orElse(null) == method : block.isAncestorOf(use))) {
+                    && (use == null ? block.getParentNode().orElse(null) == method : aroundUse.contains(block))) {
                 return assigns(s, name) ? s : null;
             }
         }
-        return found;
+        return null;
     }
 
     /** 文 s を通ると、必ず変数に別の値を入れるか */
-    private static boolean assigns(Statement s, String name) {
+    private boolean assigns(Statement s, String name) {
+        Fork key = new Fork(s, name);
+        Boolean known = forks == null ? null : assignCache.get(key);
+        if (known == null) {
+            known = findAssigns(s, name);
+            if (forks != null) {
+                assignCache.put(key, known);
+            }
+        }
+        return known;
+    }
+
+    private boolean findAssigns(Statement s, String name) {
         if (s instanceof ExpressionStmt e) {
             return resets(e.getExpression(), name);
         }
@@ -1270,11 +1318,20 @@ final class ExprEvaluator {
         return false;
     }
 
+    /** n を囲むノード（n は含まない）。n が null なら空 */
+    private static Set<Node> ancestors(Node n) {
+        Set<Node> out = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Node p = n == null ? null : n.getParentNode().orElse(null); p != null; p = p.getParentNode().orElse(null)) {
+            out.add(p);
+        }
+        return out;
+    }
+
     /** a と b が、同じ if か switch の、いっしょには動かない側にあるか */
     private static boolean otherSide(Node a, Node b) {
-        Node child = a;
-        for (Node p = a.getParentNode().orElse(null); p != null; child = p, p = p.getParentNode().orElse(null)) {
-            if (p.isAncestorOf(b)) {
+        Set<Node> aroundB = ancestors(b);
+        for (Node p = a.getParentNode().orElse(null); p != null; p = p.getParentNode().orElse(null)) {
+            if (aroundB.contains(p)) {
                 return p instanceof IfStmt || p instanceof com.github.javaparser.ast.stmt.SwitchStmt w
                         && w.getEntries().stream().anyMatch(x -> x.getType() != SwitchEntry.Type.STATEMENT_GROUP);
             }
@@ -1284,7 +1341,8 @@ final class ExprEvaluator {
 
     /** 中身を書き換えられる型（StringBuilder やリスト）の変数として扱う型の名前 */
     private static final java.util.regex.Pattern MUTABLE_TYPE = java.util.regex.Pattern.compile(
-            "StringBuilder|StringBuffer|StringJoiner|List|ArrayList|LinkedList|Collection|Set|LinkedHashSet");
+            "StringBuilder|StringBuffer|StringJoiner|List|ArrayList|LinkedList|Collection|Vector|(?:Linked|Hash|LinkedHash|Tree"
+                    + "|Sorted)?Set|(?:Array)?Deque|Queue|\\w+\\[]");
     /** 変数を渡しても中身を書き換えない、変数自身のメソッド（sb.append(x) は値を足す式として別に読む） */
     private static final Set<String> OWN_METHODS = Set.of("append", "insert", "add", "toString", "length",
             "isEmpty", "size", "contains", "indexOf", "lastIndexOf", "charAt", "substring");
@@ -1295,7 +1353,9 @@ final class ExprEvaluator {
             "Collections.sort", "Collections.reverse", "Collections.unmodifiableList", "Collections.unmodifiableSet",
             "Collections.unmodifiableCollection", "List.copyOf", "Set.copyOf",
             // 足す要素は localList で読む
-            "Collections.addAll");
+            "Collections.addAll", "Arrays.fill", "Collections.fill", "Collections.replaceAll", "Arrays.setAll",
+            "Arrays.parallelSetAll", "Arrays.sort", "Arrays.stream", "Arrays.asList", "Arrays.copyOf", "Arrays.toString",
+            "Stream.of");
     /** 渡した変数を写すだけのコンストラクターの型（new ArrayList&lt;&gt;(list)） */
     private static final Set<String> COPYING_TYPES = Set.of("StringBuilder", "StringBuffer", "String", "ArrayList",
             "LinkedList", "HashSet", "LinkedHashSet", "TreeSet", "ArrayDeque", "Vector");
@@ -1322,8 +1382,8 @@ final class ExprEvaluator {
         long declared = position(v);
         for (Node call : ctx.method().findAll(Node.class, n -> n instanceof MethodCallExpr
                 || n instanceof com.github.javaparser.ast.expr.ObjectCreationExpr)) {
-            if (position(call) <= declared || position(call) > position(use)
-                    || scope != null && !scope.isAncestorOf(call) || !appendersIn(call, name, ctx).isEmpty()) {
+            if (position(call) <= declared || position(call) > position(use) && !Declarations.loopCarried(call, use, scope)
+                    || scope != null && !Declarations.contains(scope, call) || !appendersIn(call, name, ctx).isEmpty()) {
                 continue;
             }
             List<Expression> args;
@@ -1363,7 +1423,7 @@ final class ExprEvaluator {
      */
     private boolean onChosenBranch(Node n, String name, Ctx ctx, Node start) {
         for (Branch b : branchesOf(n, name, ctx)) {
-            if ((start == null || !b.top().isAncestorOf(start)) && b.index() != side(b.top(), name, b.count())) {
+            if ((start == null || !Declarations.contains(b.top(), start)) && b.index() != side(b.top(), name, b.count())) {
                 return false;
             }
         }
@@ -1483,7 +1543,7 @@ final class ExprEvaluator {
             "filter", "limit", "skip", "peek", "toArray", "clone", "subList");
 
     /** 配列を作る式か、配列の型で宣言した変数か */
-    private static boolean isArray(Expression e, Ctx ctx) {
+    private boolean isArray(Expression e, Ctx ctx) {
         if (!(e instanceof NameExpr n)) {
             return e instanceof ArrayCreationExpr;
         }
@@ -1538,7 +1598,7 @@ final class ExprEvaluator {
             if (!(t instanceof TypeDeclaration<?> owner) || owner.getFieldByName(name).isEmpty()) {
                 continue;
             }
-            Expression init = Elements.fieldInitializer(owner, name);
+            Expression init = Elements.fieldInitializer(owner, name, sources);
             if (init == null || !visiting.add(init)) {
                 return Optional.empty();
             }
@@ -1564,7 +1624,7 @@ final class ExprEvaluator {
         try {
             String name = v.getNameAsString();
             Node scope = Declarations.scopeOf(v);
-            guessed |= passedToOtherMethod(v, ctx, scope, use);
+            boolean passed = passedToOtherMethod(v, ctx, scope, use);
             // 必ず通る clear() と代入より前に入れた値は残らない
             Node last = v;
             for (Node n : mutationsOf(name, ctx)) {
@@ -1578,12 +1638,21 @@ final class ExprEvaluator {
             }
             long start = position(last);
             Node first = last;
+            java.util.function.Predicate<Node> before = n -> position(n) > start
+                    && (position(n) < position(use) || Declarations.loopCarried(n, use, scope));
+            Set<String> names = aliases(name, ctx, use);
             List<Node> changes = new ArrayList<>(ctx.method().findAll(Node.class, n -> n == first && n instanceof AssignExpr
-                    || position(n) > start && (position(n) < position(use) || Declarations.loopCarried(n, use, scope))
-                            && addsTo(n, name) && Declarations.refersTo(n, name, ctx.method())));
+                    || before.test(n) && names.stream().anyMatch(x -> (x.equals(name) || !assigns(n, x))
+                            && (addsTo(n, x) || changesItems(n, x)) && Declarations.refersTo(n, x, ctx.method()))));
             changes.sort(Comparator.comparingLong(ExprEvaluator::position));
+            // 読まない所で要素を変えるかもしれなければ、値の分からない要素を足す
+            boolean escaped = ctx.method().findFirst(NameExpr.class, n -> names.contains(n.getNameAsString())
+                    && before.test(n) && !isAlias(n, names) && Elements.escapes(n, READ_CHANGES)
+                    && Declarations.refersTo(n, n.getNameAsString(), ctx.method())).isPresent();
             for (Node n : changes) {
-                if (n instanceof AssignExpr a) {
+                if (names.stream().anyMatch(x -> changesItems(n, x))) {
+                    changeItems(n, items, ctx, use);
+                } else if (n instanceof AssignExpr a) {
                     // list = List.of(...) は要素の並び、array[0] = "a" は要素
                     items.addAll(a.getTarget() instanceof NameExpr ? elements(a.getValue(), ctx) : List.of(eval(a.getValue(), ctx)));
                 } else if (n instanceof MethodReferenceExpr) {
@@ -1595,7 +1664,7 @@ final class ExprEvaluator {
                     if (!m.getNameAsString().equals("addAll")) {
                         // add(位置, 値) の値は末尾の引数
                         items.add(eval(args.get(args.size() - 1), ctx));
-                    } else if (m.getScope().get().toString().equals(name)) {
+                    } else if (names.contains(m.getScope().get().toString())) {
                         items.addAll(elements(args.get(args.size() - 1), ctx));
                     } else if (args.size() == 2 && isArray(args.get(1), ctx)) {
                         items.addAll(elements(args.get(1), ctx));
@@ -1605,10 +1674,89 @@ final class ExprEvaluator {
                     }
                 }
             }
+            if (escaped || passed) {
+                items.add(unknown(v.getName()));
+            }
             return items;
         } finally {
             visiting.remove(v);
         }
+    }
+
+    /** 変数 name と同じリストか配列を入れた、use から見えるローカル変数の名前（name を含む） */
+    private static Set<String> aliases(String name, Ctx ctx, Node use) {
+        Set<String> names = new java.util.LinkedHashSet<>(Set.of(name));
+        for (boolean more = true; more; ) {
+            more = ctx.method().findAll(VariableDeclarator.class).stream()
+                    .filter(v -> v.getInitializer().orElse(null) instanceof NameExpr n && names.contains(n.getNameAsString())
+                            && Declarations.refersTo(v, n.getNameAsString(), ctx.method()))
+                    .map(v -> names.add(v.getNameAsString())).reduce(false, Boolean::logicalOr);
+        }
+        return names;
+    }
+
+    /** n が、names のどれかの変数の宣言に、そのまま入れる値か（List<String> m = l; の l） */
+    private static boolean isAlias(NameExpr n, Set<String> names) {
+        return n.getParentNode().orElse(null) instanceof VariableDeclarator v && names.contains(v.getNameAsString());
+    }
+
+    /** n が、変数 name に別のリストか配列を入れ直す代入か */
+    private static boolean assigns(Node n, String name) {
+        return n instanceof AssignExpr a && a.getTarget() instanceof NameExpr t && t.getNameAsString().equals(name);
+    }
+
+    /** 要素を入れるか変えるものとして {@link #localList} が読む、リストのメソッド */
+    private static final Set<String> READ_CHANGES = Set.of("add", "addFirst", "addLast", "push", "offer", "set", "addAll",
+            "replaceAll");
+
+    /** n が、リストか配列の変数 name に入っている要素を別の値にする式（replaceAll、Arrays.fill、a[0] += "x" など）か */
+    private static boolean changesItems(Node n, String name) {
+        if (n instanceof AssignExpr a) {
+            return a.getOperator() != AssignExpr.Operator.ASSIGN && a.getTarget() instanceof ArrayAccessExpr element
+                    && element.getName().toString().equals(name);
+        }
+        if (!(n instanceof MethodCallExpr m)) {
+            return false;
+        }
+        String scope = m.getScope().map(Node::toString).orElse("").replaceFirst("^java\\.util\\.", "");
+        return m.getNameAsString().equals("replaceAll") && scope.equals(name)
+                || Set.of("Arrays.fill", "Collections.fill", "Collections.replaceAll", "Arrays.setAll", "Arrays.parallelSetAll")
+                        .contains(scope + "." + m.getNameAsString())
+                        && !m.getArguments().isEmpty() && m.getArgument(0).toString().equals(name);
+    }
+
+    /** 要素を別の値にする式 n のあとの要素を items に入れる。必ず通るとは限らないか、一部の要素だけを変えるなら、前の要素も残す */
+    private void changeItems(Node n, List<String> items, Ctx ctx, Node use) {
+        List<String> old = List.copyOf(items);
+        List<String> changed;
+        boolean all = true;
+        if (n instanceof AssignExpr a) {
+            String added = eval(a.getValue(), ctx);
+            changed = old.stream().map(x -> x + added).toList();
+            all = false;
+        } else {
+            MethodCallExpr m = (MethodCallExpr) n;
+            Expression value = m.getArgument(m.getArguments().size() - 1);
+            switch (m.getNameAsString()) {
+                case "fill" -> {
+                    changed = List.of(eval(value, ctx));
+                    all = m.getArguments().size() == 2;
+                }
+                case "replaceAll" -> {
+                    boolean own = m.getArguments().size() == 1;
+                    changed = own ? mapped(old, value, ctx).orElseGet(() -> List.of(unknown(value)))
+                            : List.of(eval(value, ctx));
+                    all = own;
+                }
+                default -> changed = List.of(unknown(value));
+            }
+        }
+        boolean always = n.getParentNode().flatMap(Node::getParentNode).filter(b -> Declarations.contains(b, use)).isPresent()
+                && position(n) < position(use);
+        if (all && always) {
+            items.clear();
+        }
+        changed.stream().filter(x -> !items.contains(x)).forEach(items::add);
     }
 
     private static final Set<String> LIST_ADDS = Set.of("add", "addFirst", "addLast", "push", "offer", "set", "addAll");
@@ -1617,7 +1765,8 @@ final class ExprEvaluator {
     private static boolean addsTo(Node n, String name) {
         if (n instanceof AssignExpr a) {
             Expression target = a.getTarget() instanceof ArrayAccessExpr element ? element.getName() : a.getTarget();
-            return target instanceof NameExpr t && t.getNameAsString().equals(name);
+            // a[0] += "x" は changesItems で読む
+            return a.getOperator() == AssignExpr.Operator.ASSIGN &&  target instanceof NameExpr t && t.getNameAsString().equals(name);
         }
         if (n instanceof MethodReferenceExpr r) {
             return r.getScope().toString().equals(name) && LIST_ADDS.contains(r.getIdentifier());
@@ -1705,9 +1854,16 @@ final class ExprEvaluator {
      * メソッドの中の、at から見えるローカル変数の宣言（{@link Declarations#visibleLocal}）。兄弟のブロックで同じ名前を
      * 宣言し直していても、at のあるブロックの宣言を選ぶ。at が null なら、メソッドの中の最初の宣言
      */
-    private static Optional<VariableDeclarator> findLocal(String name, MethodDeclaration method, Node at) {
-        return Declarations.visibleLocal(method, at, name);
+    private Optional<VariableDeclarator> findLocal(String name, MethodDeclaration method, Node at) {
+        if (forks == null) {
+            return Declarations.visibleLocal(method, at, name);
+        }
+        return localCache.computeIfAbsent(new Fork(method, name), k -> new HashMap<>())
+                .computeIfAbsent(new Fork(at, ""), k -> Declarations.visibleLocal(method, at, name));
     }
+
+    /** 分かれ道の側ごとに読むあいだ覚えておく、{@link #findLocal} の答え（メソッドと名前、使った所の順に引く） */
+    private final Map<Fork, Map<Fork, Optional<VariableDeclarator>>> localCache = new HashMap<>();
 
     /** 型（と、その外側の型、親の型）の定数の値。 */
     private Optional<String> fieldValue(String name, TypeDeclaration<?> type, CompilationUnit unit) {

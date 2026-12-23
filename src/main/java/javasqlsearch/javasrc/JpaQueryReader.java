@@ -245,13 +245,14 @@ public final class JpaQueryReader {
         List<String> unreadable = new ArrayList<>();
         List<String> unknownNames = new ArrayList<>();
         EntityOperations operations = new EntityOperations(sources.members());
+        java.util.function.Predicate<Path> reaching = reaching();
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             if (!(text.contains("createQuery") || text.contains("createNativeQuery") || text.contains("createSQLQuery")
                     || text.contains("createNamedQuery") || text.contains("StoredProcedureQuery")
                     || text.contains("SelectionQuery") || text.contains("MutationQuery")
                     || text.contains("ibernateTemplate"))
-                    || !(text.contains("persistence") || text.contains("hibernate"))) {
+                    || !(text.contains("persistence") || text.contains("hibernate") || reaching.test(file))) {
                 continue;
             }
             Optional<CompilationUnit> unit;
@@ -290,13 +291,24 @@ public final class JpaQueryReader {
         }
     }
 
+    /** EntityManager か Hibernate の Session を使うクラスを継承したファイル */
+    private java.util.function.Predicate<Path> reaching() {
+        if (reaching == null) {
+            reaching = sources.inheritors().reaching(EntityOperations::mayContain, EntityOperations.PROVIDED);
+        }
+        return reaching;
+    }
+
+    private java.util.function.Predicate<Path> reaching;
+
     /** EntityManager の find や persist のように、エンティティを渡して読み書きする呼び出しを読む。読めないものは警告する */
     private void readEntityOperations(List<Path> javaFiles, List<ResolvedStatement> out, java.util.Set<Path> files) {
         List<String> unknown = new ArrayList<>();
         EntityOperations operations = new EntityOperations(sources.members());
+        java.util.function.Predicate<Path> reaching = reaching();
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
-            if (!EntityOperations.mayContain(text)) {
+            if (!EntityOperations.mayContain(text) && !(EntityOperations.mayCall(text) && reaching.test(file))) {
                 continue;
             }
             CompilationUnit unit;
@@ -317,17 +329,23 @@ public final class JpaQueryReader {
                     if (kind == null) {
                         continue;
                     }
-                    String typeName = operations.entityType(call, unit, entities);
-                    JpaEntities.Entity entity = entities.resolve(typeName, unit);
-                    List<JpaEntities.Entity> candidates = entity != null ? List.of(entity)
-                            : entities.implementations(typeName, unit);
-                    SpringDataMethods.Query q = candidates.isEmpty() || candidates.size() > MAX_IMPLEMENTATIONS ? null
-                            : operation(kind, candidates);
-                    if (q == null) {
+                    java.util.Set<JpaEntities.Entity> candidates = new java.util.LinkedHashSet<>();
+                    boolean complete = true;
+                    for (String typeName : operations.entityTypes(call, unit, entities)) {
+                        JpaEntities.Entity entity = entities.resolve(typeName, unit);
+                        List<JpaEntities.Entity> found = entity != null ? List.of(entity)
+                                : entities.implementations(typeName, unit);
+                        complete &= !found.isEmpty() && found.size() <= MAX_IMPLEMENTATIONS;
+                        candidates.addAll(found.size() <= MAX_IMPLEMENTATIONS ? found : List.of());
+                    }
+                    SpringDataMethods.Query q = candidates.isEmpty() ? null : operation(kind, List.copyOf(candidates));
+                    if (q == null || !complete) {
                         unknown.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
+                    }
+                    if (q == null) {
                         continue;
                     }
-                    addOperation(file, lines, unit, call, candidates, q, out);
+                    addOperation(file, lines, unit, call, List.copyOf(candidates), complete, q, out);
                     files.add(file);
                 } catch (RuntimeException | StackOverflowError e) {
                     unknown.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
@@ -361,7 +379,7 @@ public final class JpaQueryReader {
 
     private void addOperation(Path file, String[] lines, CompilationUnit unit,
                               com.github.javaparser.ast.expr.Expression call, List<JpaEntities.Entity> found,
-                              SpringDataMethods.Query q, List<ResolvedStatement> out) {
+                              boolean complete, SpringDataMethods.Query q, List<ResolvedStatement> out) {
         int line = call.getBegin().map(p -> p.line).orElse(1);
         TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
         String methodName = call.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class)
@@ -373,8 +391,11 @@ public final class JpaQueryReader {
                 + String.join("、", found.stream().map(JpaEntities.Entity::entityName).toList())
                 + " のテーブルと列から、実行する SQL を推定しました。");
         if (found.size() > 1) {
-            notes.add("渡す値の型を実装するか継承したエンティティが " + found.size() + " 個あり、どれを渡すか分からないので、"
+            notes.add("渡す値の候補のエンティティが " + found.size() + " 個あり、どれを渡すか分からないので、"
                     + "そのすべての SQL を並べています。");
+        }
+        if (!complete) {
+            notes.add("渡す値の中に、エンティティの分からないものがあります。そのテーブルと列は入っていません。");
         }
         notes.addAll(q.notes());
         String display = SqlText.format(String.join(";\n\n", q.sqls()));

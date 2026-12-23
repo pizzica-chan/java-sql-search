@@ -57,15 +57,17 @@ enum UnreadLibrary {
      */
     private static List<String> imports(String text) {
         List<String> out = new ArrayList<>();
-        for (int at = text.indexOf("import "); at >= 0; at = text.indexOf("import ", at + 1)) {
+        for (int at = text.indexOf("import"); at >= 0; at = text.indexOf("import", at + 6)) {
             int before = at - 1;
             while (before >= 0 && (text.charAt(before) == ' ' || text.charAt(before) == '\t')) {
                 before--;
             }
             int end = text.indexOf(';', at);
-            if (end >= 0 && (before < 0 || "\n\r;\uFEFF".indexOf(text.charAt(before)) >= 0)) {
+            // import と名前の間は、タブや改行でもよい
+            if (end >= 0 && Character.isWhitespace(text.charAt(at + 6)) && (before < 0 || "\n\r;\uFEFF".indexOf(text.charAt(before)) >= 0)) {
                 String name = text.substring(at + 7, end + 1).strip();
-                out.add(name.startsWith("static ") ? name.substring(7).strip() : name);
+                boolean isStatic = name.startsWith("static") && Character.isWhitespace(name.charAt(6));
+                out.add((isStatic ? name.substring(7) : name).replaceAll("\\s+", ""));
             }
         }
         return out;

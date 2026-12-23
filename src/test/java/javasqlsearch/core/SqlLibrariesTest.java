@@ -74,11 +74,14 @@ class SqlLibrariesTest {
         write("Cursor.java", "package d;\nimport org.springframework.batch.item.database.*;\nclass Cursor { JdbcCursorItemReader<Long> r; }\n");
         // コメントと文字列の中の名前では数えない
         write("Text.java", "package d;\n// org.seasar.doma.Dao\nclass Text { String s = \"org.jdbi.v3\"; }\n");
+        // import のあとは、空白でなくタブでもよい
+        write("Tab.java", "package d;\nimport\torg.jooq.DSLContext;\nclass Tab { DSLContext c; }\n");
+        write("Tab2.java", "package d;\nimport\tstatic\torg.jooq.impl.DSL.*;\nclass Tab2 { }\n");
         LoadResult r = MapperScanner.load(dir, null, true);
         List<String> warnings = r.warnings().stream().filter(w -> w.contains("SQL を読まないライブラリ")).toList();
         assertEquals(1, warnings.size(), r.warnings()::toString);
         String w = warnings.get(0);
-        assertTrue(w.contains("jOOQ: 2 ファイル") && w.contains("ItemReader など: 1 ファイル、Batch.java"), w);
+        assertTrue(w.contains("jOOQ: 4 ファイル") && w.contains("ItemReader など: 1 ファイル、Batch.java"), w);
         assertTrue(!w.contains("Doma") && !w.contains("Jdbi"), w);
     }
 
