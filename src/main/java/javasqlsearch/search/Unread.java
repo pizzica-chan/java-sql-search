@@ -68,6 +68,11 @@ record Unread(Set<Clause> clauses, Set<String> open, Set<String> tables) {
         }
         Set<String> tables = new HashSet<>();
         for (String note : s.notes()) {
+            if (note.startsWith(SqlStatement.UNREAD_BUILDER_NOTE)) {
+                // 足したテーブルの名前が分からないので、どの名前のテーブルにも当てはまるものとする
+                open.add("${StringBuilder}");
+                continue;
+            }
             // 「関連 author（authors）もすぐに読みます。そのテーブルは入っていません。」のように、名前を前の文に書くこともある
             Matcher name = NAME.matcher(MISSING.matcher(note).find() ? note : "");
             while (name.find()) {

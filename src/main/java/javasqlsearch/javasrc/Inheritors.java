@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -34,12 +35,21 @@ final class Inheritors {
         for (Path f : files) {
             String text = sources.textOnce(f);
             Set<String> parents = parents(text);
-            // コメントの「class for ...」の for も入るので、宣言の形でないものと、小文字で始まるものを除く
+            // コメントの「class for ...」の for も入るので、宣言の形でないものを除く。小文字で始まる名前は、
+            // コメントの行に書いたものも除く
             declared.put(f, JavaSources.typeNames(text).stream().filter(t -> f.getFileName().toString().equals(t + ".java")
-                    || !Character.isLowerCase(t.charAt(0)) && declares(text, t)).collect(Collectors.toSet()));
+                    || declares(text, t) && (!Character.isLowerCase(t.charAt(0)) || declaresOnCodeLine(text, t)))
+                    .collect(Collectors.toSet()));
             parents.forEach(p -> byParent.computeIfAbsent(p, k -> new ArrayList<>()).add(f));
             anonymous(text).forEach(p -> byAnonymous.computeIfAbsent(p, k -> new ArrayList<>()).add(f));
         }
+    }
+
+    /** コメントでない行に、型 name の宣言があるか */
+    private static boolean declaresOnCodeLine(String text, String name) {
+        Pattern declaration = Pattern.compile("\\b(?:class|interface|enum|record)\\s+" + Pattern.quote(name) + "\\b");
+        return text.lines().map(String::strip).anyMatch(l -> !l.startsWith("*") && !l.startsWith("/")
+                && declaration.matcher(l).find());
     }
 
     /** 型 name の宣言（class Name { や record Name( など）があるか。名前の後ろにコメントがあれば、宣言とする */
@@ -61,8 +71,8 @@ final class Inheritors {
     }
 
     /**
-     * extends と implements の後ろから「{」か「;」までに書いた、大文字で始まる名前。親クラスとインターフェースのほかに、
-     * 型引数の型とコメントの中の名前も入る
+     * extends と implements の後ろから「{」か「;」までに書いた名前。親クラスとインターフェースのほかに、パッケージ、
+     * 型引数の型、コメントの中の語も入る
      */
     private static Set<String> parents(String text) {
         Set<String> out = new HashSet<>();
@@ -73,7 +83,7 @@ final class Inheritors {
                     while (i < text.length() && Character.isJavaIdentifierPart(text.charAt(i))) {
                         i++;
                     }
-                    if (i > start && Character.isUpperCase(text.charAt(start))) {
+                    if (i > start) {
                         out.add(text.substring(start, i));
                     }
                     if (i > start) {

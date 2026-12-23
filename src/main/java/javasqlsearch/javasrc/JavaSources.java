@@ -499,7 +499,10 @@ public final class JavaSources {
     }
 
     private Optional<TypeLocation> searchNested(String simpleName, String pkg) {
-        for (Path f : filesInPackageDir(pkg.replace('.', '/'))) {
+        // パッケージとフォルダの名前が合わないファイルに書いた型も探す
+        java.util.Set<Path> files = new java.util.LinkedHashSet<>(filesInPackageDir(pkg.replace('.', '/')));
+        files.addAll(otherTypeFiles(pkg, simpleName));
+        for (Path f : files) {
             if (!mayDeclare(textOnce(f), simpleName)) {
                 // その名前の型を宣言していないファイルは解析しない
                 continue;

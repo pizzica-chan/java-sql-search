@@ -381,6 +381,44 @@ final class MemberTypes {
         return List.copyOf(out);
     }
 
+    /**
+     * 型の宣言、無名クラスの new、enum の定数の、継承した型の名前。近い順。型の宣言なら、その名前から始まる。
+     * メソッドの中に書いたクラスには、パッケージ付きの名前が無いので、単純名にする
+     */
+    List<String> lineage(Node body) {
+        if (body instanceof com.github.javaparser.ast.body.EnumConstantDeclaration c) {
+            return c.getParentNode().map(this::lineage).orElse(List.of());
+        }
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        if (body instanceof TypeDeclaration<?> t) {
+            if (t.getFullyQualifiedName().isPresent()) {
+                return lineage(t.getFullyQualifiedName().get());
+            }
+            out.add(t.getNameAsString());
+        }
+        for (ClassOrInterfaceType s : supers(body)) {
+            String written = s.getNameWithScope();
+            TypeDeclaration<?> local = localType(body, written);
+            String full = local != null ? null : projectType(body, written);
+            out.addAll(local != null ? lineage(local) : lineage(full == null ? written : full));
+        }
+        return List.copyOf(out);
+    }
+
+    /** at から見える、メソッドの中に書いたクラス name。無ければ null */
+    private static TypeDeclaration<?> localType(Node at, String name) {
+        for (Node n = at.getParentNode().orElse(null); n != null; n = n.getParentNode().orElse(null)) {
+            for (com.github.javaparser.ast.stmt.Statement s : n instanceof com.github.javaparser.ast.stmt.BlockStmt b
+                    ? b.getStatements() : List.<com.github.javaparser.ast.stmt.Statement>of()) {
+                if (s instanceof com.github.javaparser.ast.stmt.LocalClassDeclarationStmt l && l.getClassDeclaration() != at
+                        && l.getClassDeclaration().getNameAsString().equals(name)) {
+                    return l.getClassDeclaration();
+                }
+            }
+        }
+        return null;
+    }
+
     /** 型 owner のフィールド（レコードの成分を含む）の型。分からなければ null */
     Type field(CompilationUnit unit, ClassOrInterfaceType owner, String name) {
         return single(findAll(Imports.of(unit), owner, 0, info -> listOf(info.fields().get(name))));
@@ -406,7 +444,7 @@ final class MemberTypes {
     }
 
     /** 型の宣言か無名クラスが、継承すると書いた型 */
-    private static List<ClassOrInterfaceType> supers(Node node) {
+    static List<ClassOrInterfaceType> supers(Node node) {
         List<ClassOrInterfaceType> out = new ArrayList<>();
         if (node instanceof ClassOrInterfaceDeclaration c) {
             out.addAll(c.getExtendedTypes());

@@ -47,7 +47,9 @@ public record SqlStatement(
         List<SqlVariable> variables, List<WrapperUse> wrappers) {
     /** Wrapper を読み切れない呼び出しの注意の、書き出し。どの呼び出しかは wrappers にも入っている */
     public static final String UNREAD_WRAPPER_NOTE = "Wrapper の条件の列を読み切れない呼び出しが ";
-
+    /** StringBuilder の中身の変え方を読み切れない文の注意の、書き出し。足したテーブルの名前が分からない */
+    public static final String UNREAD_BUILDER_NOTE = "StringBuilder の中身を、位置の決まらない insert や、ほかの変数、メソッド参照、"
+            + "中身の見えないメソッドなどで変えているかもしれない所があります";
 
     /** 文の書き方のまとまり。検索欄の下の「書き方」のボタンに、この順に並べる */
     public enum SourceGroup {

@@ -431,6 +431,7 @@ public final class JpaQueryReader {
         String methodName = call.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class)
                 .map(c -> c.getNameAsString()).orElse("<init>");
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
+        evaluator.takeUnread();
         evaluator.takeGuessed();
         evaluator.takeBranched();
         // if と else で足す文字列が分かれるときは、分かれ道の側ごとに読む（そのままつなげると文にならない）
@@ -477,6 +478,7 @@ public final class JpaQueryReader {
         if (guessed) {
             notes.add("クエリの文字列に、ソースから値が決まらない部分があります。その部分は ${式} の形で残しました。");
         }
+        notes.addAll(evaluator.takeUnread());
         if (branched) {
             notes.add(JavaMapperReader.BRANCHED_NOTE);
         }

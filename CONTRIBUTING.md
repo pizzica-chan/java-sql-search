@@ -39,7 +39,8 @@
 | ほかのファイルに書いた `EntityManager` や `JdbcTemplate` を使うファイル（親クラスのフィールド、ほかのクラスのメソッドの戻り値）を、構文解析の前に選ぶ | `javasrc.Inheritors`。JPA と JDBC の読み取りで使う。ファイルにライブラリの名前があるかだけで選ぶと、使う側のファイルが漏れる |
 | `JdbcTemplate` のほかの、SQL の文字列を受け取るライブラリの型とメソッド（`SqlUpdate`、`QueryRunner` など） | `javasrc.SqlReceivers` |
 | `SqlUpdate` や `StoredProcedure` などの、文を実行するメソッド（`update`、`execute` など）と、それを呼ぶ所がどの文のオブジェクトを使うか | `javasrc.SqlObjectCalls` |
-| 自分のクラスのメソッドの呼び出しで、子クラスがオーバーライドしたメソッドのうち実行時に動くかもしれないもの | SQL の文字列を返すメソッドと、SQL を足すメソッドは `javasrc.ExprEvaluator.withOverriders`（this のクラスが決まっている Provider では使わない）。`SqlUpdate` などを返すメソッドは `javasrc.SqlObjectCalls.makersOf`。子クラスのファイルは `javasrc.Inheritors.subclassFiles` で探す |
+| 自分のクラスのメソッドの呼び出しで、子クラスがオーバーライドしたメソッドのうち実行時に動くかもしれないもの | SQL の文字列を返すメソッドと、SQL を足すメソッドは `javasrc.ExprEvaluator.withOverriders`（this のクラスが決まっている Provider では使わない）。`SqlUpdate` などを返すメソッドは `javasrc.SqlObjectCalls.makersOf`。どちらも、メソッドがオーバーライドかどうか（引数の型、package-private、ローカルクラス、無名クラス、enum の定数）は `javasrc.Overrides` で判定し、子クラスのファイルは `javasrc.Inheritors.subclassFiles` で探す |
+| `StringBuilder` の途中を書き換える位置（`sb.insert(sb.indexOf("where"), ...)` など）と、中身を読めない書き方で変えている所 | `javasrc.ExprEvaluator` の `index` と `unread`。読めなかった所は `takeUnread` で受け取って文の注意に足す。注意の始まりの文は `model.SqlStatement.UNREAD_BUILDER_NOTE` で、`search.Unread` もこれを使う |
 | 引数で受け取った SQL を `super(ds, sql)` で親クラスに渡すコンストラクターの、SQL の引数の番号（引数の数の同じコンストラクターが 2 つ以上あれば、2 つ以上になる） | `javasrc.MemberTypes.sqlParameters` |
 | データベースを使うが、SQL を読まないライブラリ（jOOQ、Doma など） | `javasrc.UnreadLibrary`。ライブラリを足すときは 1 行足し、読めるようにしたら消す |
 | JPQL を SQL に書き換える | `javasrc.Jpql`。メソッド名から作るクエリ（`javasrc.DerivedQuery`）も、JPQL にしてからここで書き換える |

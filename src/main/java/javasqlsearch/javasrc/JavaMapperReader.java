@@ -294,6 +294,7 @@ public final class JavaMapperReader {
                     JavaSources.TypeLocation p = pm.get().location();
                     MethodDeclaration body = pm.get().method();
                     providerBody = body;
+                    evaluator.takeUnread();
                     evaluator.takeGuessed();
                     evaluator.takeBranched();
                     // this は Provider に指定したクラス。親クラスのメソッドから呼ぶ table() なども、子クラスで上書きしたものを使う
@@ -307,6 +308,7 @@ public final class JavaMapperReader {
                             + (hasLoop(body) ? "ループの中で足す句は、繰り返しの回数が決まらないので 1 回分だけ含めています。" : "")
                             + (guessed ? "ソースから値が決まらない部分は ${式} の形で残しました。" : "")
                             + (branched ? BRANCHED_NOTE : ""));
+                    notes.addAll(evaluator.takeUnread());
                     String[] providerLines = sources.text(p.file()).split("\\r\\n|\\n|\\r", -1);
                     int ps = line(body, true);
                     raw.append("\n\n// ---- Provider: ").append(sources.relative(p.file())).append(':').append(ps)

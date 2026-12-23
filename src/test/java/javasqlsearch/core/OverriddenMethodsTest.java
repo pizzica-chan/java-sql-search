@@ -143,6 +143,183 @@ class OverriddenMethodsTest {
     }
 
     @Test
+    void readsSqlTextOfAbstractMethods() throws Exception {
+        write("A.java", """
+                package demo;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                abstract class A { JdbcTemplate jdbc; abstract String sql(); abstract void where(StringBuilder sb);
+                  void run() { jdbc.update(sql()); }
+                  void hook() { StringBuilder sb = new StringBuilder("delete from hook"); where(sb); jdbc.update(sb.toString()); }
+                }
+                class A1 extends A { String sql() { return "delete from one"; } void where(StringBuilder sb) { sb.append(" where id in (select id from w1)"); } }
+                class A2 extends A { String sql() { return "delete from two"; } void where(StringBuilder sb) { } }
+                interface I { JdbcTemplate jdbc(); String isql(); default String dsql() { return "delete from def"; } default void viaInterface() { jdbc().update(isql()); } }
+                abstract class IA implements I { void inheritedDefault() { jdbc().update(dsql()); } }
+                class I1 extends IA { public JdbcTemplate jdbc() { return null; } public String isql() { return "delete from impl"; } public String dsql() { return "delete from redefined"; } }
+                """);
+        LoadResult r = load();
+        assertEquals(set("one", "two"), tables(r, "run"));
+        assertEquals(set("hook", "w1"), tables(r, "hook"));
+        assertEquals(set("impl"), tables(r, "viaInterface"));
+        assertEquals(set("def", "redefined"), tables(r, "inheritedDefault"));
+    }
+
+    @Test
+    void readsLocalClassesAndEnumConstants() throws Exception {
+        write("B.java", """
+                package demo;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                class B { JdbcTemplate jdbc; String sql() { return "delete from base"; }
+                  void run() { jdbc.update(sql()); }
+                  static void make() { class L extends B { String sql() { return "delete from local"; } } new L().run(); }
+                  B anonymous() { return new B() { String sql() { return "delete from anon"; }
+                    void inBody() { jdbc.update(sql()); }
+                    void parentOfBody() { jdbc.update(super.sql()); } }; }
+                }
+                enum E { X { String sql() { return "delete from constant"; } }, Y; JdbcTemplate jdbc;
+                  String sql() { return "delete from enum_base"; }
+                  void runEnum() { jdbc.update(sql()); } }
+                """);
+        write("O.java", SQL_OBJECT + """
+                class O { DataSource ds; SqlUpdate op() { return new SqlUpdate(ds, "delete from o_base"); }
+                  void go() { op().update(1); }
+                  static void make() { class L extends O { SqlUpdate op() { return new SqlUpdate(ds, "delete from o_local"); } } }
+                }
+                enum OE { X { SqlUpdate op() { return new SqlUpdate(null, "delete from o_constant"); } };
+                  SqlUpdate op() { return new SqlUpdate(null, "delete from o_enum"); }
+                  void goEnum() { op().update(1); } }
+                """);
+        LoadResult r = load();
+        assertEquals(set("base", "local", "anon"), tables(r, "run"));
+        assertEquals(set("anon"), tables(r, "inBody"));
+        assertEquals(set("base"), tables(r, "parentOfBody"));
+        assertEquals(set("enum_base", "constant"), tables(r, "runEnum"));
+        assertEquals(set("L.op", "O.go ?"), callers(r, "o_local"));
+        assertEquals(set("OE.op", "OE.goEnum ?"), callers(r, "o_constant"));
+    }
+
+    @Test
+    void comparesParameterTypes() throws Exception {
+        write("G.java", """
+                package demo;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                class G<T> { JdbcTemplate jdbc; String a(T t) { return "delete from a"; } String b(String... s) { return "delete from b"; }
+                  <X> String c(X x) { return "delete from c"; } String d(java.util.Date d) { return "delete from d"; }
+                  void runA(T t) { jdbc.update(a(t)); } void runB() { jdbc.update(b("x")); }
+                  void runC() { jdbc.update(c("x")); } void runD() { jdbc.update(d(null)); }
+                }
+                class S extends G<String> { String a(String s) { return "delete from a_sub"; } String b(String[] s) { return "delete from b_sub"; }
+                  <Y> String c(Y y) { return "delete from c_sub"; } String d(java.sql.Date d) { return "delete from other"; } }
+                class N extends G<String> { String a(Integer i) { return "delete from other"; } }
+                """);
+        LoadResult r = load();
+        assertEquals(set("a", "a_sub"), tables(r, "runA"));
+        assertEquals(set("b", "b_sub"), tables(r, "runB"));
+        assertEquals(set("c", "c_sub"), tables(r, "runC"));
+        assertEquals(set("d"), tables(r, "runD"));
+    }
+
+    /** 小文字と _ で始まる親クラスの子クラスも探す。ほかのパッケージの、public も protected も書いていないメソッドは除く */
+    @Test
+    void findsSubclassesByJavaRules() throws Exception {
+        write("base.java", """
+                package demo;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                public class base { protected JdbcTemplate jdbc; String sql() { return "delete from lower"; } void run() { jdbc.update(sql()); } }
+                class _b { JdbcTemplate jdbc; String sql() { return "delete from under"; } void runUnder() { jdbc.update(sql()); } }
+                """);
+        write("Sub.java", """
+                package demo;
+                class Sub extends base { String sql() { return "delete from lower_sub"; } }
+                class Sub2 extends _b { String sql() { return "delete from under_sub"; } }
+                """);
+        Files.createDirectory(dir.resolve("q"));
+        write("q/Far.java", "package q; class Far extends demo.base { String sql() { return \"delete from far\"; } }");
+        LoadResult r = load();
+        assertEquals(set("lower", "lower_sub"), tables(r, "run"));
+        assertEquals(set("under", "under_sub"), tables(r, "runUnder"));
+    }
+
+    @Test
+    void readsOrNotesChangesOfStringBuilder() throws Exception {
+        write("D.java", """
+                package demo;
+                import java.util.List; import java.util.function.Consumer; import org.springframework.jdbc.core.JdbcTemplate;
+                class D { JdbcTemplate jdbc;
+                  void replaceAll() { StringBuilder sb = new StringBuilder("delete from a"); sb.replace(0, sb.length(), "delete from replaced"); jdbc.update(sb.toString()); }
+                  void deleteTail() { StringBuilder sb = new StringBuilder("delete from kept where x in (select x from gone)"); sb.delete(sb.indexOf(" where"), sb.length()); jdbc.update(sb.toString()); }
+                  void deleteSome(int i) { StringBuilder sb = new StringBuilder("delete from some where x = 1"); sb.delete(i, i + 1); jdbc.update(sb.toString()); }
+                  void alias() { StringBuilder sb = new StringBuilder("delete from aliased"); StringBuilder x = sb; x.append(" where id in (select id from lost)"); jdbc.update(sb.toString()); }
+                  void reference(List<String> l) { StringBuilder sb = new StringBuilder("delete from referred"); l.forEach(sb::append); jdbc.update(sb.toString()); }
+                  void consumer() { StringBuilder sb = new StringBuilder("delete from consumed"); Consumer<StringBuilder> c = this::where; c.accept(sb); jdbc.update(sb.toString()); }
+                  void where(StringBuilder sb) { sb.append(" where id = 1"); }
+                  void insertAt() { StringBuilder sb = new StringBuilder("select * from t1 where x = 1"); sb.insert(sb.indexOf("where"), "join t2 on t1.id = t2.id "); jdbc.queryForList(sb.toString()); }
+                  void insertSome(int i) { StringBuilder sb = new StringBuilder("select * from t3 where x = 1"); sb.insert(i, "join t4 on t3.id = t4.id "); jdbc.queryForList(sb.toString()); }
+                  void hooked() { StringBuilder sb = new StringBuilder("delete from hooked"); hook(sb); jdbc.update(sb.toString()); }
+                  void hook(StringBuilder sb) { }
+                  void plain() { StringBuilder sb = new StringBuilder("delete from plain"); where(sb); jdbc.update(sb.toString()); }
+                }
+                class D1 extends D { void hook(StringBuilder sb) { StringBuilder x = sb; x.append(" where id in (select id from lost)"); } }
+                """);
+        LoadResult r = load();
+        assertEquals(set("replaced"), tables(r, "replaceAll"));
+        assertEquals(set("kept"), tables(r, "deleteTail"));
+        assertEquals(set("t1", "t2"), tables(r, "insertAt"));
+        assertEquals(set("t3"), tables(r, "insertSome"));
+        Set<String> noted = r.statements().stream().filter(s -> s.notes().stream().anyMatch(n ->
+                        n.startsWith(javasqlsearch.model.SqlStatement.UNREAD_BUILDER_NOTE) && n.contains("入っていないことがあります")))
+                .map(s -> s.id().replaceAll("@.*", "")).collect(Collectors.toCollection(TreeSet::new));
+        assertEquals(set("alias", "reference", "consumer", "hooked", "insertSome"), noted);
+        assertTrue(r.statements().stream().filter(s -> s.id().startsWith("deleteSome@")).findFirst().orElseThrow().notes().toString()
+                .contains("位置の決まらない文字列を消している"));
+    }
+
+    @Test
+    void marksOverriddenUpdates() throws Exception {
+        write("R.java", SQL_OBJECT + """
+                class R extends SqlUpdate { R(DataSource d) { super(d, "delete from r"); } public int update(int i) { return 0; } }
+                class R2 extends R { R2(DataSource d) { super(d); }
+                  void reference(java.util.List<Integer> l) { l.forEach(super::update); }
+                }
+                class U { DataSource ds;
+                  void make(java.util.List<Integer> l) {
+                    SqlUpdate u = new SqlUpdate(ds, "delete from anon") { public int update(int i) { return 0; } };
+                    called(() -> u.update(1));
+                  }
+                  SqlUpdate f = new SqlUpdate(ds, "delete from field") { public int update(int i) { return 0; } };
+                  void call() { f.update(1); }
+                  void other() { f.update("x"); }
+                  void reference(java.util.List<Integer> l) { l.forEach(f::update); }
+                  void called(Runnable r) { }
+                }
+                """);
+        LoadResult r = load();
+        assertEquals(set("R.R", "R2.reference ?"), callers(r, "r"));
+        assertEquals(set("U.<init>", "U.other", "U.reference ?"), callers(r, "field"));
+        assertEquals(set("U.make"), callers(r, "anon"));
+    }
+
+    @Test
+    void readsFieldsAndDefaultMethodsOfParents() throws Exception {
+        write("P.java", SQL_OBJECT + """
+                class P { DataSource ds; SqlUpdate u = new SqlUpdate(ds, "delete from parent"); }
+                interface IOp { default SqlUpdate op() { return new SqlUpdate(null, "delete from iop"); } }
+                """);
+        write("S.java", SQL_OBJECT + """
+                class S extends P implements IOp { SqlUpdate u = new SqlUpdate(ds, "delete from sub");
+                  public SqlUpdate op() { return new SqlUpdate(ds, "delete from sop"); }
+                  void field() { super.u.update(1); }
+                  void method() { IOp.super.op().update(1); }
+                }
+                """);
+        LoadResult r = load();
+        assertEquals(set("P.<init>", "S.field"), callers(r, "parent"));
+        assertEquals(set("S.<init>"), callers(r, "sub"));
+        assertEquals(set("IOp.op", "S.method"), callers(r, "iop"));
+        assertEquals(set("S.op"), callers(r, "sop"));
+    }
+
+    @Test
     void callsMappersOfOuterMethods() throws Exception {
         write("UserMapper.java", mapper("UserMapper", "users"));
         write("OrderMapper.java", mapper("OrderMapper", "orders"));

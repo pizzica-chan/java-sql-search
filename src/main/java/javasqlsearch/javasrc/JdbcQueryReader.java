@@ -780,6 +780,7 @@ public final class JdbcQueryReader {
         TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
         MethodDeclaration method = call.findAncestor(MethodDeclaration.class).orElse(null);
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
+        evaluator.takeUnread();
         evaluator.takeGuessed();
         evaluator.takeBranched();
         // if と else で足す文字列が分かれるときは、分かれ道の側ごとに読む（そのままつなげると文にならない）
@@ -806,6 +807,7 @@ public final class JdbcQueryReader {
         if (guessed) {
             notes.add("SQL の文字列に、ソースから値が決まらない部分があります。その部分は ${式} の形で残しました。");
         }
+        notes.addAll(evaluator.takeUnread());
         if (branched) {
             notes.add(JavaMapperReader.BRANCHED_NOTE);
         }
