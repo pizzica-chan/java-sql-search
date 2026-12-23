@@ -432,14 +432,14 @@ public final class CallGraph {
             Optional<CompilationUnit> unit;
             try {
                 unit = sources.parseOnce(file);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 continue;
             }
             if (unit.isPresent()) {
                 try {
                     sources.members().learn(file, unit.get());
                     g.read(sources, file, unit.get(), projectNames, raw);
-                } catch (RuntimeException | StackOverflowError e) {
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     // 1 つのファイルで失敗しても、ほかのファイルは調べる
                 }
             }

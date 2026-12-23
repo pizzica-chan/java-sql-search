@@ -161,7 +161,7 @@ public final class JdbcQueryReader {
             Optional<CompilationUnit> unit;
             try {
                 unit = sources.parse(file);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 continue;
             }
             if (unit.isEmpty()) {
@@ -171,18 +171,18 @@ public final class JdbcQueryReader {
             String[] lines = text.split("\\r\\n|\\n|\\r", -1);
             int before = out.size();
             for (MethodCallExpr call : unit.get().findAll(MethodCallExpr.class)) {
-                Kind kind = kind(call);
-                if (kind == null || call.getArguments().isEmpty() && kind != Kind.SIMPLE_INSERT
-                        && kind != Kind.SIMPLE_CALL) {
-                    continue;
-                }
                 try {
+                    Kind kind = kind(call);
+                    if (kind == null || call.getArguments().isEmpty() && kind != Kind.SIMPLE_INSERT
+                            && kind != Kind.SIMPLE_CALL) {
+                        continue;
+                    }
                     if (kind == Kind.SIMPLE_INSERT || kind == Kind.SIMPLE_CALL) {
                         readSimple(file, lines, unit.get(), call, kind, out, unreadable);
                     } else {
                         readCall(file, lines, unit.get(), call, kind, out, unreadable);
                     }
-                } catch (RuntimeException | StackOverflowError e) {
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     unreadable.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
                 }
             }
@@ -192,7 +192,13 @@ public final class JdbcQueryReader {
             for (com.github.javaparser.ast.expr.MethodReferenceExpr ref
                     : unit.get().findAll(com.github.javaparser.ast.expr.MethodReferenceExpr.class)) {
                 // sqls.forEach(jdbcTemplate::execute) のように、メソッド参照に渡る SQL は読まない
-                if (sqlReference(ref)) {
+                boolean reference;
+                try {
+                    reference = sqlReference(ref);
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
+                    reference = true;
+                }
+                if (reference) {
                     unreadable.add(sources.relative(file) + ":" + ref.getBegin().map(p -> p.line).orElse(0));
                 }
             }
@@ -312,7 +318,7 @@ public final class JdbcQueryReader {
                         objects.add(file, node, found.object(), s.namespace() + "." + s.id());
                     }
                 }
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 unreadable.add(sources.relative(file) + ":" + node.getBegin().map(p -> p.line).orElse(0));
             }
         });
@@ -323,12 +329,15 @@ public final class JdbcQueryReader {
     /** new Run(ds, "proc1") や子クラスの super(ds, "proc1") のように、引数で SQL を受け取るコンストラクターを使っているクラス */
     private final Set<String> used = new java.util.HashSet<>();
 
-    /** sql がコンストラクターの引数そのものなら、そのクラスの名前。違えば null */
+    /** sql がコンストラクターの引数そのもの（(String) sql のようにキャストしたものを含む）なら、そのクラスの名前。違えば null */
     private static String constructorParameter(Node node, Expression sql) {
+        while (sql instanceof com.github.javaparser.ast.expr.EnclosedExpr || sql instanceof com.github.javaparser.ast.expr.CastExpr) {
+            sql = sql instanceof com.github.javaparser.ast.expr.CastExpr c ? c.getExpression() : sql.asEnclosedExpr().getInner();
+        }
+        String name = sql instanceof NameExpr n ? n.getNameAsString() : null;
         com.github.javaparser.ast.body.ConstructorDeclaration c =
                 node.findAncestor(com.github.javaparser.ast.body.ConstructorDeclaration.class).orElse(null);
-        return c != null && sql instanceof NameExpr n
-                && c.getParameters().stream().anyMatch(p -> p.getNameAsString().equals(n.getNameAsString()))
+        return c != null && name != null && c.getParameters().stream().anyMatch(p -> p.getNameAsString().equals(name))
                 ? c.findAncestor(TypeDeclaration.class).flatMap(t -> ((TypeDeclaration<?>) t).getFullyQualifiedName()).orElse(null)
                 : null;
     }

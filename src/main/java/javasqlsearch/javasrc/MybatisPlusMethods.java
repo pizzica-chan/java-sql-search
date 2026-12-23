@@ -133,7 +133,7 @@ public final class MybatisPlusMethods {
             Optional<JavaSources.TypeLocation> loc;
             try {
                 loc = sources.findType(simple, pkg);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 continue;
             }
             if (loc.isEmpty() || !(loc.get().type() instanceof ClassOrInterfaceDeclaration type)) {

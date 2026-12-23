@@ -108,7 +108,7 @@ public final class JavaMapperReader {
             Optional<CompilationUnit> unit;
             try {
                 unit = sources.parse(file);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 warn.accept(sources.relative(file) + ": Java のソースを解析できません: " + e);
                 continue;
             }
@@ -122,7 +122,7 @@ public final class JavaMapperReader {
                     // 1 つのメソッドで失敗しても、ほかのメソッドとファイルは読み込む
                     try {
                         readMethod(file, lines, unit.get(), type, method, out);
-                    } catch (RuntimeException | StackOverflowError e) {
+                    } catch (RuntimeException | StackOverflowError | AssertionError e) {
                         warn.accept(sources.relative(file) + ":" + line(method, true) + ": "
                                 + method.getNameAsString() + " の SQL を読み取れません: " + e);
                     }

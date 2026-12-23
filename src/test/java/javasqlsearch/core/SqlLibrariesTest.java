@@ -371,6 +371,45 @@ class SqlLibrariesTest {
         assertTrue(r.warnings().stream().anyMatch(w -> w.contains("Ov.java:11")), r.warnings()::toString);
     }
 
+    /** 可変長の引数の要素でする setSql と update */
+    @Test
+    void callersOfVariableArguments() throws Exception {
+        write("Va.java", """
+                package d;
+                import org.springframework.jdbc.object.*;
+                class Va {
+                  void tweak(SqlUpdate... us) {
+                    us[0].setSql("DELETE FROM v1");
+                    us[0].update();
+                  }
+                }
+                """);
+        assertEquals("Va.tweak Va.tweak", callers(MapperScanner.load(dir, null, true), "v1(D)"));
+    }
+
+    /** コンストラクターの引数をキャストして渡す形は警告に残さない。読めない SQL を渡した new は、ほかの文に印なしで付けない */
+    @Test
+    void readsSqlCastInConstructors() throws Exception {
+        write("Ca.java", """
+                package d;
+                import javax.sql.DataSource; import org.springframework.jdbc.object.*;
+                class Ca extends SqlUpdate { Ca(DataSource d, Object s) { super(d, (String) s); } }
+                class Use {
+                  void read(DataSource d) { new Ca(d, "DELETE FROM ca").update(); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("Use.read", callers(r, "ca(D)"));
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("Ca.java")), r.warnings()::toString);
+        write("Un.java", """
+                package d;
+                class Un { void unread(javax.sql.DataSource d, Lib l) { new Ca(d, l.sql()).update(); } }
+                """);
+        r = MapperScanner.load(dir, null, true);
+        assertEquals("Use.read Un.unread?", callers(r, "ca(D)"));
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("Un.java:2")), r.warnings()::toString);
+    }
+
     /** 表のテーブル tables の文の呼び出し元。「オブジェクト不明」の印には ? を付ける */
     private static String callers(LoadResult r, String tables) {
         return callers(r, r.statements().stream().map(s -> s.tables().toString()).toList().indexOf(tables));

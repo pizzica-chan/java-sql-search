@@ -701,9 +701,6 @@ final class Declarations {
         if (t instanceof ArrayType at) {
             return typeName(at.getComponentType());
         }
-        if (t != null && t.getParentNode().orElse(null) instanceof Parameter p && p.isVarArgs()) {
-            return typeName(t);
-        }
         return null;
     }
 
@@ -916,7 +913,12 @@ final class Declarations {
             }
             typesByName.put(unit, types);
         }
-        return types.getOrDefault(name, List.of());
+        List<TypeDeclaration<?>> found = types.getOrDefault(name, List.of());
+        String imported = found.isEmpty() ? null : Imports.of((CompilationUnit) unit).single(name);
+        // 名指しの import がほかの型を指していれば、その名前で使えるのは、node を囲むクラスの中に書いた型だけ
+        return imported == null ? found : found.stream().filter(t -> t.getFullyQualifiedName().map(imported::equals).orElse(true)
+                || !(t.getParentNode().orElse(null) instanceof CompilationUnit)
+                        && contains(t.getParentNode().orElseThrow(), node)).toList();
     }
 
     /** 長くつないだ呼び出し（a.b().c().d()...）は、内側から順に型を決めて覚える。深さの上限に掛からず、たどり直しもしない */
@@ -1060,30 +1062,39 @@ final class Declarations {
      * @param variable m の戻り値が型変数か。そのときは、メソッドの名前に関係なく、入れ物から取り出す式とみなす
      */
     private Type passedType(MethodCallExpr m, boolean variable) {
-        List<String> passed = new ArrayList<>();
+        List<Type> passed = new ArrayList<>();
         for (Expression a : m.getArguments()) {
             String name = passedClass(a);
-            if (name != null) {
-                passed.add(name);
+            if (a instanceof ClassExpr c && c.getType() instanceof ArrayType) {
+                passed.add(c.getType());
+            } else if (name != null && !name.isEmpty()) {
+                passed.add(new ClassOrInterfaceType(null, name));
             }
         }
         if (m.getTypeArguments().isPresent()) {
-            m.getTypeArguments().get().forEach(t -> passed.add(typeName(t)));
+            m.getTypeArguments().get().forEach(t -> passed.add(upper(t)));
         }
+        // int.class や、型の分からない ? からは決めない
+        passed.removeIf(t -> !(t instanceof ClassOrInterfaceType || t instanceof ArrayType));
         if (passed.isEmpty()) {
             return (variable || UNWRAPPERS.contains(m.getNameAsString()))
                     && m.getScope().orElse(null) instanceof MethodCallExpr scope ? passedType(scope, false) : null;
         }
-        String chosen = passed.stream().filter(p -> members.kindOf(m, p, receiverTypes) != null).findFirst()
-                .orElse(passed.get(0));
-        ClassOrInterfaceType type = new ClassOrInterfaceType(null, chosen);
+        Type type = passed.stream().filter(p -> p instanceof ClassOrInterfaceType
+                && members.kindOf(m, typeName(p), receiverTypes) != null).findFirst().orElse(passed.get(0));
         String holder = BEAN_HOLDERS.get(m.getNameAsString());
         return holder == null ? type : holder.equals("Map") ? holder(holder, new ClassOrInterfaceType(null, "String"), type)
                 : holder(holder, type);
     }
 
+    /** 型引数に書いた ? extends X と ? super X の X。ほかの型ならそのまま */
+    private static Type upper(Type t) {
+        return t instanceof com.github.javaparser.ast.type.WildcardType w
+                ? w.getExtendedType().map(x -> (Type) x).or(() -> w.getSuperType().map(x -> (Type) x)).orElse(t) : t;
+    }
+
     private boolean passedNothing(MethodCallExpr m) {
-        return m.getTypeArguments().isEmpty() && m.getArguments().stream().allMatch(a -> passedClass(a) == null);
+        return m.getTypeArguments().map(a -> a.stream().allMatch(Declarations::isOpen)).orElse(true) && m.getArguments().stream().allMatch(a -> passedClass(a) == null);
     }
 
     /** 入れ物から取り出す式（mappers.get(0)、entry.getValue()）と、渡した値をそのまま返す式の型。分からなければ null */
@@ -1110,6 +1121,11 @@ final class Declarations {
             return containerType(first);
         }
         Type made = madeHolder(m, scope, name);
+        if (made instanceof ClassOrInterfaceType c && scope instanceof FieldAccessExpr f && c.getScope().isEmpty()
+                && members != null && members.projectType(scope, c.getNameAsString()) != null) {
+            // 同じ名前のクラスが読み込んだフォルダにあるときの java.util.Map.of(...)
+            c.setScope(new ClassOrInterfaceType(null, f.getScope().toString()));
+        }
         if (made != null) {
             return made;
         }
@@ -1179,8 +1195,8 @@ final class Declarations {
 
     /** scope に書いたクラスの名前 name が、java.util の Map などではなく、読み込んだフォルダのクラスか */
     private boolean ownClass(Expression scope, String name) {
-        return scope instanceof NameExpr && (!typesInFile(scope, name).isEmpty()
-                || members != null && members.projectType(scope, name) != null);
+        return scope instanceof NameExpr && (members != null ? members.projectType(scope, name) != null
+                : !typesInFile(scope, name).isEmpty());
     }
 
     /** 引数に渡した値の型。(slave ? readTemplate : template) のように分かれる値は、分かる型がどれも同じなら、その型。違えば null */
@@ -1543,6 +1559,11 @@ final class Declarations {
         return t == null ? null : t instanceof ClassOrInterfaceType ? typeName(t) : t.asString();
     }
 
+    /** 引数の型。可変長の引数（JdbcTemplate... templates）は配列 */
+    private static Type parameterType(Parameter p) {
+        return p.isVarArgs() ? new ArrayType(p.getType().clone()) : p.getType();
+    }
+
     /** 引数に渡したクラスの値を包んだ入れ物から、その値を取り出すメソッド（getBeanProvider(X.class).getObject() など） */
     private static final Set<String> UNWRAPPERS = Set.of("get", "getObject", "getIfAvailable", "getIfUnique", "getInstance",
             "orElse", "orElseGet", "orElseThrow", "join");
@@ -1575,7 +1596,7 @@ final class Declarations {
             }
             // ctx.<EntityManager>getBean("em")
             if (call.getTypeArguments().isPresent() && call.getTypeArguments().get().size() == 1) {
-                return typeName(call.getTypeArguments().get().get(0));
+                return typeName(upper(call.getTypeArguments().get().get(0)));
             }
         }
         return unwrap ? receiverTypeName(m.getScope().get()) : variable ? null : type;
@@ -1725,7 +1746,7 @@ final class Declarations {
             if (t instanceof RecordDeclaration r) {
                 for (Parameter p : r.getParameters()) {
                     if (p.getNameAsString().equals(name)) {
-                        return p.getType();
+                        return parameterType(p);
                     }
                 }
             }
@@ -1903,7 +1924,7 @@ final class Declarations {
                         Parameter param = p.getParameter(i);
                         if (param.getNameAsString().equals(name)) {
                             if (!(param.getType() instanceof UnknownType) && !param.getType().isVarType()) {
-                                return param.getType();
+                                return parameterType(param);
                             }
                             return n instanceof LambdaExpr l ? lambdaParameterType(l, i) : null;
                         }
@@ -1919,7 +1940,7 @@ final class Declarations {
             if (n instanceof RecordDeclaration r) {
                 for (Parameter p : r.getParameters()) {
                     if (p.getNameAsString().equals(name)) {
-                        return p.getType();
+                        return parameterType(p);
                     }
                 }
             }

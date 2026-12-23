@@ -363,7 +363,7 @@ public final class CallerFinder {
                 Optional<CompilationUnit> unit;
                 try {
                     unit = sources.parseOnce(file);
-                } catch (RuntimeException | StackOverflowError e) {
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     continue;
                 }
                 if (unit.isEmpty()) {
@@ -416,7 +416,7 @@ public final class CallerFinder {
                 Optional<CompilationUnit> unit;
                 try {
                     unit = sources.parseOnce(file);
-                } catch (RuntimeException | StackOverflowError e) {
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     continue;
                 }
                 if (unit.isEmpty()) {
@@ -495,7 +495,7 @@ public final class CallerFinder {
                 Optional<CompilationUnit> unit;
                 try {
                     unit = sources.parseOnce(file);
-                } catch (RuntimeException | StackOverflowError e) {
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     continue;
                 }
                 if (unit.isEmpty()) {
@@ -930,7 +930,7 @@ public final class CallerFinder {
             Optional<JavaSources.TypeLocation> loc;
             try {
                 loc = sources.findType(name.substring(dot + 1), dot < 0 ? "" : name.substring(0, dot));
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 return false;
             }
             return loc.filter(l -> l.type().getFullyQualifiedName().map(f -> f.equals(name)).orElse(false))
@@ -1033,7 +1033,7 @@ public final class CallerFinder {
                 Optional<CompilationUnit> unit;
                 try {
                     unit = sources.parseOnce(file);
-                } catch (RuntimeException | StackOverflowError e) {
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     continue;
                 }
                 if (unit.isEmpty()) {
@@ -1050,7 +1050,7 @@ public final class CallerFinder {
                     IdWrapper wrapper;
                     try {
                         wrapper = wrappedIdParameter(unit.get(), md);
-                    } catch (RuntimeException | StackOverflowError e) {
+                    } catch (RuntimeException | StackOverflowError | AssertionError e) {
                         // 1 つのメソッドを読めなくても、ほかのメソッドは調べる
                         continue;
                     }
@@ -1555,10 +1555,14 @@ public final class CallerFinder {
 
     /** 型の名前から、読み込んだフォルダのクラスの宣言を探す */
     private Cls findClass(CompilationUnit unit, String type) {
-        String simple = type.replaceAll("<.*", "");
-        simple = simple.substring(simple.lastIndexOf('.') + 1);
+        String written = type.replaceAll("<.*", "");
+        String simple = written.substring(written.lastIndexOf('.') + 1);
         String pkg = unit.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
-        return sources.findType(simple, pkg).map(l -> new Cls(l.unit(), l.type())).orElse(null);
+        // import java.util.List のように、名指しの import がほかの型を指していれば、同じパッケージの同じ名前のクラスではない
+        String imported = written.startsWith("java.") ? written : Imports.of(unit).single(simple);
+        return sources.findType(simple, imported == null ? pkg : packageOfName(imported))
+                .filter(l -> imported == null || l.type().getFullyQualifiedName().map(imported::equals).orElse(true))
+                .map(l -> new Cls(l.unit(), l.type())).orElse(null);
     }
 
     /**
@@ -1726,7 +1730,7 @@ public final class CallerFinder {
         Optional<CompilationUnit> unit;
         try {
             unit = sources.parseOnce(file);
-        } catch (RuntimeException | StackOverflowError e) {
+        } catch (RuntimeException | StackOverflowError | AssertionError e) {
             return;
         }
         if (unit.isEmpty()) {
@@ -1757,7 +1761,7 @@ public final class CallerFinder {
                 if (undeterminedSessionId(unit.get(), call)) {
                     undeterminedIds.add(callerAt(call));
                 }
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 // 1 つの呼び出しで失敗しても、ほかの呼び出しは調べる
                 noteFailed(call.getNameAsString(), call);
             }
@@ -1792,7 +1796,7 @@ public final class CallerFinder {
                 for (String fullId : targets) {
                     addCaller(out, fullId, callerAt(ref));
                 }
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 // 1 つの参照で失敗しても、ほかの参照は調べる
                 noteFailed(ref.getIdentifier(), ref);
             }
@@ -2574,7 +2578,7 @@ public final class CallerFinder {
             // flag ? NS + ".a" : NS + ".b" は、両方の id を候補にする
             ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
             values = evaluator.eachIfBranch(() -> evaluator.eval(arg, ctx));
-        } catch (RuntimeException | StackOverflowError e) {
+        } catch (RuntimeException | StackOverflowError | AssertionError e) {
             evaluator.takeGuessed();
             evaluator.takeBranched();
             return List.of();

@@ -571,7 +571,7 @@ final class MemberTypes {
         Optional<CompilationUnit> unit;
         try {
             unit = sources.parseOnce(file);
-        } catch (RuntimeException | StackOverflowError e) {
+        } catch (RuntimeException | StackOverflowError | AssertionError e) {
             unit = Optional.empty();
         }
         if (unit.isEmpty()) {

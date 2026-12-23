@@ -307,7 +307,7 @@ public final class MapperScanner {
         SqlAnalysis analysis;
         try {
             analysis = SqlAnalyzer.analyze(sql.variants(), sql.plain(), r.type());
-        } catch (RuntimeException | StackOverflowError e) {
+        } catch (RuntimeException | StackOverflowError | AssertionError e) {
             // 1 つの文の解析に失敗しても、ほかの文は読み込めるようにする
             analysis = new SqlAnalysis(false, false, "解析中にエラーが起きました: " + e, 0, 0, Map.of(), Map.of());
         }
@@ -325,7 +325,7 @@ public final class MapperScanner {
                     analysis = fromCallers;
                     replaced = true;
                 }
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 // 呼び出し元の SQL を解析できなければ、元の結果のまま
             }
             searchText += "\n" + String.join("\n", passed);
@@ -351,7 +351,7 @@ public final class MapperScanner {
                             r.type());
                     analysis = merge(analysis, withValues);
                     failed = withValues.failed();
-                } catch (RuntimeException | StackOverflowError e) {
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     failed = valueSqls.sqls().size();
                 }
                 if (failed > 0 && originalParsed) {
@@ -527,7 +527,7 @@ public final class MapperScanner {
                 SqlAnalysis one = SqlAnalyzer.analyze(List.of(sql), sql, type);
                 failed += one.failed();
                 out = merge(out, one);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 failed++;
             }
         }
@@ -561,7 +561,7 @@ public final class MapperScanner {
         SqlAnalysis k;
         try {
             k = SqlAnalyzer.analyze(List.of(key), key, "SELECT");
-        } catch (RuntimeException | StackOverflowError e) {
+        } catch (RuntimeException | StackOverflowError | AssertionError e) {
             return analysis;
         }
         return merge(analysis, k);
@@ -781,7 +781,7 @@ public final class MapperScanner {
             SqlResolver.Resolved resolved;
             try {
                 resolved = resolver.resolve(mapper.namespace(), child, location, databaseId);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 // 1 つの文で失敗しても、ほかの文は読み込む
                 warnings.add(location + ": " + id + " の SQL を展開できません: " + e);
                 continue;

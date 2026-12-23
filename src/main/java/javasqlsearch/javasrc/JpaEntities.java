@@ -207,7 +207,7 @@ public final class JpaEntities {
             Optional<CompilationUnit> unit;
             try {
                 unit = sources.parse(file);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 continue;
             }
             if (unit.isEmpty()) {

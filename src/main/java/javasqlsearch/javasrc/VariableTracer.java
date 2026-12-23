@@ -332,7 +332,7 @@ public final class VariableTracer {
                 SqlVariable local = local(name, locals, namespace, id, methods, callers, providerMethod,
                         relativePath, line);
                 out.add(local != null ? local : builtIn(namespace, id, name, methods, callers, providerMethod));
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 out.add(new SqlVariable(name, "", "値をたどる途中でエラーが起きました: " + e, List.of()));
             }
         }
@@ -698,7 +698,7 @@ public final class VariableTracer {
         Optional<CompilationUnit> unit = callerUnits.computeIfAbsent(c.file(), f -> {
             try {
                 return sources.parseOnce(f);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 return Optional.empty();
             }
         });
@@ -859,7 +859,7 @@ public final class VariableTracer {
         Optional<CompilationUnit> unit = callerUnits.computeIfAbsent(file, f -> {
             try {
                 return sources.parse(f);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 return Optional.empty();
             }
         });

@@ -184,6 +184,94 @@ class WrappedReceiversTest {
         assertMethodsRead("M.java");
     }
 
+    /** 型引数に書いた ? extends X（Java では書けないが、構文解析は通る）、配列、リスト */
+    @Test
+    void readsReceiversOfWrittenTypeArguments() throws Exception {
+        write("A.java", """
+                package demo;
+                import javax.persistence.*; import org.springframework.jdbc.core.JdbcTemplate; import org.springframework.context.ApplicationContext;
+                @Entity @Table(name="t_ent") class Ent { @Id long id; }
+                class A { ApplicationContext ctx;
+                  void a1(Ent p) { Registry.<? extends EntityManager>bean().persist(p); }
+                  void a2(Ent p) { Registry.<? super EntityManager>bean().persist(p); }
+                  void a3() { Registry.<? extends JdbcTemplate>bean().update("DELETE FROM a3"); }
+                  void a4() { var t = Registry.<? extends JdbcTemplate>bean(); t.update("DELETE FROM a4"); }
+                  void a6(Ent p) { var t = Registry.<? extends EntityManager>bean(); t.persist(p); }
+                  void a7() { ctx.<JdbcTemplate[]>getBean("x")[0].update("DELETE FROM a7"); }
+                  void a8() { ctx.getBean(JdbcTemplate[].class)[0].update("DELETE FROM a8"); }
+                  void b2() { ctx.<org.springframework.jdbc.core.JdbcTemplate>getBean("a").update("DELETE FROM b2"); }
+                  void b3() { ctx.<java.util.List<JdbcTemplate>>getBean("a").get(0).update("DELETE FROM b3"); }
+                  void b4() { ctx.<java.util.Map<String, ? extends JdbcTemplate>>getBean("a").get("x").update("DELETE FROM b4"); }
+                }
+                """);
+        assertMethodsRead("A.java");
+    }
+
+    /** 可変長の引数の要素 */
+    @Test
+    void readsReceiversOfVariableArguments() throws Exception {
+        write("W.java", """
+                package demo;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                class W { void w1(JdbcTemplate... ts) { ts[0].update("DELETE FROM w1"); }
+                  void w2(JdbcTemplate... ts) { for (var t : ts) t.update("DELETE FROM w2"); }
+                  void w3(JdbcTemplate... ts) { java.util.Arrays.asList(ts).get(0).update("DELETE FROM w3"); }
+                  void w4(JdbcTemplate... ts) { java.util.List.of(ts).forEach(t -> t.update("DELETE FROM w4")); } }
+                """);
+        write("X.java", """
+                package demo;
+                import javax.persistence.*;
+                @Entity @Table(name="t_x") class Ex { @Id long id; }
+                class X { void x1(Ex p, EntityManager... es) { es[0].persist(p); }
+                  void x2(Ex p, EntityManager... es) { for (var e : es) e.persist(p); }
+                  void x3(java.sql.Connection... cs) throws Exception { cs[0].prepareStatement("DELETE FROM x3"); } }
+                """);
+        assertMethodsRead("W.java", "X.java");
+    }
+
+    /** import java.util.Map を書いたファイルの Map は、同じパッケージか、ほかのクラスの中の Map としない */
+    @Test
+    void prefersImportedHolders() throws Exception {
+        write("PetMapper.java", """
+                package demo;
+                import org.apache.ibatis.annotations.*;
+                @Mapper interface PetMapper { @Select("select id from pets") java.util.List<String> findAll(); }
+                """);
+        write("U.java", """
+                package demo;
+                import java.util.Map; import java.util.List; import java.util.Optional; import org.springframework.jdbc.object.*; import org.springframework.jdbc.core.JdbcTemplate;
+                class Foo { Foo get(Object o) { return null; } Foo get() { return null; } }
+                class Holder { static class Map { static Foo of(String a, Object b) { return null; } Foo get(Object o) { return null; } } static class List { static Foo of(Object b) { return null; } Foo get(int o) { return null; } } static class Optional { static Foo of(Object b) { return null; } Foo get() { return null; } } }
+                class U { SqlUpdate u = new SqlUpdate(null, "DELETE FROM u"); JdbcTemplate jt; PetMapper pm;
+                  void u4() { Map.of("a", jt).get("a").update("DELETE FROM u4"); }
+                  void u5() { List.of(jt).get(0).update("DELETE FROM u5"); }
+                  void u6() { Optional.of(jt).get().update("DELETE FROM u6"); }
+                  void u7() { Map<String, JdbcTemplate> m = null; m.get("a").update("DELETE FROM u7"); }
+                  void p1() { Map<String, PetMapper> m = null; m.get("a").findAll(); }
+                  void p2() { Map.of("a", pm).get("a").findAll(); }
+                  void p3() { List.of(pm).get(0).findAll(); }
+                  void p4() { Optional.of(pm).get().findAll(); }
+                  void p5() { List.of(pm).forEach(q -> q.findAll()); }
+                }
+                """);
+        write("Map.java", """
+                package demo;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                public class Map<K, V> { public static PetMapper of(Object... b) { return null; } PetMapper get(Object i) { return null; } PetMapper update(String s) { new JdbcTemplate().update("DELETE FROM own_Map"); return null; } }
+                """);
+        write("M.java", """
+                package demo; import org.springframework.jdbc.core.JdbcTemplate;
+                class M { JdbcTemplate jt; void full() { java.util.Map.of("a", jt).get("a").update("DELETE FROM full"); } }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("[u4, u5, u6, u7, p1, p2, p3, p4, p5, full]", java.util.stream.Stream.of("U", "M").flatMap(c -> r.statements()
+                .stream().flatMap(s -> s.callers().stream()).map(k -> k.method()).filter(m -> m.startsWith(c + ".u")
+                        || m.startsWith(c + ".p") || m.startsWith(c + ".f"))).map(m -> m.substring(2)).sorted(
+                                java.util.Comparator.comparing((String m) -> "upf".indexOf(m.charAt(0))).thenComparing(m -> m))
+                .toList().toString());
+        assertEquals(java.util.List.of(), r.warnings().stream().filter(k -> k.contains("PetMapper の")).toList());
+    }
+
     /** files に書いた、SQL を実行する void のメソッドのどれからも、文ができるか */
     private void assertMethodsRead(String... files) throws Exception {
         LoadResult r = MapperScanner.load(dir, null, true);

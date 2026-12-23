@@ -188,7 +188,7 @@ public final class WrapperColumns {
             CompilationUnit unit;
             try {
                 unit = sources.parse(file).orElse(null);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 unit = null;
             }
             if (unit != null) {
@@ -207,7 +207,7 @@ public final class WrapperColumns {
                     // 同じ行に selectList(...) と selectCount(...) を書いていれば、この文のメソッドの呼び出しだけを読む
                     here.stream().filter(c -> !named || runs(c, method) || !runsOther(c))
                             .forEach(c -> reader.call(c, method));
-                } catch (RuntimeException | StackOverflowError x) {
+                } catch (RuntimeException | StackOverflowError | AssertionError x) {
                     reader.incomplete = true;
                 }
                 sqls.computeIfAbsent(id, k -> new LinkedHashSet<>());
@@ -266,7 +266,7 @@ public final class WrapperColumns {
             CompilationUnit unit;
             try {
                 unit = sources.parse(file).orElse(null);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 unit = null;
             }
             if (unit == null) {
@@ -285,7 +285,7 @@ public final class WrapperColumns {
                         if (calls) {
                             reader.argument(c.getArgument(p.given().index()));
                         }
-                    } catch (RuntimeException | StackOverflowError e) {
+                    } catch (RuntimeException | StackOverflowError | AssertionError e) {
                         calls = true;
                         reader.incomplete = true;
                     }

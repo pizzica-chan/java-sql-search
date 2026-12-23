@@ -185,7 +185,7 @@ public final class MybatisPlusTables {
         Optional<JavaSources.TypeLocation> loc;
         try {
             loc = sources.findType(entity, entityPackage);
-        } catch (RuntimeException | StackOverflowError e) {
+        } catch (RuntimeException | StackOverflowError | AssertionError e) {
             return null;
         }
         if (loc.isEmpty()) {
@@ -269,7 +269,7 @@ public final class MybatisPlusTables {
         Optional<JavaSources.TypeLocation> loc;
         try {
             loc = sources.findType(entity, entityPackage);
-        } catch (RuntimeException | StackOverflowError e) {
+        } catch (RuntimeException | StackOverflowError | AssertionError e) {
             return null;
         }
         if (loc.isEmpty()) {
@@ -482,7 +482,7 @@ public final class MybatisPlusTables {
         Optional<JavaSources.TypeLocation> parent;
         try {
             parent = sources.findType(name, pkg);
-        } catch (RuntimeException | StackOverflowError e) {
+        } catch (RuntimeException | StackOverflowError | AssertionError e) {
             parent = Optional.empty();
         }
         if (parent.isEmpty()) {

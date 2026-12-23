@@ -112,8 +112,10 @@ final class SqlObjectCalls {
     }
 
     private enum When {
-        /** オブジェクトを作るとき（new とコンストラクター） */
+        /** 継承したクラスのコンストラクター */
         CREATED,
+        /** new で渡したもの。その new で作ったオブジェクトだけの SQL */
+        GIVEN,
         /** 継承したクラスのメソッドの中の setSql。どのオブジェクトでも、あとからこの SQL に変わることがある */
         IN_METHOD,
         /** 自分で new を入れた変数の setSql。ほかのオブジェクトの SQL は変えない */
@@ -140,8 +142,15 @@ final class SqlObjectCalls {
     private record ObjectClass(List<MethodDeclaration> methods, List<String> lineage) {
     }
 
-    /** 文と、そのオブジェクトのクラス（new SqlUpdate(...) なら null） */
-    private record Target(Made made, ObjectClass type) {
+    /**
+     * 文と、そのオブジェクトのクラス（new SqlUpdate(...) なら null）
+     *
+     * @param unread new で渡した SQL を読めなかったので、同じクラスのほかの文を候補にしたものか
+     */
+    private record Target(Made made, ObjectClass type, boolean unread) {
+        Target(Made made, ObjectClass type) {
+            this(made, type, false);
+        }
     }
 
     /**
@@ -181,7 +190,7 @@ final class SqlObjectCalls {
                 ? !inside ? fresh(m.getScope().orElse(null)) ? When.FRESH : When.SHARED
                         : m.findAncestor(MethodDeclaration.class).filter(d -> Declarations.contains(owner, d)).isPresent()
                                 ? When.IN_METHOD : When.CREATED
-                : When.CREATED;
+                : node instanceof ObjectCreationExpr ? When.GIVEN : When.CREATED;
         String on = when != When.SHARED ? null : ((MethodCallExpr) node).getScope().map(declarations::receiverTypeName)
                 .map(w -> projectType(node, w.replaceAll("<.*", ""))).orElse(null);
         Made made = new Made(key, kind, type, when, on);
@@ -239,7 +248,11 @@ final class SqlObjectCalls {
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             if (type.matcher(text).find() || CALL.matcher(text).find()) {
-                parse(file).ifPresent(unit -> learnWrites(file, unit));
+                try {
+                    parse(file).ifPresent(unit -> learnWrites(file, unit));
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
+                    undecided.add(sources.relative(file) + ":1");
+                }
             }
         }
         for (Path file : javaFiles) {
@@ -260,7 +273,7 @@ final class SqlObjectCalls {
                         Caller c = caller(sources, file, lines, node, name.getBegin().map(p -> p.line).orElse(1));
                         found.accept(key, keys.size() == 1 && !called.unsure() ? c : c.withNote(Caller.OBJECT_UNKNOWN));
                     }
-                } catch (RuntimeException | StackOverflowError e) {
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     undecided.add(place(file, node));
                 }
             });
@@ -283,7 +296,7 @@ final class SqlObjectCalls {
     private Optional<CompilationUnit> parse(Path file) {
         try {
             return sources.parseOnce(file);
-        } catch (RuntimeException | StackOverflowError e) {
+        } catch (RuntimeException | StackOverflowError | AssertionError e) {
             return Optional.empty();
         }
     }
@@ -335,7 +348,7 @@ final class SqlObjectCalls {
         for (Target t : found) {
             Own own = t.type() == null ? Own.NO : ownMethod(t.type().lineage(), name, args);
             // 自分で書いたメソッドを呼ぶ子クラスのオブジェクトも混ざるときは、文を実行するとは限らない
-            unsure |= own != Own.NO;
+            unsure |= own != Own.NO || t.unread();
             if (own != Own.YES) {
                 out.add(t);
             }
@@ -428,7 +441,7 @@ final class SqlObjectCalls {
     private Set<Target> ofClass(ObjectClass c) {
         Set<Target> out = new LinkedHashSet<>();
         for (String name : c.lineage()) {
-            boolean created = out.stream().anyMatch(t -> t.made().when() == When.CREATED);
+            boolean created = out.stream().anyMatch(t -> t.made().when() == When.CREATED || t.made().when() == When.GIVEN);
             for (Made m : byOwner.getOrDefault(name, List.of())) {
                 if (!created || m.when() == When.IN_METHOD) {
                     out.add(new Target(m, c));
@@ -442,12 +455,14 @@ final class SqlObjectCalls {
     private Set<Target> withShared(Set<Target> found) {
         Set<Target> out = new LinkedHashSet<>(found);
         for (Made m : all) {
-            if (m.when() == When.SHARED && found.stream().anyMatch(t -> m.on() == null
+            if (m.when() != When.SHARED) {
+                continue;
+            }
+            found.stream().filter(t -> m.on() == null
                     ? isKind(m.kind(), t.made().kind()) || isKind(t.made().kind(), m.kind())
                     : t.type() != null && (t.type().lineage().contains(m.on())
-                            || members.lineage(m.on()).contains(t.type().lineage().get(0))))) {
-                out.add(new Target(m, null));
-            }
+                            || members.lineage(m.on()).contains(t.type().lineage().get(0))))
+                    .forEach(t -> out.add(new Target(m, t.type())));
         }
         return out;
     }
@@ -530,7 +545,17 @@ final class SqlObjectCalls {
         String full = projectType(o, o.getType().getNameWithScope());
         ObjectClass c = full == null ? null : classes.get(full);
         Set<Target> out = placed(file, o, c);
-        out.addAll(c != null && out.isEmpty() ? ofClass(c) : changedInMethods(c));
+        if (c != null && out.isEmpty()) {
+            // new Run(ds, sql) の sql を読めなければ、同じクラスのほかの文を、印を付けて候補にする
+            Set<Integer> given = members.sqlParameters(full, o.getArguments().size(), SqlReceivers.SQL_OBJECTS, new HashSet<>());
+            boolean unread = given != null && !given.isEmpty();
+            Set<Target> same = ofClass(c);
+            boolean fixed = !unread && same.stream().anyMatch(t -> t.made().when() == When.CREATED);
+            same.stream().filter(t -> !fixed || t.made().when() != When.GIVEN)
+                    .forEach(t -> out.add(new Target(t.made(), t.type(), unread)));
+        } else {
+            out.addAll(changedInMethods(c));
+        }
         // new SqlUpdate() は、あとの setSql で SQL を決める
         boolean later = out.isEmpty() && (c != null || full == null && o.getArguments().size() < 2
                 && SqlReceivers.SQL_OBJECTS.contains(o.getType().getNameAsString()));

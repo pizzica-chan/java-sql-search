@@ -147,7 +147,7 @@ public final class JpaQueryReader {
             Optional<CompilationUnit> unit;
             try {
                 unit = sources.parse(file);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 warn.accept(sources.relative(file) + ": Java のソースを解析できません: " + e);
                 continue;
             }
@@ -258,7 +258,7 @@ public final class JpaQueryReader {
             Optional<CompilationUnit> unit;
             try {
                 unit = sources.parse(file);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 continue;
             }
             if (unit.isEmpty()) {
@@ -268,13 +268,13 @@ public final class JpaQueryReader {
             String[] lines = text.split("\\r\\n|\\n|\\r", -1);
             for (com.github.javaparser.ast.expr.MethodCallExpr call
                     : unit.get().findAll(com.github.javaparser.ast.expr.MethodCallExpr.class)) {
-                if (call.getArguments().isEmpty() || call.getScope().isEmpty()
-                        || !QUERY_METHODS.contains(call.getNameAsString()) && !operations.templateQuery(call, unit.get())) {
-                    continue;
-                }
                 try {
+                    if (call.getArguments().isEmpty() || call.getScope().isEmpty()
+                            || !QUERY_METHODS.contains(call.getNameAsString()) && !operations.templateQuery(call, unit.get())) {
+                        continue;
+                    }
                     readEntityManagerCall(file, lines, unit.get(), call, out, files, unreadable, unknownNames);
-                } catch (RuntimeException | StackOverflowError e) {
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     unreadable.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
                 }
             }
@@ -314,7 +314,7 @@ public final class JpaQueryReader {
             CompilationUnit unit;
             try {
                 unit = sources.parse(file).orElse(null);
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 continue;
             }
             if (unit == null) {
@@ -347,7 +347,7 @@ public final class JpaQueryReader {
                     }
                     addOperation(file, lines, unit, call, List.copyOf(candidates), complete, q, out);
                     files.add(file);
-                } catch (RuntimeException | StackOverflowError e) {
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     unknown.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
                 }
             }
@@ -646,7 +646,7 @@ public final class JpaQueryReader {
                         && !implementedByImpl(repo, m.getNameAsString())) {
                     noQuery.add(sources.relative(repo.file()) + ":" + JavaMapperReader.line(m, false));
                 }
-            } catch (RuntimeException | StackOverflowError e) {
+            } catch (RuntimeException | StackOverflowError | AssertionError e) {
                 warn.accept(sources.relative(repo.file()) + ":" + JavaMapperReader.line(m, true) + ": "
                         + m.getNameAsString() + " のクエリを読み取れません: " + e);
             }
@@ -706,7 +706,7 @@ public final class JpaQueryReader {
                             noQuery.add(at);
                         }
                     }
-                } catch (RuntimeException | StackOverflowError e) {
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     warn.accept(sources.relative(base.file()) + ":" + JavaMapperReader.line(m, true) + ": "
                             + m.getNameAsString() + " のクエリを読み取れません: " + e);
                 }
