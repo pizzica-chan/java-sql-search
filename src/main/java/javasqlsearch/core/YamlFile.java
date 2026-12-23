@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -17,7 +18,7 @@ import java.util.regex.Pattern;
 
 /**
  * application.yml などの YAML を、Spring と同じ「a.b.c」の形のキーと値にしたもの。入れ子のマップと、文字列の値を読む。
- * リストの項目と、{ } や [ ] で書いた値は読まない。
+ * リストの項目と、{ } や [ ] で書いた値は読まない。アンカーとエイリアスは、1 つの値に付けたものだけを読む。
  *
  * @param values 1 行か、続きの行に書いた値。2 回以上書いたキーは最初の値
  * @param all    1 つのファイルの中で、--- で区切ったプロファイルごとに値が違うキーの、すべての値
@@ -30,6 +31,9 @@ record YamlFile(Map<String, String> values, Map<String, Set<String>> all, Map<St
     /** 「キー: 値」。キーは引用符で囲んでもよい */
     private static final Pattern ENTRY = Pattern.compile(
             "(\"[^\"]*\"|'[^']*'|[^:\\s][^:]*?)\\s*:(?:\\s+(.*))?");
+
+    /** アンカーを付けた 1 つの値。| や { } で書いた値は除く */
+    private static final Pattern ANCHOR = Pattern.compile("&(\\S+)\\s+([^|>{\\[&*].*)");
 
     static YamlFile read(Path file) throws IOException {
         List<String> lines;
@@ -46,6 +50,8 @@ record YamlFile(Map<String, String> values, Map<String, Set<String>> all, Map<St
                 new LinkedHashSet<>());
         Deque<Integer> indents = new ArrayDeque<>();
         Deque<String> keys = new ArrayDeque<>();
+        // 値に付けたアンカー（find: &find select ...）の名前から、その値
+        Map<String, String> anchors = new HashMap<>();
         int next;
         for (int i = 0; i < lines.size(); i = next) {
             next = i + 1;
@@ -82,6 +88,14 @@ record YamlFile(Map<String, String> values, Map<String, Set<String>> all, Map<St
                 continue;
             }
             next = endOfDeeper(lines, next, indent);
+            Matcher anchor = ANCHOR.matcher(value);
+            if (anchor.matches()) {
+                value = anchor.group(2);
+                anchors.put(anchor.group(1), ConfigProperties.unquote(continued(value, lines.subList(i + 1, next))));
+            } else if (value.startsWith("*") && anchors.containsKey(value.substring(1))) {
+                out.put(full, anchors.get(value.substring(1)));
+                continue;
+            }
             if (value.startsWith("|") || value.startsWith(">")) {
                 out.unread.add(full);
                 out.blocks.computeIfAbsent(full, k -> new LinkedHashSet<>())

@@ -1831,6 +1831,10 @@ public final class VariableTracer {
     }
 
     private Val evalFieldAccess(FieldAccessExpr f) {
+        List<String> injected = settings.ofAccess(f, context(f));
+        if (!injected.isEmpty()) {
+            return setting(injected, f);
+        }
         String name = f.getNameAsString();
         if (f.getScope() instanceof ThisExpr) {
             Optional<TypeDeclaration<?>> type = f.findAncestor(TypeDeclaration.class).map(t -> (TypeDeclaration<?>) t);
@@ -2241,6 +2245,10 @@ public final class VariableTracer {
                     return Optional.of(Val.of(name, false).withOrigin(pathOf(c), lineOf(c)));
                 }
             }
+        }
+        List<String> component = settings.ofComponent(name, type, loc.unit());
+        if (!component.isEmpty()) {
+            return Optional.of(setting(component, type));
         }
         for (BodyDeclaration<?> member : type.getMembers()) {
             if (!(member instanceof FieldDeclaration fd)) {

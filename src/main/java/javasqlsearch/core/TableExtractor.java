@@ -155,7 +155,7 @@ public final class TableExtractor {
      * コメント（-- と /* *&#47;）と文字列（'...'）を、同じ長さの空白にする。'FROM x' のような文字列や、
      * コメントにした古い SQL の名前をテーブルと見なさないため。引用符で囲んだ名前（"..."、`...`、[...]）はそのまま残す
      */
-    static String maskCommentsAndStrings(String sql) {
+    public static String maskCommentsAndStrings(String sql) {
         StringBuilder sb = new StringBuilder(sql);
         int n = sql.length();
         int i = 0;

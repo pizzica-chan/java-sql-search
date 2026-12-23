@@ -88,6 +88,33 @@ class CommonDaoTest {
                 .flatMap(s -> Stream.of(s.tables().split(", "))).sorted().collect(Collectors.joining(", "));
     }
 
+    /** レコードの DAO、BaseDao<? extends User> のように書いた変数、上限の型しか分からない T */
+    @Test
+    void readsRecordsWildcardsAndBounds() throws Exception {
+        write("d/Dao.java", """
+                package d;
+                import jakarta.persistence.*;
+                interface GenericDao<T> { void add(T value); }
+                record GenericDaoImpl<T>(EntityManager em) implements GenericDao<T> {
+                    public void add(T value) { em.persist(value); }
+                }
+                class BaseDao<T> { EntityManager em; void add(T value) { em.persist(value); } }
+                class BoundDao<T extends Log> { EntityManager em; void add(T value) { em.persist(value); } }
+                class OpenDao<T extends Comparable<T>> { EntityManager em; void add(T value) { em.persist(value); } }
+                class RawDao extends BoundDao { }
+                class Service { GenericDao<User> users; BaseDao<? extends User> read; BaseDao<? super Item> write; }
+                @Entity @Table(name = "users") class User { @Id Long id; }
+                @Entity @Table(name = "items") class Item { @Id Long id; }
+                @Entity @Table(name = "logs") class Log { @Id Long id; }
+                """);
+        LoadResult r = MapperScanner.load(root, null, true);
+        assertEquals("users(C)", tables(r, "GenericDaoImpl.add"));
+        assertEquals("items(C), users(C)", tables(r, "BaseDao.add"));
+        assertEquals("logs(C)", tables(r, "BoundDao.add"));
+        assertEquals("", tables(r, "OpenDao.add"));
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("渡したエンティティが分からない所")), r.warnings()::toString);
+    }
+
     private void write(String name, String text) throws Exception {
         Path file = root.resolve(name);
         Files.createDirectories(file.getParent());

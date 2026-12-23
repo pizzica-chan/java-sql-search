@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Predicate;
@@ -149,6 +150,44 @@ class StringBuilderChangesTest {
         LoadResult r = load();
         assertEquals(set("run", "runThis", "runAlias", "runInherited", "runOuter"), noted(r));
         assertTrue(tables(r, "runKept").contains("t4"));
+    }
+
+    /** 「,」で並べた名前や、引用符で囲んだ名前の途中に句を入れるときは、名前の終わりに入れて注意を付ける */
+    @Test
+    void doesNotSplitListedTableNames() throws Exception {
+        write("L.java", IMPORTS + """
+                class L { JdbcTemplate j;
+                  void listed() { StringBuilder sb = new StringBuilder("select * from a_tbl, base_ins"); sb.insert(25, " join joined on 1 = 1"); j.update(sb.toString()); }
+                  void aliased() { StringBuilder sb = new StringBuilder("select * from a_tbl a, base_ins b where a.x = b.x"); sb.insert(27, " join joined on 1 = 1"); j.update(sb.toString()); }
+                  void updated() { StringBuilder sb = new StringBuilder("update a_tbl, base_ins set x = 1"); sb.insert(18, " join joined on 1 = 1"); j.update(sb.toString()); }
+                  void nested() { StringBuilder sb = new StringBuilder("select * from t where x in (select y from a_tbl, base_ins)"); sb.insert(53, " join joined on 1 = 1"); j.update(sb.toString()); }
+                  void afterOn() { StringBuilder sb = new StringBuilder("select * from t join a_tbl on t.x = a_tbl.x, base_ins"); sb.insert(49, " join joined on 1 = 1"); j.update(sb.toString()); }
+                  void selected() { StringBuilder sb = new StringBuilder("insert into dest select x from a_tbl, base_ins"); sb.insert(42, " join joined on 1 = 1"); j.update(sb.toString()); }
+                  void quoted() { StringBuilder sb = new StringBuilder("select * from \\"Base Ins\\""); sb.insert(19, " join joined on 1 = 1"); j.update(sb.toString()); }
+                  void unicode() { StringBuilder sb = new StringBuilder("select * from a_tbl, 利用者"); sb.insert(23, " join joined on 1 = 1"); j.update(sb.toString()); }
+                  void commented() { StringBuilder sb = new StringBuilder("select * from /* a, */ base_ins"); sb.insert(27, " join joined on 1 = 1"); j.update(sb.toString()); }
+                  void column() { StringBuilder sb = new StringBuilder("select a.x, name from base_ins"); sb.insert(14, " , 1 as n "); j.update(sb.toString()); }
+                  void assigned() { StringBuilder sb = new StringBuilder("update base_ins set x = 1, name = 2"); sb.insert(29, " = 0, y "); j.update(sb.toString()); }
+                }
+                """);
+        LoadResult r = load();
+        assertEquals(set("A_TBL", "BASE_INS", "JOINED"), upper(tables(r, "listed")), "listed");
+        assertEquals(set("A_TBL", "BASE_INS", "JOINED"), upper(tables(r, "aliased")), "aliased");
+        assertEquals(set("A_TBL", "BASE_INS", "JOINED"), upper(tables(r, "updated")), "updated");
+        assertEquals(set("T", "A_TBL", "BASE_INS", "JOINED"), upper(tables(r, "nested")), "nested");
+        assertEquals(set("T", "A_TBL", "BASE_INS", "JOINED"), upper(tables(r, "afterOn")), "afterOn");
+        assertEquals(set("DEST", "A_TBL", "BASE_INS", "JOINED"), upper(tables(r, "selected")), "selected");
+        assertEquals(set("BASE INS", "JOINED"), upper(tables(r, "quoted")), "quoted");
+        assertEquals(set("A_TBL", "利用者", "JOINED"), upper(tables(r, "unicode")), "unicode");
+        assertEquals(set("BASE_INS", "JOINED"), upper(tables(r, "commented")), "commented");
+        assertEquals(set("BASE_INS"), upper(tables(r, "column")), "column");
+        assertEquals(set("BASE_INS"), upper(tables(r, "assigned")), "assigned");
+        assertEquals(set("listed", "aliased", "updated", "nested", "afterOn", "selected", "quoted", "unicode", "commented"),
+                ids(r, s -> s.notes().stream().anyMatch(n -> n.contains("テーブルの名前の途中"))));
+    }
+
+    private static Set<String> upper(Set<String> names) {
+        return names.stream().map(n -> n.replace("\"", "").toUpperCase(Locale.ROOT)).collect(Collectors.toCollection(TreeSet::new));
     }
 
     private LoadResult load() throws Exception {

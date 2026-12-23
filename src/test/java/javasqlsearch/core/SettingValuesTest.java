@@ -186,12 +186,165 @@ class SettingValuesTest {
         assertEquals("shops(R)", tables(r, "BaseDao.made"));
     }
 
+    /** 自分で書いた getProperty、getString、@Value と、設定ファイルの値を返さないメソッドは、設定ファイルから読まない */
+    @Test
+    void ignoresOwnTypesWithTheSameNames() throws Exception {
+        write("app.properties", "app.sql=select id from settings\napp.find=select id from settings\n");
+        write("own/Value.java", "package own; public @interface Value { String value(); }");
+        write("own/ConfigurationProperties.java", "package own; public @interface ConfigurationProperties { String value(); }");
+        write("own/Types.java", """
+                package own;
+                class MyConfig { String getProperty(String key) { return System.getenv(key); } static String getRequiredProperty(String key) { return System.getenv(key); } }
+                class MyResourceBundle { String getString(String key) { return System.getenv(key); } }
+                class MyProperties extends java.util.Properties { }
+                class Overriding extends java.util.Properties { public String getProperty(String key) { return System.getenv(key); } }
+                @ConfigurationProperties("app") class OwnProps { String find; String getFind() { return find; } }
+                """);
+        write("own/Props.java", """
+                package own;
+                @org.springframework.boot.context.properties.ConfigurationProperties("app")
+                class Props { private String find; private String sql;
+                    public String getFind() { return "select id from other"; }
+                    public String findSql() { return System.getenv("x"); }
+                    public String getRenamed() { return this.sql; } }
+                """);
+        write("own/Dao.java", """
+                package own;
+                import java.util.Properties;
+                class Dao {
+                    org.springframework.jdbc.core.JdbcTemplate jdbc;
+                    MyConfig config; MyResourceBundle bundle; MyProperties mine; Overriding overriding; Properties real; Props props; OwnProps ownProps;
+                    @Value("${app.sql}") String field;
+                    @org.springframework.beans.factory.annotation.Value("${app.sql}") static String fixed;
+                    @org.springframework.beans.factory.annotation.Value("${app.none}") String none = "select id from initial";
+                    void config() { jdbc.queryForList(config.getProperty("app.sql")); }
+                    void called() { jdbc.queryForList(MyConfig.getRequiredProperty("app.sql")); }
+                    void bundle() { jdbc.queryForList(bundle.getString("app.sql")); }
+                    void overriding() { jdbc.queryForList(overriding.getProperty("app.sql")); }
+                    void annotated() { jdbc.queryForList(field); }
+                    void ownProps() { jdbc.queryForList(ownProps.getFind()); }
+                    void findSql() { jdbc.queryForList(props.findSql()); }
+                    void fixed() { jdbc.queryForList(fixed); }
+                    void none() { jdbc.queryForList(none); }
+                    void other() { jdbc.queryForList(props.getFind()); }
+                    void mine() { jdbc.queryForList(mine.getProperty("app.sql")); }
+                    void real() { jdbc.queryForList(real.getProperty("app.sql")); }
+                    void renamed() { jdbc.queryForList(props.getRenamed()); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(root, null, true);
+        for (String method : List.of("config", "called", "bundle", "overriding", "annotated", "ownProps", "findSql", "fixed", "none", "other")) {
+            assertEquals("", tables(r, "Dao." + method), method);
+        }
+        for (String method : List.of("mine", "real", "renamed")) {
+            assertEquals("settings(R)", tables(r, "Dao." + method), method);
+        }
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("10 か所")), r.warnings()::toString);
+    }
+
+    /** 名前を書かないアノテーション、レコードの成分、フィールドを直接読む形、子クラスから受け取る値 */
+    @Test
+    void readsOtherWaysToInjectValues() throws Exception {
+        write("application.yml", """
+                find-sql: select id from roots
+                app:
+                  sql:
+                    find: &find select id from users
+                    same: *find
+                d.Dao.named: select id from named
+                """);
+        write("bundle.properties", "b.sql=select id from bundles\n");
+        write("d/Props.java", """
+                package d;
+                import org.springframework.boot.context.properties.ConfigurationProperties;
+                import org.springframework.beans.factory.annotation.Value;
+                @ConfigurationProperties class Roots { private String findSql; public String getFindSql() { return findSql; } }
+                @ConfigurationProperties("app") class Parent { public Sql sql; public Sql getSql() { return sql; } static class Sql { public String find; public String getFind() { return find; } } }
+                class Child extends Parent { }
+                record Rec(@Value("${app.sql.find}") String sql, org.springframework.jdbc.core.JdbcTemplate jdbc) {
+                    void component() { jdbc.queryForList(sql); }
+                    void accessor() { jdbc.queryForList(this.sql); }
+                }
+                abstract class Base { org.springframework.jdbc.core.JdbcTemplate jdbc; private final String passed;
+                    Base(int n, String sql) { this.passed = sql; }
+                    void passed() { jdbc.queryForList(passed); } }
+                class Sub extends Base { Sub(@Value("${app.sql.same}") String s) { super(1, s); } }
+                """);
+        write("d/Dao.java", """
+                package d;
+                import org.springframework.core.env.Environment;
+                class Dao {
+                    org.springframework.jdbc.core.JdbcTemplate jdbc; UserMapper mapper;
+                    Roots roots; Child child; Environment env;
+                    java.util.ResourceBundle bundle = java.util.ResourceBundle.getBundle("bundle");
+                    @org.eclipse.microprofile.config.inject.ConfigProperty String named;
+                    void roots() { jdbc.queryForList(roots.getFindSql()); }
+                    void direct() { jdbc.queryForList(child.sql.find); }
+                    void inherited() { jdbc.queryForList(child.getSql().getFind()); }
+                    void bundled() { jdbc.queryForList(this.bundle.getString("b.sql")); }
+                    void unnamed() { jdbc.queryForList(named); }
+                    void typed() { jdbc.queryForList(env.getProperty("no.key", String.class, "select id from typed")); }
+                    void mapped() { mapper.list(child.sql.find); }
+                }
+                """);
+        write("d/UserMapper.java", """
+                package d;
+                interface UserMapper {
+                    @org.apache.ibatis.annotations.Select("select * from (${query}) x") java.util.List<String> list(@org.apache.ibatis.annotations.Param("query") String query);
+                }
+                """);
+        LoadResult r = MapperScanner.load(root, null, true);
+        assertEquals("roots(R)", tables(r, "Dao.roots"));
+        for (String method : List.of("Dao.direct", "Dao.inherited", "Rec.component", "Rec.accessor", "Base.passed")) {
+            assertEquals("users(R)", tables(r, method), method);
+        }
+        assertEquals("bundles(R)", tables(r, "Dao.bundled"));
+        assertEquals("named(R)", tables(r, "Dao.unnamed"));
+        assertEquals("typed(R)", tables(r, "Dao.typed"));
+        assertTrue(r.statements().stream().anyMatch(s -> s.fullId().contains("UserMapper.list") && s.tables().contains("users")));
+    }
+
+    /** c: と p: の属性、parent の値、type で選ぶ引数、内側の java.lang.String の Bean */
+    @Test
+    void readsOtherWaysToWriteValuesInSpringXml() throws Exception {
+        write("beans.xml", """
+                <beans xmlns="http://www.springframework.org/schema/beans" xmlns:p="http://www.springframework.org/schema/p" xmlns:c="http://www.springframework.org/schema/c">
+                  <bean id="a" class="d.A" c:first-sql="select id from a1" c:_1="select id from a2" p:find-sql="select id from a3"/>
+                  <bean id="base" abstract="true"><property name="one" value="select id from base1"/><property name="two" value="select id from base2"/></bean>
+                  <bean id="b" class="d.B" parent="base"><property name="two" value="select id from own2"/></bean>
+                  <bean id="c" class="d.C">
+                    <constructor-arg type="java.lang.String" value="select id from c1"/>
+                    <constructor-arg type="int" value="1"/>
+                    <constructor-arg type="java.lang.String"><bean class="java.lang.String"><constructor-arg value="select id from c2"/></bean></constructor-arg>
+                  </bean>
+                </beans>
+                """);
+        write("d/Beans.java", """
+                package d;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                class A { JdbcTemplate jdbc; String first; String second; private String findSql;
+                    A(String firstSql, String other) { first = firstSql; second = other; }
+                    public void setFindSql(String sql) { this.findSql = sql; }
+                    void first() { jdbc.queryForList(first); } void second() { jdbc.queryForList(second); } void find() { jdbc.queryForList(findSql); } }
+                class B { JdbcTemplate jdbc; private String one; private String two;
+                    public void setOne(String s) { this.one = s; } public void setTwo(String s) { this.two = s; }
+                    void one() { jdbc.queryForList(one); } void two() { jdbc.queryForList(two); } }
+                class C { JdbcTemplate jdbc; String x; String y;
+                    C(int n, String x, String y) { this.x = x; this.y = y; }
+                    void x() { jdbc.queryForList(x); } void y() { jdbc.queryForList(y); } }
+                """);
+        LoadResult r = MapperScanner.load(root, null, true);
+        java.util.Map.of("A.first", "a1", "A.second", "a2", "A.find", "a3", "B.one", "base1", "B.two", "own2", "C.x", "c1", "C.y", "c2")
+                .forEach((method, table) -> assertEquals(table + "(R)", tables(r, method), method));
+    }
+
     private static String tables(LoadResult r, String method) {
         return r.statements().stream().filter(s -> s.fullId().contains(method + "@"))
                 .flatMap(s -> Stream.of(s.tables().split(", "))).distinct().sorted().collect(Collectors.joining(", "));
     }
 
     private void write(String name, String text) throws Exception {
+        Files.createDirectories(root.resolve(name).getParent());
         Files.writeString(root.resolve(name), text);
     }
 }

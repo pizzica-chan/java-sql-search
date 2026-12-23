@@ -37,20 +37,65 @@ final class SpringXmlBeans {
         }
         List<XmlBean> out = new ArrayList<>();
         NodeList all = doc.getElementsByTagName("*");
+        Map<String, Element> named = new LinkedHashMap<>();
+        for (int i = 0; i < all.getLength(); i++) {
+            Element e = (Element) all.item(i);
+            if (isTag(e, "bean")) {
+                named.putIfAbsent(e.getAttribute("id").strip(), e);
+                for (String n : e.getAttribute("name").split("[,;\\s]+")) {
+                    named.putIfAbsent(n, e);
+                }
+            }
+        }
+        named.remove("");
         for (int i = 0; i < all.getLength(); i++) {
             Element e = (Element) all.item(i);
             if (!isTag(e, "bean")) {
                 continue;
             }
-            String className = e.getAttribute("class").strip();
+            List<Element> lineage = withParents(e, named);
+            String className = lineage.stream().map(x -> x.getAttribute("class").strip()).filter(c -> !c.isEmpty())
+                    .findFirst().orElse("");
             // 抽象の定義と、ファクトリーのメソッドで作る Bean は、作るクラスが class 属性と違うので読まない
-            if (className.isEmpty() || "true".equals(e.getAttribute("abstract")) || e.hasAttribute("factory-method")) {
+            if (className.isEmpty() || "true".equals(e.getAttribute("abstract"))
+                    || lineage.stream().anyMatch(x -> x.hasAttribute("factory-method"))) {
                 continue;
             }
-            out.add(new XmlBean(beanName(e, className), className.replace('$', '.'), propertyRefs(e),
-                    propertyValues(e), constructorValues(e)));
+            Map<String, String> refs = new LinkedHashMap<>();
+            Map<String, String> values = new LinkedHashMap<>();
+            Map<String, String> constructor = new LinkedHashMap<>();
+            for (Element x : lineage) {
+                // 親の Bean からは、近い側に書いていないものだけを受け継ぐ
+                Map<String, String> ownRefs = propertyRefs(x);
+                Map<String, String> ownValues = propertyValues(x);
+                ownRefs.keySet().removeIf(values::containsKey);
+                ownValues.keySet().removeIf(refs::containsKey);
+                ownRefs.forEach(refs::putIfAbsent);
+                ownValues.forEach(values::putIfAbsent);
+                constructorValues(x).forEach(constructor::putIfAbsent);
+            }
+            out.add(new XmlBean(beanName(e, className), className.replace('$', '.'), refs, values, constructor));
         }
         return out;
+    }
+
+    /** bean と、parent 属性でたどれる、同じファイルの bean。近い順 */
+    private static List<Element> withParents(Element bean, Map<String, Element> named) {
+        List<Element> out = new ArrayList<>();
+        for (Element e = bean; e != null && !out.contains(e); e = named.get(e.getAttribute("parent").strip())) {
+            out.add(e);
+        }
+        return out;
+    }
+
+    /** find-sql を findSql にする。Spring は p: と c: の属性の名前を、この形にして使う */
+    private static String camel(String attribute) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < attribute.length(); i++) {
+            char c = attribute.charAt(i);
+            out.append(c == '-' && i + 1 < attribute.length() ? Character.toUpperCase(attribute.charAt(++i)) : c);
+        }
+        return out.toString();
     }
 
     /**
@@ -160,7 +205,7 @@ final class SpringXmlBeans {
         for (int i = 0; i < attrs.getLength(); i++) {
             String n = attrs.item(i).getNodeName();
             if (n.startsWith("p:") && !n.endsWith("-ref")) {
-                out.put(n.substring(2), attrs.item(i).getNodeValue().strip());
+                out.put(camel(n.substring(2)), attrs.item(i).getNodeValue().strip());
             }
         }
         for (Element p : children(bean, "property")) {
@@ -172,26 +217,46 @@ final class SpringXmlBeans {
         return out;
     }
 
-    /** constructor-arg 要素で入れる文字列。index も name も無ければ、書いた順の位置にする */
+    /**
+     * constructor-arg 要素と、c:名前 と c:_位置 の属性で入れる文字列。index も name も無ければ、type があれば「String#0」
+     * （その型の引数の何番目か）、type も無ければ書いた順の位置にする
+     */
     private static Map<String, String> constructorValues(Element bean) {
         Map<String, String> out = new LinkedHashMap<>();
+        NamedNodeMap attrs = bean.getAttributes();
+        for (int i = 0; i < attrs.getLength(); i++) {
+            String n = attrs.item(i).getNodeName();
+            if (n.startsWith("c:") && !n.endsWith("-ref")) {
+                String name = n.substring(2);
+                out.put(name.matches("_\\d+") ? "#" + name.substring(1) : camel(name), attrs.item(i).getNodeValue().strip());
+            }
+        }
+        Map<String, Integer> types = new LinkedHashMap<>();
         int position = 0;
         for (Element a : children(bean, "constructor-arg")) {
             String index = a.getAttribute("index").strip();
             String name = a.getAttribute("name").strip();
+            String type = a.getAttribute("type").strip();
+            type = type.substring(type.lastIndexOf('.') + 1);
+            boolean typed = name.isEmpty() && index.isEmpty() && !type.isEmpty();
+            int nth = typed ? types.merge(type, 1, Integer::sum) - 1 : 0;
             String value = value(a);
             if (value != null) {
-                out.put(!name.isEmpty() ? name : "#" + (index.isEmpty() ? position : index), value);
+                out.put(!name.isEmpty() ? name : typed ? type + "#" + nth : "#" + (index.isEmpty() ? position : index), value);
             }
             position++;
         }
         return out;
     }
 
-    /** value 属性か、子の value 要素の文字列。無ければ null */
+    /** value 属性か、子の value 要素か、子の bean 要素で作る java.lang.String の文字列。無ければ null */
     private static String value(Element e) {
-        return e.hasAttribute("value") ? e.getAttribute("value").strip()
-                : children(e, "value").stream().map(v -> v.getTextContent().strip()).findFirst().orElse(null);
+        if (e.hasAttribute("value")) {
+            return e.getAttribute("value").strip();
+        }
+        return children(e, "value").stream().map(v -> v.getTextContent().strip()).findFirst()
+                .orElseGet(() -> children(e, "bean").stream().filter(b -> b.getAttribute("class").strip().equals("java.lang.String"))
+                        .flatMap(b -> constructorValues(b).values().stream()).findFirst().orElse(null));
     }
 
     /** property 要素（ref 属性か、子の ref 要素）と、p:名前-ref 属性で入れる Bean の名前 */
@@ -201,7 +266,7 @@ final class SpringXmlBeans {
         for (int i = 0; i < attrs.getLength(); i++) {
             String n = attrs.item(i).getNodeName();
             if (n.startsWith("p:") && n.endsWith("-ref")) {
-                out.put(n.substring(2, n.length() - 4), attrs.item(i).getNodeValue().strip());
+                out.put(camel(n.substring(2, n.length() - 4)), attrs.item(i).getNodeValue().strip());
             }
         }
         for (Node c = bean.getFirstChild(); c != null; c = c.getNextSibling()) {

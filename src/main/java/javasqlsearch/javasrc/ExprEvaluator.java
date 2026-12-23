@@ -454,6 +454,10 @@ final class ExprEvaluator {
         if (f.getScope() instanceof ThisExpr) {
             return fieldValue(f.getNameAsString(), ctx.type(), ctx.unit()).orElseGet(() -> unknown(f));
         }
+        List<String> injected = settings.ofAccess(f, ctx);
+        if (!injected.isEmpty()) {
+            return setting(f, injected);
+        }
         Optional<JavaSources.TypeLocation> type = resolveType(scope, ctx);
         if (type.isPresent()) {
             Optional<String> v = fieldValue(f.getNameAsString(), type.get().type(), type.get().unit());
@@ -1422,22 +1426,56 @@ final class ExprEvaluator {
             unread(m, true);
             return value;
         }
-        if (TABLE_BEFORE.matcher(value.substring(0, at)).find() && TABLE_REST.matcher(value.substring(at)).find()
-                && CLAUSE.matcher(text).matches()) {
+        int end = CLAUSE.matcher(text).matches() ? tableNameEnd(value, at) : -1;
+        if (end >= 0) {
             // そのまま入れると名前が 2 つに分かれて、実在しないテーブルになる
-            while (at < value.length() && Character.isJavaIdentifierPart(value.charAt(at))) {
-                at++;
-            }
+            at = end;
             noteChange(m, SPLIT_NOTE);
         }
         return value.substring(0, at) + text + value.substring(at);
     }
 
-    /** テーブルの名前の途中で終わる文字列、名前の残りで始まる文字列、前後が名前につながらない句 */
-    private static final java.util.regex.Pattern TABLE_BEFORE = java.util.regex.Pattern.compile(
-            "(?i)\\b(?:from|join|into|update)\\s+[\\w$.]*[\\w$]$");
-    private static final java.util.regex.Pattern TABLE_REST = java.util.regex.Pattern.compile("^[\\w$]");
+    /** 前の名前につながらない句 */
     private static final java.util.regex.Pattern CLAUSE = java.util.regex.Pattern.compile("(?s)\\s.*\\w.*");
+    private static final String NAME_PART = "(?:\"[^\"]*\"|`[^`]*`|\\[[^\\]]*]|(?:\\$\\{[^}]*}|[\\p{L}\\p{N}_$#@])+)";
+    /** SQL の語。1 番目のグループは、名前（db.users のような形を含む）かキーワード */
+    private static final java.util.regex.Pattern SQL_TOKEN = java.util.regex.Pattern.compile(
+            "(" + NAME_PART + "(?:\\." + NAME_PART + ")*)|\\S");
+    private static final Set<String> CLAUSES = Set.of("SELECT", "FROM", "WHERE", "SET", "VALUES", "GROUP", "ORDER", "HAVING",
+            "UPDATE", "DELETE", "INTO", "JOIN", "ON", "USING", "LIMIT", "RETURNING");
+
+    /**
+     * SQL の位置 at がテーブルの名前の途中なら、その名前の終わりの位置。FROM a, b のように「,」で並べた名前も調べる。
+     * 途中でなければ -1
+     */
+    private static int tableNameEnd(String sql, int at) {
+        java.util.regex.Matcher m = SQL_TOKEN.matcher(javasqlsearch.core.TableExtractor.maskCommentsAndStrings(sql));
+        // かっこごとの、最後の句の語
+        Deque<String> clauses = new ArrayDeque<>(List.of(""));
+        String previous = "";
+        while (m.find() && m.start() < at) {
+            if (m.group(1) != null && at < m.end()) {
+                boolean listed = previous.equals(",")
+                        && Set.of("FROM", "JOIN", "ON", "USING", "UPDATE", "DELETE").contains(clauses.peek());
+                return listed || Set.of("FROM", "JOIN", "INTO", "UPDATE").contains(previous) ? m.end() : -1;
+            }
+            String token = m.group().toUpperCase(Locale.ROOT);
+            if (token.equals("UPDATE") && Set.of("KEY", "DO").contains(previous)) {
+                // ON DUPLICATE KEY UPDATE のあとは、列を並べる
+                token = "SET";
+            }
+            if (token.equals("(")) {
+                clauses.push("");
+            } else if (token.equals(")") && clauses.size() > 1) {
+                clauses.pop();
+            } else if (CLAUSES.contains(token)) {
+                clauses.pop();
+                clauses.push(token);
+            }
+            previous = token;
+        }
+        return -1;
+    }
 
     /** 文字列 text（式 of の値）の、from から to までの部分。from と to は数か of.length() で、決まらなければ null */
     private static String part(String text, Expression of, Expression from, Expression to) {
@@ -2511,6 +2549,10 @@ final class ExprEvaluator {
     }
 
     private Optional<String> ownFieldValue(String name, TypeDeclaration<?> type, CompilationUnit unit) {
+        List<String> component = settings.ofComponent(name, type, unit);
+        if (!component.isEmpty()) {
+            return Optional.of(setting(type, component));
+        }
         for (BodyDeclaration<?> member : type.getMembers()) {
             if (member instanceof FieldDeclaration fd) {
                 for (VariableDeclarator v : fd.getVariables()) {

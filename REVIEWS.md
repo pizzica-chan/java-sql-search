@@ -1657,3 +1657,17 @@
   - 無名クラスの中から使う、外側のメソッドのローカル変数の SQL を読めなかった
   - `+` で 40 回より多くつないだ SQL を読めなかった。式をたどる深さの上限にかかっていた。左の式から順につないで読む
   - 残り: `"select " + rm.schema() + " where ..."` のように、ほかのオブジェクトのメソッドが返す SQL の一部。Fineract では 200 件ほどの文で `${rm.schema()}` の形で残り、その中のテーブルが入っていない
+
+## 2026-12-23 設定値の読み取りと共通の DAO の検証への対応（6ebec7f のあと）
+
+- 観点: 外部の検証で見つかった 6 項目（漏れ、設定ファイルの値ではないものを値にする誤り）が今のコードにも当てはまるか
+- 範囲: `ExprEvaluator` の `insert`、`InjectedSettings`、`VariableTracer`、`TypeBindings`、`SpringXmlBeans`、`YamlFile`。samples、ruoyi-vue-plus、芋道、CiteSeerX など 9 つのプロジェクトで、直す前と結果を比べた。画面は変えていないので対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 6 項目とも当てはまった。次のものを直した（`StringBuilderChangesTest`、`SettingValuesTest`、`CommonDaoTest`）
+  - `from a_tbl, base_ins` のように「,」で並べた名前の途中に `insert` すると、実在しない `base` を注意なしで出し、`base_ins` が漏れていた。引用符で囲んだ名前、漢字の名前、コメントのあとの名前も含めて、名前のすぐ後ろに入れて読み、注意を付ける
+  - 自分で書いた `getProperty`、`getString`、`@Value`、`@ConfigurationProperties` と、`@ConfigurationProperties` のクラスでフィールドを返さないメソッドを、設定ファイルの値にしていた。static のフィールドに付けた `@Value` も、Spring は値を入れないので読まない。設定ファイルに無い `@Value` のフィールドを、初期値の SQL にしない
+  - Spring の XML の `c:` の属性、`p:find-sql` の形の名前、`parent` の Bean の値、`type` を書いた `constructor-arg`、内側に書いた `java.lang.String` の Bean を読む
+  - 共通の DAO をレコードで書いた形と、`BaseDao<? extends User>` の変数だけの形を読む。`T` に書いた型が見つからなければ、上限の型にする
+  - キーの始まりを書かない `@ConfigurationProperties`、`props.sql.find`、継承した設定のクラス、名前を書かない `@ConfigProperty`、レコードの成分の `@Value`、`this.bundle`、子クラスが `super(sql)` で渡す `@Value`、引数が 3 つの `getProperty`、YAML のアンカーを付けた値を読む
+  - 9 つのプロジェクトでは文、テーブル、注意、呼び出し元の行、警告が変わらず、読み込みの時間もほぼ同じだった（芋道で 97 秒と 97 秒）
+  - 直さないもの: YAML の `{ }`、リスト、`<<:` の値と、子クラスのセッターから親クラスのセッターに渡す値。値の分からない SQL として警告に出る。`app.find_sql` で `app.find-sql` と `app.findSql` の両方を候補にすることと、`messages.properties` やテストの設定ファイルの値を候補に入れることは、どの値を使うかがソースから決まらず、注意も出ているので、候補を残す
