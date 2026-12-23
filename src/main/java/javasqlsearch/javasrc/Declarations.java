@@ -1045,18 +1045,31 @@ final class Declarations {
     /** scope のメンバー name を型変数で宣言しているときの、型変数の上限の型（MemberTypes.upperBound）。分からなければ null */
     private Type upperBound(Expression at, Expression scope, String name, int args) {
         CompilationUnit unit = at.findCompilationUnit().orElse(null);
-        List<ClassOrInterfaceType> owners = new ArrayList<>();
-        if (scope == null || scope instanceof ThisExpr || scope.isSuperExpr()) {
-            for (Node n = at; n != null; n = n.getParentNode().orElse(null)) {
-                if (n instanceof TypeDeclaration<?> t) {
-                    owners.add(new ClassOrInterfaceType(null, t.getNameAsString()));
-                }
-            }
-        } else if (ownerType(scope) != null) {
-            owners.add(ownerType(scope));
-        }
-        return unit == null ? null : owners.stream().map(o -> members.upperBound(unit, o, name, args))
+        return unit == null ? null : owners(at, scope).stream().map(o -> members.upperBound(unit, o, name, args))
                 .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+    }
+
+    /** at を囲むクラスを、内側から順に返す。scope が Outer.this なら、Outer だけを返す */
+    private static List<TypeDeclaration<?>> enclosingTypes(Node at, Expression scope) {
+        String outer = scope instanceof ThisExpr t ? t.getTypeName().map(x -> x.getIdentifier()).orElse(null) : null;
+        List<TypeDeclaration<?>> out = new ArrayList<>();
+        for (Node n = at; n != null; n = n.getParentNode().orElse(null)) {
+            if (n instanceof TypeDeclaration<?> t && (outer == null || t.getNameAsString().equals(outer))) {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    /** scope のメンバーを宣言していそうな型。scope が無いか this か super なら、at を囲むクラスを内側から順に返す */
+    private List<ClassOrInterfaceType> owners(Expression at, Expression scope) {
+        List<ClassOrInterfaceType> out = new ArrayList<>();
+        if (scope == null || scope instanceof ThisExpr || scope.isSuperExpr()) {
+            enclosingTypes(at, scope).forEach(t -> out.add(new ClassOrInterfaceType(null, t.getNameAsString())));
+        } else if (ownerType(scope) != null) {
+            out.add(ownerType(scope));
+        }
+        return out;
     }
 
     /** クラスを渡すと、そのオブジェクトを取り出せる入れ物を返す Spring のメソッドと、入れ物の型 */
@@ -1150,6 +1163,11 @@ final class Declarations {
         }
         if (!containerCall(name) && !FUNCTION_CALLS.contains(name) && !name.equals("getValue") && !name.equals("getKey")) {
             return null;
+        }
+        if (members != null && scope instanceof MethodCallExpr s && s.getTypeArguments().isPresent()
+                && writtenReturnType(s) instanceof ClassOrInterfaceType c && typeArguments(c).isEmpty() && mayInheritGet(m, c)) {
+            // reg.<UserMapper>all().get(0) は、UserMapper の get の呼び出しと、リストから取り出した UserMapper の両方の候補にする
+            return c;
         }
         Type value = containedType(containerType(scope), name);
         // stream().findFirst().get() のように、入れ物の型を書かない式は、要素の型だけが分かる
@@ -1450,18 +1468,7 @@ final class Declarations {
         if (unit == null || written.isEmpty() || written.stream().anyMatch(Declarations::isOpen)) {
             return null;
         }
-        Expression scope = m.getScope().orElse(null);
-        List<ClassOrInterfaceType> owners = new ArrayList<>();
-        if (scope == null || scope instanceof ThisExpr || scope.isSuperExpr()) {
-            for (Node n = m; n != null; n = n.getParentNode().orElse(null)) {
-                if (n instanceof TypeDeclaration<?> t) {
-                    owners.add(new ClassOrInterfaceType(null, t.getNameAsString()));
-                }
-            }
-        } else if (ownerType(scope) != null) {
-            owners.add(ownerType(scope));
-        }
-        for (ClassOrInterfaceType o : owners) {
+        for (ClassOrInterfaceType o : owners(m, m.getScope().orElse(null))) {
             Type t = members.genericMethod(unit, o, m.getNameAsString(), m.getArguments().size(), written);
             if (t != null) {
                 return t;
@@ -1479,6 +1486,14 @@ final class Declarations {
         return receiverTypes.isEmpty() ? last : null;
     }
 
+    /**
+     * 型 written の値に対する呼び出し call が、written のメソッドかもしれない get か。written がライブラリなどの見えない型を
+     * 継承していると、get が mapper のメソッドなのか、List などから取り出すメソッドなのかを決められない
+     */
+    private boolean mayInheritGet(MethodCallExpr call, ClassOrInterfaceType written) {
+        return receiverTypes.isEmpty() && call.getNameAsString().equals("get") && !members.allVisible(call, written.getNameWithScope());
+    }
+
     /** 宣言の見えない m の戻り値を、type に無いメソッド get や forEach の相手にしているときの、入れ物の型。入れ物でなければ null */
     private String holderOf(MethodCallExpr m, Type type, CompilationUnit unit) {
         Node parent = m.getParentNode().orElse(null);
@@ -1488,6 +1503,9 @@ final class Declarations {
         if (!(type instanceof ClassOrInterfaceType c) || !(parent instanceof MethodCallExpr call)
                 || call.getScope().orElse(null) != m || !members.methods(unit, c, call.getNameAsString(),
                         call.getArguments().size(), () -> argumentTypes(call)).isEmpty()) {
+            return null;
+        }
+        if (mayInheritGet(call, c)) {
             return null;
         }
         return switch (call.getNameAsString()) {
@@ -1503,11 +1521,7 @@ final class Declarations {
         ClassOrInterfaceType called = null;
         Expression scope = m.getScope().orElse(null);
         if (scope == null || scope instanceof ThisExpr) {
-            for (Node n = m; n != null; n = n.getParentNode().orElse(null)) {
-                if (n instanceof TypeDeclaration<?> t) {
-                    owners.add(t);
-                }
-            }
+            owners.addAll(enclosingTypes(m, scope));
         } else {
             called = ownerType(scope);
             if (called != null && called.getNameWithScope().indexOf('.') < 0) {
@@ -1930,13 +1944,11 @@ final class Declarations {
     private boolean overloaded(MethodCallExpr m) {
         int count = m.getArguments().size();
         if (m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr) {
-            for (Node n = m; n != null; n = n.getParentNode().orElse(null)) {
-                if (n instanceof TypeDeclaration<?> t) {
-                    long same = t.getMethodsByName(m.getNameAsString()).stream()
-                            .filter(d -> MemberTypes.accepts(d, count)).count();
-                    if (same > 0) {
-                        return same > 1;
-                    }
+            for (TypeDeclaration<?> t : enclosingTypes(m, m.getScope().orElse(null))) {
+                long same = t.getMethodsByName(m.getNameAsString()).stream()
+                        .filter(d -> MemberTypes.accepts(d, count)).count();
+                if (same > 0) {
+                    return same > 1;
                 }
             }
             return false;

@@ -112,6 +112,7 @@ public final class JdbcQueryReader {
         this.sources = sources;
         this.warn = warn;
         this.evaluator = new ExprEvaluator(sources);
+        this.evaluator.readSubclasses();
         this.members = sources.members();
         this.objects = new SqlObjectCalls(sources);
         this.declarations.withReceivers(members, PROVIDED);

@@ -1563,3 +1563,20 @@
   - 確かめる途中で、`<T extends UserMapper> T bean()` と `Box<?>` の `get()` のように、上限の型から決まる mapper も漏れると分かり、一緒に直した
   - 9 つのプロジェクトでは文、注意、呼び出し元の行、警告が変わらず、読み込みの時間もほぼ同じだった（芋道で 93 秒と 99 秒）
   - 直さないもの: `ctx.getBeanProvider(UserMapper.class).getObject()` や `Optional.of(ctx.getBean(UserMapper.class)).get()` から、変数に入れずに呼ぶ mapper。型の決まらない式として警告に出る
+
+## 2026-12-23 SqlUpdate などの呼び出し元と型の推定のセルフレビュー（d797991 のあと）
+
+- 観点: 47b3e94 のあとの 3 つのコミット（875a12c、90c41b2、d797991）に、警告も印も出ない漏れと、文の取り違えが無いか。同じ原因の漏れがほかの読み取りに無いか。同じ知識が重複していないか
+- 範囲: 3 つのコミットで変えた `SqlObjectCalls`、`Declarations`、`MemberTypes`、`CallerFinder`、`JdbcQueryReader`、`EntityOperations`、`MapperScanner` の差分。同じ原因を探すために、SQL の文字列を読む `ExprEvaluator` も調べた。samples、ruoyi-vue-plus、芋道、CiteSeerX など 9 つのプロジェクトで、直す前と結果を比べた。画面は変えていないので対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 指摘 8 件。すべて直した（`OverriddenMethodsTest`）
+  - `op().update()` の `op()` を子クラスでオーバーライドしていると、子クラスの文が呼び出し元に出ず、親クラスの文には印が付かなかった。`super.op()` と `Outer.this.op()` は、別の同じ名前のメソッドの文に取り違えていた
+  - `Run r = new Run(ds); r.setSql(...)` のように、`SqlUpdate` を継承したクラスの変数に SQL を渡し、メソッドの引数や getter で渡した先で実行すると、呼び出し元に出なかった
+  - ほかのクラスのフィールドへの代入（`dao.insert = Ops.make()`）は、型の名前を書いていないファイルでは見つけていなかった
+  - `jdbc.update(sql())` と `em.createNativeQuery(sql())` の `sql()` を子クラスでオーバーライドしていると、子クラスの SQL のテーブルが漏れていた。`where(sb)` のように SQL を足すメソッドも同じだった。3 つのコミットより前からの漏れ
+  - `Outer.this.mapper().del()` の呼び出しを、内側のクラスの同じ名前のメソッドが返す mapper の呼び出しにしていた
+  - ライブラリの型を継承した mapper で、`reg.<UserMapper>bean("x").get(1)` の `get` の呼び出しが漏れていた
+  - `SqlUpdate` などを継承したクラスを調べる所で、例外を捕まえていなかった
+  - `Declarations` で、メソッドを持つクラスを集める処理が 2 か所に重複していた
+  - 9 つのプロジェクトでは、注意の文に「子クラスのオーバーライド」を足したほかは、文、呼び出し元の行、警告が変わらず、読み込みの時間もほぼ同じだった（芋道で 103 秒と 102 秒）
+  - 直さないもの: 親クラスでは抽象メソッドで、子クラスだけに中身がある `"delete from " + table()` の値を読むこと。`${table()}` の形で残り、文の注意に表示する

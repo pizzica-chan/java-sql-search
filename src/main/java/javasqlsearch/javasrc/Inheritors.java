@@ -23,6 +23,8 @@ final class Inheritors {
     private final Map<String, List<Path>> byParent = new HashMap<>();
     /** ファイルに書いた型の単純名 */
     private final Map<Path, Set<String>> declared = new HashMap<>();
+    /** 型の単純名から、new Name(...) {...} の無名クラスで継承したファイル */
+    private final Map<String, List<Path>> byAnonymous = new HashMap<>();
     private final JavaSources sources;
     private final List<Path> files;
 
@@ -36,6 +38,7 @@ final class Inheritors {
             declared.put(f, JavaSources.typeNames(text).stream().filter(t -> f.getFileName().toString().equals(t + ".java")
                     || !Character.isLowerCase(t.charAt(0)) && declares(text, t)).collect(Collectors.toSet()));
             parents.forEach(p -> byParent.computeIfAbsent(p, k -> new ArrayList<>()).add(f));
+            anonymous(text).forEach(p -> byAnonymous.computeIfAbsent(p, k -> new ArrayList<>()).add(f));
         }
     }
 
@@ -79,6 +82,47 @@ final class Inheritors {
                     }
                 }
             }
+        }
+        return out;
+    }
+
+    /** new Name(...) {...} のように、無名クラスで継承した型の単純名 */
+    private static Set<String> anonymous(String text) {
+        Set<String> out = new HashSet<>();
+        for (int at = text.indexOf("new "); at >= 0; at = text.indexOf("new ", at + 4)) {
+            int open = at + 4;
+            while (open < text.length() && "(;{[".indexOf(text.charAt(open)) < 0) {
+                open++;
+            }
+            if (open >= text.length() || text.charAt(open) != '(') {
+                continue;
+            }
+            int i = open;
+            int depth = 0;
+            do {
+                char c = text.charAt(i++);
+                depth += c == '(' ? 1 : c == ')' ? -1 : 0;
+            } while (depth > 0 && i < text.length());
+            while (i < text.length() && Character.isWhitespace(text.charAt(i))) {
+                i++;
+            }
+            if (i < text.length() && text.charAt(i) == '{') {
+                String name = text.substring(at + 4, open).replaceAll("<[\\s\\S]*", "").trim();
+                out.add(name.substring(name.lastIndexOf('.') + 1));
+            }
+        }
+        return out;
+    }
+
+    /** file と、file に書いた型を継承したクラス（無名クラスを含む）を書いたファイル */
+    Set<Path> subclassFiles(Path file) {
+        if (!declared.containsKey(file)) {
+            return Set.of();
+        }
+        Set<Path> out = new java.util.LinkedHashSet<>(List.of(file));
+        out.addAll(children(List.of(file)));
+        for (Path f : List.copyOf(out)) {
+            declared.get(f).forEach(t -> out.addAll(byAnonymous.getOrDefault(t, List.of())));
         }
         return out;
     }

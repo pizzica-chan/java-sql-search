@@ -79,6 +79,7 @@ public final class JpaQueryReader {
         this.entities = entities;
         this.warn = warn;
         this.evaluator = new ExprEvaluator(sources);
+        this.evaluator.readSubclasses();
         this.stores = new SpringDataStores(sources.root());
     }
 

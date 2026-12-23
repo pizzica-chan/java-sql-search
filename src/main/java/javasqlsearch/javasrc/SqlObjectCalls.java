@@ -44,6 +44,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -106,7 +107,8 @@ final class SqlObjectCalls {
      * @param owner SQL を渡した、Spring の型を継承したクラス（super(ds, sql) や setSql(sql) を書いたクラスか、
      *              new MyProc(ds, sql) のクラス）の名前。new SqlUpdate(ds, sql) や変数の setSql なら null
      * @param when  SQL を渡した所
-     * @param on    ほかの変数の setSql なら、変数の型の、読み込んだフォルダのクラスの名前。Spring の型か、分からなければ null
+     * @param on    変数の setSql なら、変数の型の、読み込んだフォルダのクラスの名前。Spring の型で宣言した変数に、自分のクラスの
+     *              new を入れていれば、そのクラスの名前。Spring の型か、分からなければ null
      */
     private record Made(String key, String kind, String owner, When when, String on) {
     }
@@ -126,6 +128,15 @@ final class SqlObjectCalls {
 
     /** ほかのクラスのフィールドへの代入（dao.insert = new SqlUpdate(ds, sql) や、子クラスの insert = ...） */
     private record Write(Path file, Expression target, Expression value) {
+    }
+
+    /**
+     * SQL を実行するオブジェクトを返すメソッド
+     *
+     * @param owner     メソッドを書いたクラスの名前。無名クラスなら、継承したクラスの名前
+     * @param anonymous 無名クラスに書いたか
+     */
+    private record Maker(Path file, String owner, boolean anonymous, MethodDeclaration method) {
     }
 
     /** 呼び出しで実行する文。unsure は、自分で書いたメソッドを呼ぶかもしれないか */
@@ -172,6 +183,9 @@ final class SqlObjectCalls {
     private final List<Made> all = new ArrayList<>();
     private final Map<String, ObjectClass> classes = new LinkedHashMap<>();
     private final Map<String, List<Write>> writes = new HashMap<>();
+    private final Map<String, List<Maker>> makers = new HashMap<>();
+    /** ほかのクラスから見える、SQL を実行するオブジェクトのフィールドの名前 */
+    private final Set<String> visibleFields = new HashSet<>();
     private final List<String> undecided = new ArrayList<>();
 
     SqlObjectCalls(JavaSources sources) {
@@ -186,13 +200,16 @@ final class SqlObjectCalls {
         Node owner = inside ? objectType(node) : null;
         String type = owner instanceof TypeDeclaration<?> t ? nameOf(t)
                 : node instanceof ObjectCreationExpr o ? projectType(o, o.getType().getNameWithScope()) : null;
+        List<ObjectCreationExpr> fresh = inside || !(node instanceof MethodCallExpr m) ? List.of() : fresh(m.getScope().orElse(null));
         When when = node instanceof MethodCallExpr m
-                ? !inside ? fresh(m.getScope().orElse(null)) ? When.FRESH : When.SHARED
+                ? !inside ? !fresh.isEmpty() ? When.FRESH : When.SHARED
                         : m.findAncestor(MethodDeclaration.class).filter(d -> Declarations.contains(owner, d)).isPresent()
                                 ? When.IN_METHOD : When.CREATED
                 : node instanceof ObjectCreationExpr ? When.GIVEN : When.CREATED;
-        String on = when != When.SHARED ? null : ((MethodCallExpr) node).getScope().map(declarations::receiverTypeName)
-                .map(w -> projectType(node, w.replaceAll("<.*", ""))).orElse(null);
+        String on = when != When.SHARED && when != When.FRESH ? null : ((MethodCallExpr) node).getScope()
+                .map(declarations::receiverTypeName).map(w -> projectType(node, w.replaceAll("<.*", "")))
+                .or(() -> fresh.stream().map(o -> projectType(o, o.getType().getNameWithScope()))
+                        .filter(java.util.Objects::nonNull).findFirst()).orElse(null);
         Made made = new Made(key, kind, type, when, on);
         // 無名クラスの中の setSql は、無名クラスを作る式に結び付ける
         Node at = owner instanceof ObjectCreationExpr ? owner : node;
@@ -209,13 +226,13 @@ final class SqlObjectCalls {
         return scope.isEmpty() || scope.get().isSuperExpr() || scope.get().isThisExpr();
     }
 
-    /** 変数かフィールドに、自分で作ったオブジェクト（new）だけを入れているか */
-    private boolean fresh(Expression variable) {
+    /** 変数かフィールドに、自分で作ったオブジェクト（new）だけを入れていれば、その new。ほかの値も入れていれば空 */
+    private List<ObjectCreationExpr> fresh(Expression variable) {
         String name = variable instanceof NameExpr n ? n.getNameAsString()
                 : variable instanceof FieldAccessExpr f && f.getScope().isThisExpr() ? f.getNameAsString() : null;
         Place place = name == null ? null : declared(variable, name, !(variable instanceof NameExpr));
         if (place == null || place.variable() == null) {
-            return false;
+            return List.of();
         }
         List<Expression> given = new ArrayList<>();
         place.variable().getInitializer().ifPresent(given::add);
@@ -224,8 +241,8 @@ final class SqlObjectCalls {
                 given.add(a.getValue());
             }
         }
-        return given.stream().anyMatch(ObjectCreationExpr.class::isInstance)
-                && given.stream().allMatch(g -> g instanceof ObjectCreationExpr || g instanceof NullLiteralExpr);
+        return given.stream().allMatch(g -> g instanceof ObjectCreationExpr || g instanceof NullLiteralExpr)
+                ? given.stream().filter(ObjectCreationExpr.class::isInstance).map(ObjectCreationExpr.class::cast).toList() : List.of();
     }
 
     /** どの文のオブジェクトか決められず、呼び出し元に入れなかった所（ファイル:行） */
@@ -239,19 +256,31 @@ final class SqlObjectCalls {
             return;
         }
         for (Path file : sources.inheritors().family(t -> t.contains("jdbc.object"))) {
-            parse(file).ifPresent(this::learnClasses);
+            learn(file, this::learnClasses);
         }
-        // ほかのクラスのフィールドへの代入を、先に集める
+        // ほかのクラスのフィールドへの代入と、オブジェクトを返すメソッドを、先に集める
         Set<String> names = new HashSet<>(SqlReceivers.SQL_OBJECTS);
         classes.keySet().forEach(c -> names.add(c.substring(c.lastIndexOf('.') + 1)));
         Pattern type = Pattern.compile("\\b(?:" + String.join("|", names) + ")\\b");
+        List<Path> rest = new ArrayList<>();
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             if (type.matcher(text).find() || CALL.matcher(text).find()) {
-                try {
-                    parse(file).ifPresent(unit -> learnWrites(file, unit));
-                } catch (RuntimeException | StackOverflowError | AssertionError e) {
-                    undecided.add(sources.relative(file) + ":1");
+                learn(file, unit -> {
+                    learnMakers(file, unit, names);
+                    learnWrites(file, unit);
+                });
+            } else {
+                rest.add(file);
+            }
+        }
+        if (!visibleFields.isEmpty()) {
+            // dao.insert = Ops.make() のように、型の名前を書かずに代入するファイル
+            Pattern assigned = Pattern.compile("\\b(?:" + visibleFields.stream().map(Pattern::quote).collect(Collectors.joining("|"))
+                    + ")\\s*=[^=]");
+            for (Path file : rest) {
+                if (assigned.matcher(sources.textOnce(file)).find()) {
+                    learn(file, unit -> learnWrites(file, unit));
                 }
             }
         }
@@ -277,6 +306,37 @@ final class SqlObjectCalls {
                     undecided.add(place(file, node));
                 }
             });
+        }
+    }
+
+    private void learn(Path file, Consumer<CompilationUnit> learner) {
+        try {
+            parse(file).ifPresent(learner);
+        } catch (RuntimeException | StackOverflowError | AssertionError e) {
+            undecided.add(sources.relative(file) + ":1");
+        }
+    }
+
+    /** SQL を実行する型 names のオブジェクトを返すメソッドと、ほかのクラスから見えるフィールドを覚える */
+    private void learnMakers(Path file, CompilationUnit unit, Set<String> names) {
+        for (MethodDeclaration d : unit.findAll(MethodDeclaration.class)) {
+            String type = MemberTypes.simpleName(d.getType());
+            // 型変数を返すメソッドも、SQL を実行するオブジェクトを返すかもしれない
+            if (d.getBody().isEmpty() || !names.contains(type) && !type.matches("[A-Z][A-Z0-9]?")) {
+                continue;
+            }
+            Node parent = d.getParentNode().orElse(null);
+            String owner = parent instanceof TypeDeclaration<?> t ? nameOf(t)
+                    : parent instanceof ObjectCreationExpr o ? projectType(o, o.getType().getNameWithScope()) : null;
+            if (owner != null) {
+                makers.computeIfAbsent(d.getNameAsString(), k -> new ArrayList<>())
+                        .add(new Maker(file, owner, parent instanceof ObjectCreationExpr, d));
+            }
+        }
+        for (FieldDeclaration f : unit.findAll(FieldDeclaration.class)) {
+            if (!f.isPrivate() && names.contains(MemberTypes.simpleName(f.getElementType()))) {
+                f.getVariables().forEach(v -> visibleFields.add(v.getNameAsString()));
+            }
         }
     }
 
@@ -356,11 +416,15 @@ final class SqlObjectCalls {
         return new Called(out, unsure);
     }
 
+    /** Outer.this と Outer.super の Outer。ほかの式なら null */
+    private static String outerOf(Expression scope) {
+        return scope instanceof ThisExpr t ? t.getTypeName().map(x -> x.getIdentifier()).orElse(null)
+                : scope instanceof SuperExpr s ? s.getTypeName().map(x -> x.getIdentifier()).orElse(null) : null;
+    }
+
     /** 継承したクラスの中で、受け手を書かずに、または this か super で呼んだときの文 */
     private Set<Target> inside(Path file, Node call, Expression scope, String name, List<String> args) {
-        // Outer.this.update() の Outer
-        String outer = scope instanceof ThisExpr t ? t.getTypeName().map(x -> x.getIdentifier()).orElse(null)
-                : scope instanceof SuperExpr s ? s.getTypeName().map(x -> x.getIdentifier()).orElse(null) : null;
+        String outer = outerOf(scope);
         for (Node n = call.getParentNode().orElse(null); n != null; n = n.getParentNode().orElse(null)) {
             List<MethodDeclaration> declared;
             if (n instanceof TypeDeclaration<?> t) {
@@ -432,6 +496,22 @@ final class SqlObjectCalls {
         for (ObjectClass c : classes.values()) {
             if (c.lineage().contains(name)) {
                 out.addAll(ofClass(c));
+            }
+        }
+        out.addAll(setOnVariables(name));
+        return out;
+    }
+
+    /** 型 name のオブジェクトを入れた変数の setSql で渡した SQL の文（Run r = new Run(ds); r.setSql(...)） */
+    private List<Target> setOnVariables(String name) {
+        String kind = members.kindOf(name, SqlReceivers.SQL_OBJECTS);
+        List<Target> out = new ArrayList<>();
+        for (Made m : all) {
+            if (m.on() != null ? members.lineage(m.on()).contains(name) : m.when() == When.SHARED && kind != null
+                    && (isKind(m.kind(), kind) || isKind(kind, m.kind()))) {
+                out.add(new Target(m, classes.get(m.on() != null ? m.on() : name)));
+            } else if (m.on() != null && members.lineage(name).contains(m.on())) {
+                out.add(new Target(m, classes.get(name)));
             }
         }
         return out;
@@ -595,18 +675,68 @@ final class SqlObjectCalls {
             return variable(file, f, f.getNameAsString(), true, depth);
         }
         if (one instanceof MethodCallExpr m && own(m.getScope())) {
-            // private SqlUpdate insert() { return new SqlUpdate(...); } のように、同じクラスのメソッドで作るもの
-            TypeDeclaration<?> type = m.findAncestor(TypeDeclaration.class).orElse(null);
             List<Values> returned = new ArrayList<>();
-            for (MethodDeclaration d : type == null ? List.<MethodDeclaration>of() : type.getMethodsByName(m.getNameAsString())) {
-                if (MemberTypes.accepts(d, m.getArguments().size())) {
-                    d.findAll(ReturnStmt.class).forEach(r -> r.getExpression()
-                            .ifPresent(x -> returned.add(values(file, x, depth + 1))));
-                }
+            for (Maker k : makersOf(file, m)) {
+                k.method().findAll(ReturnStmt.class).forEach(r -> r.getExpression()
+                        .ifPresent(x -> returned.add(values(k.file(), x, depth + 1))));
             }
             return returned.isEmpty() ? Values.UNKNOWN : union(returned);
         }
         return Values.UNKNOWN;
+    }
+
+    /**
+     * 自分のオブジェクトのメソッドの呼び出し m（insert() や super.insert()）で実行するメソッド。子クラスがオーバーライドした
+     * メソッドも、実行時に呼ぶことがあるので入れる。分からなければ空
+     */
+    private List<Maker> makersOf(Path file, MethodCallExpr m) {
+        Expression scope = m.getScope().orElse(null);
+        String outer = outerOf(scope);
+        int args = m.getArguments().size();
+        List<Maker> same = makers.getOrDefault(m.getNameAsString(), List.of()).stream()
+                .filter(k -> MemberTypes.accepts(k.method(), args)).toList();
+        for (Node n = m.getParentNode().orElse(null); n != null; n = n.getParentNode().orElse(null)) {
+            if (n instanceof ObjectCreationExpr o && o.getAnonymousClassBody().isPresent() && outer == null
+                    && o.getArguments().stream().noneMatch(a -> a == m || Declarations.contains(a, m))) {
+                String parent = projectType(o, o.getType().getNameWithScope());
+                List<Maker> own = scope instanceof SuperExpr ? List.of() : o.getAnonymousClassBody().get().stream()
+                        .flatMap(b -> b.toMethodDeclaration().stream())
+                        .filter(d -> d.getNameAsString().equals(m.getNameAsString()) && MemberTypes.accepts(d, args))
+                        .map(d -> new Maker(file, parent, true, d)).toList();
+                List<Maker> found = !own.isEmpty() || parent == null ? own : nearest(same, members.lineage(parent));
+                if (!found.isEmpty() || scope != null) {
+                    return found;
+                }
+            }
+            if (n instanceof TypeDeclaration<?> t && (outer == null || t.getNameAsString().equals(outer))) {
+                String type = nameOf(t);
+                List<String> parents = members.lineage(type).stream().skip(1).toList();
+                if (scope instanceof SuperExpr) {
+                    return nearest(same, parents);
+                }
+                List<MethodDeclaration> own = t.getMethodsByName(m.getNameAsString()).stream()
+                        .filter(d -> MemberTypes.accepts(d, args)).toList();
+                List<Maker> out = new ArrayList<>(own.stream().map(d -> new Maker(file, type, false, d)).toList());
+                if (own.isEmpty()) {
+                    out.addAll(nearest(same, parents));
+                    if (out.isEmpty()) {
+                        return List.of();
+                    }
+                }
+                if (own.isEmpty() || own.stream().anyMatch(d -> !d.isPrivate() && !d.isStatic())) {
+                    same.stream().filter(k -> (k.anonymous() || !k.owner().equals(type)) && members.lineage(k.owner()).contains(type))
+                            .forEach(out::add);
+                }
+                return out;
+            }
+        }
+        return List.of();
+    }
+
+    /** makers のうち、lineage の最も近いクラスに書いたもの */
+    private static List<Maker> nearest(List<Maker> makers, List<String> lineage) {
+        return lineage.stream().map(c -> makers.stream().filter(k -> !k.anonymous() && k.owner().equals(c)).toList())
+                .filter(l -> !l.isEmpty()).findFirst().orElse(List.of());
     }
 
     private static Values union(List<Values> parts) {

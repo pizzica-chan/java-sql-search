@@ -111,6 +111,11 @@ final class ExprEvaluator {
         return new Ctx(owner.unit(), owner.type(), md, self);
     }
 
+    private Ctx calleeCtx(MethodCallExpr m, Ctx ctx, Callee callee) {
+        return callee.self() == null ? calleeCtx(m, ctx, callee.owner(), callee.method())
+                : new Ctx(callee.owner().unit(), callee.owner().type(), callee.method(), callee.self());
+    }
+
     private final JavaSources sources;
     private final Map<String, String> overrides = new HashMap<>();
     private final Set<Node> visiting = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -235,10 +240,10 @@ final class ExprEvaluator {
     /** {@link #eachIfBranch} で n 通りの値を読んだ文の注記。直前の {@link #eachIfBranch} の結果について書く */
     String ifBranchesNote(int n) {
         if (cutOff) {
-            return "if と else、条件演算子（条件 ? a : b）、switch、return、拡張 for 文の要素の分かれ道が多いので、" + MAX_IF_BRANCHES
+            return "if と else、条件演算子（条件 ? a : b）、switch、return、拡張 for 文の要素、子クラスのオーバーライドの分かれ道が多いので、" + MAX_IF_BRANCHES
                     + " 回まで側を変えて SQL を作り、残りの側は読んでいません。残りの側で使うテーブルと列は入っていません。";
         }
-        return "if と else、条件演算子（条件 ? a : b）、switch、return、拡張 for 文の要素で文字列が分かれるので、分かれ道の側ごとに " + n
+        return "if と else、条件演算子（条件 ? a : b）、switch、return、拡張 for 文の要素、子クラスのオーバーライドで文字列が分かれるので、分かれ道の側ごとに " + n
                 + " 通りの SQL を作り、すべてのテーブルと列を解析に含めています。表示しているのは、それぞれの分かれ道の"
                 + "最初の側の SQL です。";
     }
@@ -599,6 +604,7 @@ final class ExprEvaluator {
         if (callees.isEmpty()) {
             return unknown(m);
         }
+        callees = withOverriders(m, callees, ctx);
         Callee callee = callees.get(side(m, "overload", callees.size()));
         guessed |= callees.size() > 1 && forks == null;
         MethodDeclaration md = callee.method();
@@ -611,15 +617,102 @@ final class ExprEvaluator {
         overrides.clear();
         overrides.putAll(bound);
         try {
-            return evalMethod(md, calleeCtx(m, ctx, callee.owner(), md));
+            return evalMethod(md, calleeCtx(m, ctx, callee));
         } finally {
             overrides.clear();
             overrides.putAll(saved);
         }
     }
 
-    /** 呼び出したメソッドと、それを書いた型 */
-    private record Callee(JavaSources.TypeLocation owner, MethodDeclaration method) {
+    /**
+     * 呼び出したメソッドと、それを書いた型
+     *
+     * @param self 子クラスでオーバーライドしたメソッドなら、this のクラス。ほかは null
+     */
+    private record Callee(JavaSources.TypeLocation owner, MethodDeclaration method, JavaSources.TypeLocation self) {
+        Callee(JavaSources.TypeLocation owner, MethodDeclaration method) {
+            this(owner, method, null);
+        }
+    }
+
+    /** 自分のメソッドを呼ぶときに、子クラスでオーバーライドしたメソッドも読むか */
+    private boolean subclasses;
+    /** クラスとメソッドから、子クラスでオーバーライドしたメソッド */
+    private final Map<String, List<Callee>> overriders = new HashMap<>();
+
+    /**
+     * 自分のメソッドの呼び出しでは、子クラスでオーバーライドしたメソッドも分かれ道の側として読む。DAO のように、this が子クラスの
+     * オブジェクトかもしれない所で使う。this のクラスが決まっている Provider では使わない
+     */
+    void readSubclasses() {
+        subclasses = true;
+    }
+
+    /** callees と、それを子クラスでオーバーライドしたメソッド */
+    private List<Callee> withOverriders(MethodCallExpr m, List<Callee> callees, Ctx ctx) {
+        if (!subclasses || !callsOwnMethod(m) || m.getScope().orElse(null) instanceof SuperExpr) {
+            return callees;
+        }
+        List<Callee> out = new ArrayList<>(callees);
+        for (Callee c : callees) {
+            if (c.method().isPrivate() || c.method().isStatic() || c.method().isFinal()) {
+                continue;
+            }
+            JavaSources.TypeLocation self = thisType(c.owner().type(), ctx);
+            if (self != null && self.file() != null && self.type() instanceof ClassOrInterfaceDeclaration k && !k.isFinal()) {
+                String key = nameOf(k) + "#" + c.method().getNameAsString() + parameters(c.method());
+                overriders.computeIfAbsent(key, x -> findOverriders(self, c.method())).stream()
+                        .filter(o -> out.stream().noneMatch(x -> x.method() == o.method())).forEach(out::add);
+            }
+        }
+        return out;
+    }
+
+    /** ctx の this か外側のクラスの this のうち、owner に書いたメソッドを持つもの。無ければ null */
+    private JavaSources.TypeLocation thisType(TypeDeclaration<?> owner, Ctx ctx) {
+        MemberTypes members = sources.members();
+        if (ctx.receiver() != null && members.lineage(nameOf(ctx.receiver().type())).contains(nameOf(owner))) {
+            return ctx.receiver();
+        }
+        for (Node n = ctx.type(); n != null; n = n.getParentNode().orElse(null)) {
+            if (n instanceof TypeDeclaration<?> t && members.lineage(nameOf(t)).contains(nameOf(owner))) {
+                return sources.locate(ctx.unit(), t).orElse(null);
+            }
+        }
+        return null;
+    }
+
+    private static String nameOf(TypeDeclaration<?> t) {
+        return t.getFullyQualifiedName().orElse(t.getNameAsString());
+    }
+
+    private static List<String> parameters(MethodDeclaration md) {
+        return md.getParameters().stream().map(p -> MemberTypes.simpleName(p.getType())).toList();
+    }
+
+    /** parent の子クラス（無名クラスを含む）で、メソッド md をオーバーライドしたもの */
+    private List<Callee> findOverriders(JavaSources.TypeLocation parent, MethodDeclaration md) {
+        MemberTypes members = sources.members();
+        String name = nameOf(parent.type());
+        List<Callee> out = new ArrayList<>();
+        for (java.nio.file.Path f : sources.inheritors().subclassFiles(parent.file())) {
+            CompilationUnit unit = sources.textOnce(f).contains(md.getNameAsString()) ? sources.parseOnce(f).orElse(null) : null;
+            for (MethodDeclaration d : unit == null ? List.<MethodDeclaration>of() : unit.findAll(MethodDeclaration.class)) {
+                if (!d.getNameAsString().equals(md.getNameAsString()) || d.getBody().isEmpty() || d.isStatic()
+                        || !parameters(d).equals(parameters(md))) {
+                    continue;
+                }
+                Node in = d.getParentNode().orElse(null);
+                String type = in instanceof TypeDeclaration<?> t && !nameOf(t).equals(name) ? nameOf(t)
+                        : in instanceof ObjectCreationExpr o ? members.projectType(o, o.getType().getNameWithScope()) : null;
+                TypeDeclaration<?> written = d.findAncestor(TypeDeclaration.class).orElse(null);
+                if (type != null && written != null && members.lineage(type).contains(name)) {
+                    JavaSources.TypeLocation owner = new JavaSources.TypeLocation(f, unit, written);
+                    out.add(new Callee(owner, d, owner));
+                }
+            }
+        }
+        return out;
     }
 
     /**
@@ -701,18 +794,20 @@ final class ExprEvaluator {
             return out;
         }
         if (scope.isPresent() && scope.get() instanceof SuperExpr) {
-            // super.f() は、メソッドを書いたクラスの親クラスから探す
-            if (ctx.type() instanceof ClassOrInterfaceDeclaration c && !c.getExtendedTypes().isEmpty()) {
+            // super.f() は、メソッドを書いたクラスの親クラスから探す。Outer.super.f() は Outer の親クラスから探す
+            if (enclosing(ctx.type(), scope.get().asSuperExpr().getTypeName()) instanceof ClassOrInterfaceDeclaration c
+                    && !c.getExtendedTypes().isEmpty()) {
                 resolveType(c.getExtendedTypes(0).getNameWithScope(), ctx).ifPresent(t -> addWithParents(t, out));
             }
             return out;
         }
         // this のクラス（子クラスで上書きしたメソッド）から探し、次にメソッドを書いたクラスと外側のクラスを探す
-        if (ctx.receiver() != null) {
+        Optional<com.github.javaparser.ast.expr.Name> outer = scope.flatMap(s -> s.asThisExpr().getTypeName());
+        if (ctx.receiver() != null && (outer.isEmpty() || enclosing(ctx.type(), outer) == ctx.type())) {
             addWithParents(ctx.receiver(), out);
         }
         if (ctx.type() != null) {
-            TypeDeclaration<?> t = ctx.type();
+            TypeDeclaration<?> t = enclosing(ctx.type(), outer);
             while (t != null) {
                 Optional<JavaSources.TypeLocation> loc = sources.locate(ctx.unit(), t);
                 if (loc.isPresent()) {
@@ -730,6 +825,16 @@ final class ExprEvaluator {
             }
         }
         return out;
+    }
+
+    /** Outer.this と Outer.super の Outer の宣言。Outer を書いていないか、見つからなければ type */
+    private static TypeDeclaration<?> enclosing(TypeDeclaration<?> type, Optional<com.github.javaparser.ast.expr.Name> outer) {
+        for (Node n = outer.isEmpty() ? null : type; n != null; n = n.getParentNode().orElse(null)) {
+            if (n instanceof TypeDeclaration<?> t && t.getNameAsString().equals(outer.get().getIdentifier())) {
+                return t;
+            }
+        }
+        return type;
     }
 
     private boolean isVariable(String name, Ctx ctx) {
@@ -1066,7 +1171,7 @@ final class ExprEvaluator {
         }
         try {
             Changes changes = changesOf(to.method().getParameter(to.index()).getNameAsString(), to.method(),
-                    position(to.method()), to.method().getBody().get(), calleeCtx(m, ctx, to.owner(), to.method()), null);
+                    position(to.method()), to.method().getBody().get(), calleeCtx(m, ctx, to.callee()), null);
             return changes.start() != null || changes.emptied();
         } finally {
             visiting.remove(to.method());
@@ -1166,7 +1271,10 @@ final class ExprEvaluator {
     }
 
     /** addConditions(sql) のように StringBuilder を渡したメソッドと、受け取る引数の番号 */
-    private record Appends(JavaSources.TypeLocation owner, MethodDeclaration method, int index) {
+    private record Appends(Callee callee, int index) {
+        MethodDeclaration method() {
+            return callee.method();
+        }
     }
 
     /**
@@ -1202,7 +1310,7 @@ final class ExprEvaluator {
         int at = index;
         List<Callee> callees = callees(m, methodOwners(m, ctx), md -> md.getParameter(at).getTypeAsString()
                 .matches("(?:java\\.lang\\.)?String(?:Builder|Buffer)"));
-        return callees.stream().map(c -> new Appends(c.owner(), c.method(), at)).toList();
+        return withOverriders(m, callees, ctx).stream().map(c -> new Appends(c, at)).toList();
     }
 
     /** before の入った StringBuilder を渡して呼んだあとの、StringBuilder の中身 */
@@ -1219,7 +1327,7 @@ final class ExprEvaluator {
         visiting.add(to.method());
         try {
             return changedValue(to.method().getParameter(to.index()).getNameAsString(), to.method(), () -> before,
-                    position(to.method()), to.method().getBody().get(), calleeCtx(m, ctx, to.owner(), to.method()), null);
+                    position(to.method()), to.method().getBody().get(), calleeCtx(m, ctx, to.callee()), null);
         } finally {
             visiting.remove(to.method());
             overrides.clear();

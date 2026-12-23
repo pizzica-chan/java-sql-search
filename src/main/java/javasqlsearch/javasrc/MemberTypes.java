@@ -330,6 +330,17 @@ final class MemberTypes {
         return null;
     }
 
+    /** 読み込んだフォルダの型 full が継承した、names のどれかの型の名前。無ければ null */
+    String kindOf(String full, java.util.Set<String> names) {
+        return kindOf(Imports.NONE, full, names, 0);
+    }
+
+    /** at に書いた型 written と、それが継承した型のソースが、すべて読み込んだフォルダにあるか */
+    boolean allVisible(Node at, String written) {
+        String full = projectType(at, written);
+        return full != null && lineage(full).stream().allMatch(n -> info(Imports.NONE, n) != null);
+    }
+
     /** node に書いた型 written が、names のどれかの型か、それを継承した型なら、その名前。外側のクラスの中に書いた型も探す */
     String kindOf(Node node, String written, java.util.Set<String> names) {
         String full = projectType(node, written);
