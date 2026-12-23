@@ -156,7 +156,7 @@ public final class JdbcQueryReader {
             // javax.sql.DataSource だけを import して getConnection() で接続を受けるファイルもある
             if (!(text.contains("java.sql") || text.contains("javax.sql") || text.contains("jdbc")
                     || text.contains("Jdbc") || text.contains("DatabaseClient") || SqlReceivers.mayContain(text)
-                    || (mayCall(text) || text.contains("super(")) && reaching.test(file))) {
+                    || ONLY_JDBC.stream().anyMatch(text::contains) || (mayCall(text) || text.contains("super(")) && reaching.test(file))) {
                 continue;
             }
             Optional<CompilationUnit> unit;
@@ -252,6 +252,9 @@ public final class JdbcQueryReader {
         }
         String type = call.getScope().isEmpty() || call.getScope().get() instanceof ThisExpr
                 || call.getScope().get().isSuperExpr() ? inheritedType(call) : scopeType(call.getScope().get());
+        if ((type == null || !KNOWN_TYPES.contains(type)) && unknownConnection(call)) {
+            return Kind.JDBC;
+        }
         if (type == null) {
             return null;
         }
@@ -271,6 +274,30 @@ public final class JdbcQueryReader {
             return Kind.R2DBC_CLIENT;
         }
         return client && type.equals("JdbcClient") ? Kind.CLIENT : null;
+    }
+
+    /** Connection と Statement のほかの型には、ほとんど無い名前のメソッド */
+    private static final Set<String> ONLY_JDBC = Set.of("prepareStatement", "prepareCall");
+    private static final Set<String> MOSTLY_JDBC = Set.of("executeQuery", "executeUpdate", "executeLargeUpdate", "addBatch");
+
+    /**
+     * 型の分からないものか、ライブラリの型（Liquibase の JdbcConnection、コネクションプールの型など）の変数で、
+     * JDBC と同じ名前のメソッドに SQL を渡しているか。読み込んだフォルダに書いた型なら、そのメソッドの中を読むので含めない
+     */
+    private boolean unknownConnection(MethodCallExpr call) {
+        String name = call.getNameAsString();
+        if (call.getScope().isEmpty() || call.getArguments().isEmpty()
+                || !ONLY_JDBC.contains(name) && !MOSTLY_JDBC.contains(name)) {
+            return false;
+        }
+        Expression scope = call.getScope().get();
+        String written = declarations.receiverTypeName(scope);
+        if (scope instanceof ThisExpr || scope.isSuperExpr() || written != null && !written.isEmpty()
+                && members.projectType(call, written.replaceAll("<.*", "")) != null) {
+            return false;
+        }
+        Expression sql = call.getArgument(0);
+        return ONLY_JDBC.contains(name) && !isNonStringArgument(sql) || isStringArgument(sql);
     }
 
     /**

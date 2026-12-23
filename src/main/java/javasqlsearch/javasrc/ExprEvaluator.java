@@ -321,7 +321,18 @@ final class ExprEvaluator {
             if (sum != null) {
                 return String.valueOf(sum);
             }
-            return eval(b.getLeft(), ctx) + eval(b.getRight(), ctx);
+            // 1 行ずつ + でつないだ長い SQL は、左の式が何十段にもなる。式をたどる深さの上限にかからないように、順につなぐ
+            java.util.ArrayDeque<Expression> rights = new java.util.ArrayDeque<>();
+            Expression left = b;
+            while (left instanceof BinaryExpr l && l.getOperator() == BinaryExpr.Operator.PLUS && Numbers.sum(l) == null) {
+                rights.push(l.getRight());
+                left = l.getLeft();
+            }
+            StringBuilder joined = new StringBuilder(String.valueOf(eval(left, ctx)));
+            while (!rights.isEmpty() && joined.length() <= MAX_LENGTH) {
+                joined.append(eval(rights.pop(), ctx));
+            }
+            return joined.toString();
         }
         if (e instanceof ConditionalExpr c) {
             // 実行時の条件は分からないので、1 つの値だけを読むときは、条件が成り立つ側を使う
@@ -417,6 +428,17 @@ final class ExprEvaluator {
             }
             if (ctx.method().getParameterByName(name).isPresent()) {
                 return unchangedParameter(name, ctx, e);
+            }
+            // メソッドの中に書いた無名クラスかローカルクラスから使う、外側のメソッドのローカル変数と引数
+            for (MethodDeclaration outer = ctx.method().findAncestor(MethodDeclaration.class).orElse(null); outer != null;
+                    outer = outer.findAncestor(MethodDeclaration.class).orElse(null)) {
+                Optional<VariableDeclarator> captured = findLocal(name, outer, e);
+                if (captured.isPresent()) {
+                    return localValue(captured.get(), ctx.withMethod(outer), e);
+                }
+                if (outer.getParameterByName(name).isPresent()) {
+                    return evalName(name, e, ctx.withMethod(outer));
+                }
             }
         }
         Optional<String> field = fieldValue(name, ctx.type(), ctx.unit());
