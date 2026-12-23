@@ -97,7 +97,7 @@ final class Overloads {
     }
 
     /** 型の分からない値か、何を継承しているか調べていないクラスの値を、渡せるかもしれないか */
-    private static boolean mayAccept(String arg, String param) {
+    static boolean mayAccept(String arg, String param) {
         return arg == null || arg.equals(param) || (fixed(arg) ? accepts(arg, param) : !fixed(param));
     }
 

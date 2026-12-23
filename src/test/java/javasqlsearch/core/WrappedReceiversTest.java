@@ -87,15 +87,113 @@ class WrappedReceiversTest {
                  void b9() { List.of(h.jt(), jt).stream().findFirst().orElseThrow().update("DELETE FROM k9"); }
                 }
                 """);
+        assertMethodsRead("F.java", "C.java");
+    }
+
+    /** 包んだ中身が getBean(X.class) の形、ワイルドカード、パターンの変数、static import、型変数の上限から型を決める形 */
+    @Test
+    void readsReceiversOfPassedClasses() throws Exception {
+        write("A.java", """
+                package demo;
+                import java.util.*;
+                import javax.persistence.*;
+                import org.springframework.context.ApplicationContext;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                @Entity @Table(name="t_ent") class Ent { @Id long id; }
+                class Hold { JdbcTemplate jt; JdbcTemplate jt() { return jt; } }
+                interface Reg { <K, V> V find(Class<K> k, Class<V> v); }
+                public class A {
+                  ApplicationContext ctx; Provider<? extends JdbcTemplate> wild; Reg reg; Class<? extends JdbcTemplate> wc;
+                  void a1(Ent p) { Optional.ofNullable(ctx.getBean(EntityManager.class)).orElseThrow().persist(p); }
+                  void a2(Ent p) { List.of(ctx.getBean(EntityManager.class)).get(0).persist(p); }
+                  void a3(Ent p) { ctx.getBean(EntityManager.class).persist(p); }
+                  void a4(Ent p) { Optional.of(ctx.getBean(EntityManager.class)).ifPresent(e -> e.persist(p)); }
+                  void a5(Ent p) { var o = Optional.of(ctx.getBean(EntityManager.class)); o.get().persist(p); }
+                  void a6() { Map.of("a", ctx.getBean(JdbcTemplate.class)).get("a").update("DELETE FROM q6"); }
+                  void a7() { for (var t : List.of(ctx.getBean(JdbcTemplate.class))) t.update("DELETE FROM q7"); }
+                  void a8() { ctx.getBean(Hold.class).jt().update("DELETE FROM q8"); }
+                  void a9() { ctx.getBean(Hold.class).jt.update("DELETE FROM q9"); }
+                  void b1() { wild.get().update("DELETE FROM q10"); }
+                  void b2() { reg.find(String.class, JdbcTemplate.class).update("DELETE FROM q11"); }
+                  void b3() { ctx.getBean(wc).update("DELETE FROM q12"); }
+                  <T extends JdbcTemplate> void b4(T t) { t.update("DELETE FROM q13"); }
+                  <E extends EntityManager> void b5(E e, Ent p) { e.persist(p); }
+                  void b6(Object o) { if (o instanceof JdbcTemplate t) t.update("DELETE FROM q14"); }
+                  void b7(Object o, Ent p) { if (o instanceof EntityManager t) t.persist(p); }
+                  void b8() { Optional.ofNullable(ctx.getBeanProvider(JdbcTemplate.class).getIfAvailable()).get().update("DELETE FROM q15"); }
+                  void b9() { S.JT.update("DELETE FROM q16"); }
+                  void c1(Ent p) { Optional.of(ctx).map(c -> c.getBean(EntityManager.class)).get().persist(p); }
+                  void c2() { ctx.getBeansOfType(JdbcTemplate.class).values().iterator().next().update("DELETE FROM q18"); }
+                  void c3() { ctx.getBeansOfType(JdbcTemplate.class).get("a").update("DELETE FROM q19"); }
+                  void c4() { ctx.getBeansOfType(JdbcTemplate.class).values().forEach(t -> t.update("DELETE FROM q20")); }
+                  void c5() { ctx.getBeanProvider(JdbcTemplate.class).stream().forEach(t -> t.update("DELETE FROM q21")); }
+                  void c6() { ctx.getBeanProvider(JdbcTemplate.class).ifAvailable(t -> t.update("DELETE FROM q22")); }
+                  void c7() { ctx.<JdbcTemplate>getBean("x").update("DELETE FROM q23"); }
+                }
+                class S { static JdbcTemplate JT; static EntityManager EM; }
+                """);
+        write("St.java", """
+                package demo;
+                import static demo.S.JT; import static demo.S.*;
+                class St { void s1() { JT.update("DELETE FROM q30"); } void s2(Ent p) { EM.persist(p); } }
+                """);
+        assertMethodsRead("A.java", "St.java");
+    }
+
+    /** ほかのファイルに書いた型変数は、型引数が分からなければ上限の型にする */
+    @Test
+    void readsReceiversOfTypeVariables() throws Exception {
+        write("Bases.java", """
+                package demo;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                class Rg { <T extends JdbcTemplate> T any(String n) { return null; } }
+                class Bx<T extends JdbcTemplate> { T v; T get() { return v; } T fetch() { return v; } }
+                class Lh { org.springframework.jdbc.core.JdbcTemplate q; org.springframework.jdbc.core.JdbcTemplate q() { return q; } }
+                class Ex<T extends javax.persistence.EntityManager> { T v; T get() { return v; } }
+                @javax.persistence.Entity class Pet { @javax.persistence.Id Long id; }
+                """);
+        write("Use.java", """
+                package demo;
+                class Use extends Rg { Rg rg; Bx<?> bx; Bx raw; Lh h; Ex<?> ex; Pet pet;
+                  void h1() { rg.any("a").update("DELETE FROM h1"); }
+                  void h2() { any("a").update("DELETE FROM h2"); }
+                  void h3() { bx.get().update("DELETE FROM h3"); }
+                  void h4() { raw.get().update("DELETE FROM h4"); }
+                  void h5() { bx.v.update("DELETE FROM h5"); }
+                  void h6() { h.q.update("DELETE FROM h6"); }
+                  void h7() { h.q().update("DELETE FROM h7"); }
+                  void h8() { ex.get().persist(pet); }
+                }
+                class Raw extends Bx { void i1() { v.update("DELETE FROM i1"); } void i2() { fetch().update("DELETE FROM i2"); } }
+                class Typed extends Bx<org.springframework.jdbc.core.JdbcTemplate> { void i3() { fetch().update("DELETE FROM i3"); } }
+                class Var<T extends org.springframework.jdbc.core.JdbcTemplate> extends Bx<T> { void i4() { v.update("DELETE FROM i4"); } void i5() { get().update("DELETE FROM i5"); } }
+                """);
+        assertMethodsRead("Use.java");
+    }
+
+    /** 自分で書いた Map の of は、java.util.Map の of としない */
+    @Test
+    void readsOwnClassNamedMap() throws Exception {
+        write("Map.java", """
+                package demo; import org.springframework.jdbc.core.JdbcTemplate;
+                class Map { static JdbcTemplate of(String a, Object b) { return null; } }
+                """);
+        write("M.java", """
+                package demo; class M { void m1(String b) { Map.of("a", b).update("DELETE FROM m1"); } }
+                """);
+        assertMethodsRead("M.java");
+    }
+
+    /** files に書いた、SQL を実行する void のメソッドのどれからも、文ができるか */
+    private void assertMethodsRead(String... files) throws Exception {
         LoadResult r = MapperScanner.load(dir, null, true);
-        // SQL を実行するメソッドのどれからも、文ができる
         TreeSet<String> expected = new TreeSet<>();
-        for (String name : new String[] {"F", "C"}) {
-            expected.addAll(Pattern.compile("(?m)^ +void (\\w+)\\(").matcher(Files.readString(dir.resolve(name + ".java")))
-                    .results().map((MatchResult m) -> name + "." + m.group(1)).toList());
+        for (String file : files) {
+            expected.addAll(Pattern.compile("void (\\w+)\\(").matcher(Files.readString(dir.resolve(file)))
+                    .results().map((MatchResult m) -> m.group(1)).toList());
         }
-        assertEquals(expected, r.statements().stream().flatMap(s -> s.callers().stream()).map(c -> c.method())
-                .collect(Collectors.toCollection(TreeSet::new)));
+        assertEquals(expected, r.statements().stream().flatMap(s -> s.callers().stream())
+                .map(c -> c.method().substring(c.method().indexOf('.') + 1)).collect(Collectors.toCollection(TreeSet::new)));
     }
 
     private void write(String name, String text) throws Exception {

@@ -1521,3 +1521,19 @@
   - これまでの 7 つのプロジェクトでは結果が変わらず、読み込みの時間もほぼ同じだった（芋道で約 98 秒）
   - jar に含める JSqlParser 5.4 と JavaParser 3.29.0、テストの依存、Maven のプラグインに、OSV に登録された脆弱性は無かった。jar にライセンスの文書が入っていなかったので足した（`ThirdPartyTest`）
   - 直さないもの: 変数の型だけから決めた候補が 50 を超える呼び出しを、呼び出し元に出すこと。その所は警告に出す
+
+## 2026-12-23 SqlUpdate などの呼び出し元の再検証への対応（47b3e94 のあと）
+
+- 観点: 外部の再検証で見つかった 8 項目が今のコードにも当てはまるか。同じ原因の漏れと誤りがほかの書き方に無いか
+- 範囲: `SqlObjectCalls`、`Declarations`、`MemberTypes`、`JdbcQueryReader`、`EntityOperations`、`Overloads`、呼び出し元をまとめる `MapperScanner`。指摘の要約と再現コードをもとに確かめた。samples、ruoyi-vue-plus、芋道、CiteSeerX など 9 つのプロジェクトで、直す前と結果を比べた。画面は印の説明の文を足しただけなので、ブラウザでの確認は対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 8 項目とも当てはまった。下の「直さないもの」のほかは直した（`WrappedReceiversTest`、`SqlLibrariesTest`）
+  - `Optional.ofNullable(ctx.getBean(EntityManager.class)).orElseThrow()` のように、包んだ中身がクラスを渡して受け取ったものだと、何も出なかった。前の節で「直す前から読めた」としたのは、中身を変数にして試していたため
+  - 別の変数、ほかのメソッド、リスト、ほかのクラスを通した `setSql` や代入で SQL が変わるオブジェクトを、印を付けずに 1 つの文に決めていた。変わりうる文をすべて候補にして印を付ける
+  - `SqlUpdate::update`、パターンの変数、`<T extends SqlUpdate>`、`My.this.update()`、static import したフィールドからの呼び出しが、呼び出し元に出なかった
+  - `Q.this.u.update()` を、内側のクラスの同じ名前のフィールドの文に結び付けていた。子クラスが `update` をオーバーライドしているかもしれない呼び出しには、印を付ける
+  - `Run(String, DataSource)` と `Run(DataSource, String)` のように、引数の数が同じで SQL の位置が違うコンストラクターでは、片方の SQL が漏れていた
+  - 自分で書いた `Map` クラスの `Map.of(...)` を、`java.util.Map` として読んでいた（618737b で入れた誤り）
+  - 確かめる途中で、`class Dao extends BaseDao<JdbcTemplate>` が親クラスの `T jdbc()` をそのまま使う形と、ほかのファイルの型変数を型引数なしで使う形も漏れると分かり、一緒に直した
+  - 9 つのプロジェクトでは文、注意、呼び出し元の行が変わらず、CiteSeerX の呼び出し元に印は付かなかった。読み込みの時間もほぼ同じだった（芋道で 82 秒から 94 秒の間）
+  - 直さないもの: メソッドの名前を `\u0075pdate` のように Unicode エスケープで書いた呼び出し。同じメソッドの同じ行で同じ文を 2 回以上実行する所を分けて出すこと（呼び出し元は行ごとに 1 件とする）

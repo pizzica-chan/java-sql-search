@@ -77,6 +77,13 @@ final class SqlReceivers {
         this.sqlAt = sqlAt;
     }
 
+    /** 書いた型の名前が、import から、Spring のものでない同じ名前の型だと分かるか */
+    static boolean otherLibrary(Imports imports, String written) {
+        String full = written.contains(".") && Character.isLowerCase(written.charAt(0)) ? written
+                : imports.single(written.substring(written.lastIndexOf('.') + 1));
+        return full != null && !full.contains("springframework.");
+    }
+
     static boolean mayContain(String text) {
         return WORDS.stream().anyMatch(text::contains);
     }

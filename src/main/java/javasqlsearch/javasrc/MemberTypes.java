@@ -50,7 +50,7 @@ final class MemberTypes {
     }
 
     /** 引数の型の単純名。可変長の引数と、メソッドかクラスの型変数の引数は null */
-    static List<String> parameterTypes(MethodDeclaration m) {
+    static List<String> parameterTypes(com.github.javaparser.ast.body.CallableDeclaration<?> m) {
         List<String> out = new ArrayList<>();
         java.util.Set<String> variables = new java.util.HashSet<>();
         m.getTypeParameters().forEach(v -> variables.add(v.getNameAsString()));
@@ -79,64 +79,80 @@ final class MemberTypes {
      * @param imports    型を書いたファイルの import
      * @param components レコードの成分の型
      * @param constructors コンストラクターから、ほかのコンストラクターと setSql に渡す引数
+     * @param bounds       上限を書いた型変数（&lt;T extends JdbcTemplate&gt; の T）と、その上限の型
+     * @param bounded      上限を書いたメソッドの型変数を返すメソッド。戻り値の型は上限の型にする
      */
     private record Info(List<String> typeParams, Map<String, List<Method>> methods, Map<String, Type> fields,
                         List<Type> components, List<ClassOrInterfaceType> supers, Imports imports,
-                        List<Constructor> constructors) {
+                        List<Constructor> constructors, Map<String, Type> bounds, Map<String, List<Method>> bounded) {
     }
 
     /**
      * コンストラクター
      *
+     * @param paramTypes 引数の型の単純名（可変長の引数と型変数は null）
      * @param passed super(...) か this(...) に渡す値ごとの、使っている自分の引数の番号。引数を使わない値は -1
      * @param toThis passed が this(...) のものか
      * @param setSql setSql(...) に渡す、自分の引数の番号。無ければ -1
      */
-    private record Constructor(int params, boolean varArgs, List<Integer> passed, boolean toThis, int setSql) {
+    private record Constructor(int params, boolean varArgs, List<String> paramTypes, List<Integer> passed, boolean toThis, int setSql) {
     }
 
-    /** {@link #sqlParameter} で、引数の数の合うコンストラクターが見つからない */
-    static final int NO_CONSTRUCTOR = -2;
+    /** SQL の文字列を渡せる引数の型 */
+    private static final java.util.Set<String> TEXT_TYPES = java.util.Set.of("String", "CharSequence", "Object",
+            "StringBuilder", "StringBuffer");
 
     /**
      * 読み込んだフォルダの型 full のコンストラクターに引数を args 個渡すとき、names のどれかの型（SqlUpdate など）の SQL になる
-     * 引数の番号。SQL を引数で受け取らなければ -1。たどったクラスの名前を through に足す
+     * 引数の番号。引数の数の同じコンストラクターが 2 つ以上あれば、それぞれの番号。SQL を引数で受け取らなければ空、引数の数の合う
+     * コンストラクターが見つからなければ null。たどったクラスの名前を through に足す
      */
-    int sqlParameter(String full, int args, java.util.Set<String> names, java.util.Set<String> through) {
-        Info info = through.size() > MAX_DEPTH ? null : info(Imports.NONE, full);
+    java.util.Set<Integer> sqlParameters(String full, int args, java.util.Set<String> names, java.util.Set<String> through) {
+        return sqlParameters(full, args, names, through, java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+    }
+
+    private java.util.Set<Integer> sqlParameters(String full, int args, java.util.Set<String> names,
+                                                 java.util.Set<String> through, java.util.Set<Constructor> seen) {
+        Info info = info(Imports.NONE, full);
         List<Constructor> same = info == null ? List.of()
                 : info.constructors().stream().filter(c -> accepts(c.params(), c.varArgs(), args)).toList();
-        if (same.isEmpty()) {
-            return NO_CONSTRUCTOR;
-        }
+        java.util.Set<Integer> out = new java.util.TreeSet<>();
         for (Constructor c : same) {
-            int at = c.setSql();
-            if (at < 0 && !c.passed().isEmpty()) {
-                java.util.Set<String> next = new java.util.LinkedHashSet<>(through);
-                next.add(full);
-                int target = c.toThis() ? c.passed().size() == args ? -1 : sqlParameter(full, c.passed().size(), names, next)
-                        : superSqlParameter(info, c.passed().size(), names, next);
-                at = target >= 0 && target < c.passed().size() ? c.passed().get(target) : -1;
-                if (at >= 0) {
+            if (c.setSql() >= 0) {
+                out.add(c.setSql());
+            }
+            if (c.passed().isEmpty() || !seen.add(c)) {
+                continue;
+            }
+            java.util.Set<String> next = new java.util.LinkedHashSet<>();
+            java.util.Set<Integer> targets = c.toThis() ? sqlParameters(full, c.passed().size(), names, next, seen)
+                    : superSqlParameters(info, c.passed().size(), names, next, seen);
+            for (int target : targets == null ? java.util.Set.<Integer>of() : targets) {
+                int at = target < c.passed().size() ? c.passed().get(target) : -1;
+                String type = at < 0 || at >= c.paramTypes().size() ? null : c.paramTypes().get(at);
+                if (at >= 0 && (type == null || TEXT_TYPES.contains(type))) {
+                    out.add(at);
                     through.addAll(next);
                 }
             }
-            if (at >= 0) {
-                through.add(full);
-                return at;
-            }
+            seen.remove(c);
         }
-        return -1;
+        if (!out.isEmpty()) {
+            through.add(full);
+        }
+        return same.isEmpty() ? null : out;
     }
 
-    private int superSqlParameter(Info info, int args, java.util.Set<String> names, java.util.Set<String> through) {
+    private java.util.Set<Integer> superSqlParameters(Info info, int args, java.util.Set<String> names,
+                                                      java.util.Set<String> through, java.util.Set<Constructor> seen) {
         for (ClassOrInterfaceType s : info.supers()) {
             String name = s.getNameWithScope();
             if (kindOf(Imports.NONE, name, names, 0) != null) {
-                return info(Imports.NONE, name) == null ? args > 1 ? 1 : -1 : sqlParameter(name, args, names, through);
+                return info(Imports.NONE, name) == null ? args > 1 ? java.util.Set.of(1) : java.util.Set.of()
+                        : sqlParameters(name, args, names, through, seen);
             }
         }
-        return -1;
+        return java.util.Set.of();
     }
 
     /** 継承をたどる深さの上限 */
@@ -166,6 +182,18 @@ final class MemberTypes {
             }
             return listOf(args == 0 ? info.fields().get(getterField(name)) : null);
         });
+    }
+
+    /**
+     * メソッドの戻り値かフィールドを型変数で宣言していて、使う所からは型が決まらないときの、型変数の上限の型。
+     * 上限を書いていなければ null
+     *
+     * @param args メソッドに渡す引数の数。フィールドなら負の数
+     */
+    Type upperBound(CompilationUnit unit, ClassOrInterfaceType owner, String name, int args) {
+        return single(findAll(Imports.of(unit), owner, 0, true, info -> args < 0 ? listOf(info.fields().get(name))
+                : java.util.stream.Stream.of(info.bounded(), info.methods()).flatMap(m -> m.getOrDefault(name, List.of()).stream())
+                        .filter(m -> m.accepts(args)).map(Method::type).toList()));
     }
 
     /** メソッドの宣言の戻り値が、クラスの型変数（T getData()）か */
@@ -247,10 +275,17 @@ final class MemberTypes {
         Info info = depth > MAX_DEPTH ? null : info(imports, owner);
         String full = info == null ? null : fullName(imports, owner);
         if (info == null || full != null && full.startsWith("org.springframework.")) {
-            return names.contains(simple) ? simple : null;
+            return !names.contains(simple) || SqlReceivers.SQL_OBJECTS.contains(simple)
+                    && SqlReceivers.otherLibrary(imports, owner) ? null : simple;
         }
         for (ClassOrInterfaceType s : info.supers()) {
-            String found = kindOf(Imports.NONE, s.getNameWithScope(), names, depth + 1);
+            String parent = s.getNameWithScope();
+            if (SqlReceivers.SQL_OBJECTS.contains(parent) && SqlReceivers.otherLibrary(info.imports(), parent)
+                    && info(Imports.NONE, parent) == null) {
+                // import com.example.StoredProcedure のように、ほかのライブラリの同じ名前の型
+                continue;
+            }
+            String found = kindOf(Imports.NONE, parent, names, depth + 1);
             if (found != null) {
                 return found;
             }
@@ -319,6 +354,13 @@ final class MemberTypes {
         CompilationUnit unit = node.findCompilationUnit().orElse(null);
         for (ClassOrInterfaceType s : unit == null ? List.<ClassOrInterfaceType>of() : supers(node)) {
             Type t = field(unit, s, name);
+            if (t != null) {
+                return t;
+            }
+        }
+        // class Dao extends BaseDao のように型引数を書かずに継承したクラスでは、型変数の上限の型になる
+        for (ClassOrInterfaceType s : unit == null ? List.<ClassOrInterfaceType>of() : supers(node)) {
+            Type t = upperBound(unit, s, name, -1);
             if (t != null) {
                 return t;
             }
@@ -402,6 +444,11 @@ final class MemberTypes {
 
     /** 型か、継承した型から探す。見つけた型の中の型変数は、書いた型引数に置き換える。置き換えられない型変数があれば空 */
     private List<Type> findAll(Imports imports, ClassOrInterfaceType owner, int depth, Pick pick) {
+        return findAll(imports, owner, depth, false, pick);
+    }
+
+    /** @param upper 型引数を書いていないか ? と書いた型変数を、上限の型に置き換えるか */
+    private List<Type> findAll(Imports imports, ClassOrInterfaceType owner, int depth, boolean upper, Pick pick) {
         Info info = depth > MAX_DEPTH ? null : info(imports, owner.getNameWithScope());
         if (info == null) {
             return List.of();
@@ -409,7 +456,9 @@ final class MemberTypes {
         Map<String, Type> bound = new HashMap<>();
         List<Type> args = Declarations.typeArguments(owner);
         for (int i = 0; i < info.typeParams().size(); i++) {
-            bound.put(info.typeParams().get(i), i < args.size() ? args.get(i) : null);
+            Type arg = i < args.size() ? args.get(i) : null;
+            boolean open = arg == null || arg instanceof WildcardType w && w.getExtendedType().isEmpty();
+            bound.put(info.typeParams().get(i), upper && open ? info.bounds().get(info.typeParams().get(i)) : arg);
         }
         List<Type> found = pick.from(info);
         if (!found.isEmpty()) {
@@ -428,7 +477,7 @@ final class MemberTypes {
         for (ClassOrInterfaceType s : info.supers()) {
             // 継承した型の名前は、読んだときにパッケージ付きにしてある
             Type sub = substitute(s, bound);
-            List<Type> t = sub instanceof ClassOrInterfaceType c ? findAll(Imports.NONE, c, depth + 1, pick) : List.of();
+            List<Type> t = sub instanceof ClassOrInterfaceType c ? findAll(Imports.NONE, c, depth + 1, upper, pick) : List.of();
             if (!t.isEmpty()) {
                 return t;
             }
@@ -569,8 +618,19 @@ final class MemberTypes {
             r.getTypeParameters().forEach(p -> typeParams.add(p.getNameAsString()));
             r.getImplementedTypes().forEach(x -> supers.add((ClassOrInterfaceType) qualify(x, imports, own, typeParams)));
         }
+        Map<String, Type> bounds = new HashMap<>();
+        if (t instanceof ClassOrInterfaceDeclaration c) {
+            c.getTypeParameters().stream().filter(p -> !p.getTypeBound().isEmpty()).forEach(p -> bounds.put(
+                    p.getNameAsString(), qualify(p.getTypeBound().get(0), imports, own, typeParams)));
+        }
+        Map<String, List<Method>> bounded = new HashMap<>();
         Map<String, List<Method>> methods = new HashMap<>();
         for (MethodDeclaration m : t.getMethods()) {
+            m.getTypeParameters().stream().filter(p -> !p.getTypeBound().isEmpty()
+                    && p.getNameAsString().equals(m.getType().asString())).forEach(p -> bounded
+                    .computeIfAbsent(m.getNameAsString(), k -> new ArrayList<>()).add(new Method(m.getParameters().size(),
+                            m.getParameters().stream().anyMatch(Parameter::isVarArgs), parameterTypes(m),
+                            qualify(p.getTypeBound().get(0), imports, own, typeParams))));
             // メソッドの型変数を返すメソッドの型は、呼んだ所で決まるので入れない
             List<String> variables = new ArrayList<>(typeParams);
             m.getTypeParameters().forEach(p -> variables.add(p.getNameAsString()));
@@ -604,7 +664,7 @@ final class MemberTypes {
             }
         }
         return new Info(typeParams, methods, fields, components, supers, imports,
-                t.getConstructors().stream().map(MemberTypes::describe).toList());
+                t.getConstructors().stream().map(MemberTypes::describe).toList(), bounds, bounded);
     }
 
     private static Constructor describe(com.github.javaparser.ast.body.ConstructorDeclaration c) {
@@ -617,6 +677,7 @@ final class MemberTypes {
                         && m.getScope().map(s -> s.isThisExpr() || s.isSuperExpr()).orElse(true))
                 .map(m -> parameterIn(m.getArgument(0), names)).filter(i -> i >= 0).findFirst().orElse(-1);
         return new Constructor(names.size(), !names.isEmpty() && c.getParameter(names.size() - 1).isVarArgs(),
+                parameterTypes(c),
                 call == null ? List.of() : call.getArguments().stream().map(a -> parameterIn(a, names)).toList(),
                 call != null && call.isThis(), set);
     }
@@ -651,7 +712,10 @@ final class MemberTypes {
         String written = c.getNameWithScope();
         String name = variables.contains(written) ? written : own.containsKey(written) ? own.get(written)
                 : fullName(imports, written);
-        ClassOrInterfaceType out = new ClassOrInterfaceType(null, name == null ? written : name);
+        // 読み込んだフォルダに無い org.springframework.jdbc.core.JdbcTemplate は、単純名を取り出せるように、パッケージと分けておく
+        int dot = name == null ? written.lastIndexOf('.') : -1;
+        ClassOrInterfaceType out = dot < 0 ? new ClassOrInterfaceType(null, name == null ? written : name)
+                : new ClassOrInterfaceType(new ClassOrInterfaceType(null, written.substring(0, dot)), written.substring(dot + 1));
         if (c.getTypeArguments().isPresent()) {
             NodeList<Type> args = new NodeList<>();
             c.getTypeArguments().get().forEach(a -> args.add(qualify(a, imports, own, variables)));

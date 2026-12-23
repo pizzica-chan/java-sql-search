@@ -264,9 +264,116 @@ class SqlLibrariesTest {
         assertEquals(List.of(), r.statements().stream().map(s -> s.fullId()).toList());
     }
 
+    /** ほかの変数、メソッド、リスト、ほかのクラスから setSql や代入で SQL が変わることのあるオブジェクトには、印を付ける */
+    @Test
+    void marksCallersOfChangedObjects() throws Exception {
+        write("Al.java", """
+                package d;
+                import java.util.*; import javax.sql.DataSource; import org.springframework.jdbc.object.*;
+                class Pub { public SqlUpdate u; Pub(DataSource d) { u = new SqlUpdate(d, "DELETE FROM pub"); } void own() { u.update(); } }
+                class Oth { void put(Pub p, DataSource d) { p.u = new SqlUpdate(d, "DELETE FROM oth"); } }
+                class Re extends SqlUpdate { Re(DataSource d) { super(d, "DELETE FROM re1"); } void re() { setSql("DELETE FROM re2"); } }
+                class Al { DataSource d;
+                  void alias() {
+                    SqlUpdate a = new SqlUpdate(d, "DELETE FROM a1"); SqlUpdate b = a;
+                    b.setSql("DELETE FROM a2");
+                    a.update();
+                  }
+                  void helper() {
+                    SqlUpdate a = new SqlUpdate(d, "DELETE FROM a3");
+                    help(a);
+                    a.update();
+                  }
+                  void help(SqlUpdate x) { x.setSql("DELETE FROM a4"); }
+                  void list() {
+                    SqlUpdate a = new SqlUpdate(d, "DELETE FROM a5");
+                    List.of(a).get(0).setSql("DELETE FROM a6");
+                    a.update();
+                  }
+                  void alone() {
+                    SqlUpdate a = new SqlUpdate(d, "DELETE FROM a7");
+                    a.update();
+                  }
+                  void method() {
+                    Re r = new Re(d);
+                    r.re();
+                    r.update();
+                  }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("Pub.Pub Pub.own?", callers(r, "pub(D)"));
+        assertEquals("Oth.put Pub.own?", callers(r, "oth(D)"));
+        assertEquals("Re.Re Al.method?", callers(r, "re1(D)"));
+        assertEquals("Re.re Al.method?", callers(r, "re2(D)"));
+        assertEquals("Al.alias Al.alias?", callers(r, "a1(D)"));
+        assertTrue(callers(r, "a2(D)").startsWith("Al.alias Pub.own? Al.alias?"), callers(r, "a2(D)"));
+        assertEquals("Al.helper Al.helper?", callers(r, "a3(D)"));
+        assertTrue(callers(r, "a4(D)").contains("Al.helper?"), callers(r, "a4(D)"));
+        assertEquals("Al.list Al.list?", callers(r, "a5(D)"));
+        assertTrue(callers(r, "a6(D)").contains("Al.list?"), callers(r, "a6(D)"));
+        assertEquals("Al.alone Al.alone", callers(r, "a7(D)"));
+        assertTrue(r.statements().stream().noneMatch(s -> s.tables().toString().matches("a[246]\\(D\\)")
+                && s.callers().stream().anyMatch(c -> c.method().equals("Al.alone"))));
+    }
+
+    /** 型の名前のメソッド参照、パターンの変数、型変数の上限、Outer.this、子クラスのオーバーライド */
+    @Test
+    void callersOfOtherForms() throws Exception {
+        write("Fm.java", """
+                package d;
+                import java.util.*; import javax.sql.DataSource; import org.springframework.jdbc.object.*;
+                class My extends SqlUpdate { My(DataSource d) { super(d, "DELETE FROM my"); }
+                  class In { void outer() { My.this.update(); } } }
+                class Chi extends My { Chi(DataSource d) { super(d); } public int update(int x) { return 0; } }
+                class Q { SqlUpdate u; Q(DataSource d) { u = new SqlUpdate(d, "DELETE FROM q1"); }
+                  class R { SqlUpdate u; R(DataSource d) { u = new SqlUpdate(d, "DELETE FROM q2"); }
+                    void outer() { Q.this.u.update(); }
+                    void inner() { u.update(); } } }
+                class Fm {
+                  void ref(List<My> l) { l.forEach(My::update); }
+                  void pattern(Object o) { if (o instanceof My p) p.update(); }
+                  <T extends My> void bound(T t) { t.update(); }
+                  void maybe(My p) { p.update(1); }
+                  void never(Chi c) { c.update(1); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("My.My In.outer Fm.ref? Fm.pattern Fm.bound Fm.maybe?", callers(r, "my(D)"));
+        assertEquals("Q.Q R.outer", callers(r, "q1(D)"));
+        assertEquals("R.R R.inner", callers(r, "q2(D)"));
+    }
+
+    /** 引数の数が同じで SQL の位置が違うコンストラクターは、渡す値の型で選び、決まらなければ警告に出す */
+    @Test
+    void readsSqlOfOverloadedConstructors() throws Exception {
+        write("Ov.java", """
+                package d;
+                import javax.sql.DataSource; import org.springframework.jdbc.object.*;
+                class Run extends SqlUpdate { Run(String s, DataSource d) { super(d, s); } Run(DataSource d, String s) { super(d, s); } }
+                class Kid extends Run {
+                  Kid(DataSource d) { super(d, "DELETE FROM c1"); }
+                  Kid(DataSource d, int i) { super("DELETE FROM c2", d); }
+                }
+                class Ov {
+                  void a(DataSource d) { new Run("DELETE FROM c3", d).update(); }
+                  void b(DataSource d) { new Run(d, "DELETE FROM c4").update(); }
+                  void c(Lib l) { new Run(l.ds(), l.sql()).update(); }
+                }
+                """);
+        write("Lb.java", """
+                package d; import com.other.StoredProcedure;
+                class Lb extends StoredProcedure { Lb(Object d) { super(d, "zz"); } void run() { execute(); } }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("[c1(D), c2(D), c3(D), c4(D)]", r.statements().stream().map(s -> s.tables()).toList().toString());
+        assertEquals("Ov.b Ov.c?", callers(r, "c4(D)"));
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("Ov.java:11")), r.warnings()::toString);
+    }
+
     /** 表のテーブル tables の文の呼び出し元。「オブジェクト不明」の印には ? を付ける */
     private static String callers(LoadResult r, String tables) {
-        return callers(r, r.statements().stream().map(s -> s.tables()).toList().indexOf(tables));
+        return callers(r, r.statements().stream().map(s -> s.tables().toString()).toList().indexOf(tables));
     }
 
     private static String callers(LoadResult r, int index) {

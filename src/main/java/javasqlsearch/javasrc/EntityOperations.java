@@ -51,17 +51,21 @@ final class EntityOperations {
             "bulkUpdate");
 
     private final Declarations declarations = new Declarations();
+    /** メソッドを呼ぶ相手の型を調べる */
+    private final Declarations receivers = new Declarations();
 
     private final MemberTypes members;
 
     EntityOperations(MemberTypes members) {
         this.members = members;
         declarations.withInheritedFields(members);
+        receivers.withReceivers(members, RECEIVERS);
     }
 
     /** 新しいファイルを読む前に呼ぶ */
     void clear() {
         declarations.clear();
+        receivers.clear();
     }
 
     /** このファイルに、読むメソッドの呼び出しがあるかもしれないか（構文解析する前に、文字列だけで調べる） */
@@ -140,7 +144,7 @@ final class EntityOperations {
                 ? f.getNameAsString()
                 : Declarations.referredVariable(scope);
         if (name != null) {
-            Declarations.Found found = declarations.find(scope, name, scope instanceof FieldAccessExpr);
+            Declarations.Found found = receivers.find(scope, name, scope instanceof FieldAccessExpr);
             if (found == null) {
                 // 読み込んだフォルダに無い親クラスで宣言したフィールドは、名前から決める
                 return name.equals("em") || name.equals("entityManager") ? "EntityManager" : null;
@@ -148,7 +152,7 @@ final class EntityOperations {
             if (!found.type().isEmpty() && !found.type().equals(Declarations.VAR_UNKNOWN)) {
                 return known(found.type(), unit, scope);
             }
-            Expression init = declarations.varInitializer(scope, name);
+            Expression init = receivers.varInitializer(scope, name);
             return init == null || init == scope || init instanceof NameExpr ? null : owner(init, unit);
         }
         if (scope instanceof MethodCallExpr m) {
@@ -157,7 +161,7 @@ final class EntityOperations {
                 // em.unwrap(Session.class).saveOrUpdate(...)
                 return known(c.getType().asString(), unit, scope);
             }
-            String type = declarations.receiverTypeName(m);
+            String type = receivers.receiverTypeName(m);
             if (type != null && !type.isEmpty()) {
                 return known(type, unit, scope);
             }
@@ -165,11 +169,12 @@ final class EntityOperations {
                     : m.getNameAsString().equals("getHibernateTemplate") ? TEMPLATE
                     : SESSION_GETTERS.contains(m.getNameAsString()) ? "Session" : null;
         }
-        String type = declarations.expressionTypeName(scope);
+        String type = receivers.expressionTypeName(scope);
         return type == null || type.isEmpty() ? null : known(type, unit, scope);
     }
 
     private static final Set<String> TYPES = Set.of("EntityManager", TEMPLATE);
+    private static final Set<String> RECEIVERS = Set.of("EntityManager", TEMPLATE, "Session", "StatelessSession");
 
     private String known(String type, CompilationUnit unit, Node at) {
         String simple = type.substring(type.lastIndexOf('.') + 1);

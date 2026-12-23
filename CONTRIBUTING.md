@@ -16,7 +16,7 @@
 | 知識 | 置き場所 |
 |---|---|
 | ソースに書いた型の単純名を、import とパッケージから、パッケージ付きの名前にする | `javasrc.Imports`。`CompilationUnit.getImports()` を直接読まない |
-| 変数と式の型の推定（宣言、`var`、`getBean(UserMapper.class)` や `<T> T bean(Class<T> type)` のような、引数に渡したクラスの型を返すメソッド、`<T> T getAopProxy(T invoker)` のような、渡した値の型を返すメソッド、`holder.new Inner()` の内部クラス） | `javasrc.Declarations`。呼び出し元の検索と呼び出しの木の両方から使う |
+| 変数と式の型の推定（宣言、`var`、`getBean(UserMapper.class)` や `<T> T bean(Class<T> type)` のような、引数に渡したクラスの型を返すメソッド、`<T> T getAopProxy(T invoker)` のような、渡した値の型を返すメソッド、`holder.new Inner()` の内部クラス） | `javasrc.Declarations`。呼び出し元の検索と呼び出しの木の両方から使う。`EntityManager` や `JdbcTemplate` のように SQL を実行する相手の型は、`withReceivers` を呼んで、宣言の見えないメソッドに渡したクラス、型変数の上限、パターンの変数も調べる |
 | ほかのファイルに書いた型の、メソッドの戻り値、フィールド、レコードの成分の型（型引数を含む） | `javasrc.MemberTypes`。`Declarations` が使う。構文木を残さずに型の名前だけを覚えるので、多くのファイルから引いてよい |
 | 引数の数の同じオーバーロードを、渡した値の型で絞る | `javasrc.Overloads`。`Declarations` と `MemberTypes` の両方から使う |
 | フィールドに入れて、あとで呼ぶ関数（ラムダ、メソッド参照、無名クラス）が、どのフィールドかどのメソッドの引数に入るか | `javasrc.Callbacks`。引数からフィールドへのつながりは `CallGraph.resolveFunctions` がたどる |
@@ -38,7 +38,7 @@
 | ほかのファイルに書いた `EntityManager` や `JdbcTemplate` を使うファイル（親クラスのフィールド、ほかのクラスのメソッドの戻り値）を、構文解析の前に選ぶ | `javasrc.Inheritors`。JPA と JDBC の読み取りで使う。ファイルにライブラリの名前があるかだけで選ぶと、使う側のファイルが漏れる |
 | `JdbcTemplate` のほかの、SQL の文字列を受け取るライブラリの型とメソッド（`SqlUpdate`、`QueryRunner` など） | `javasrc.SqlReceivers` |
 | `SqlUpdate` や `StoredProcedure` などの、文を実行するメソッド（`update`、`execute` など）と、それを呼ぶ所がどの文のオブジェクトを使うか | `javasrc.SqlObjectCalls` |
-| 引数で受け取った SQL を `super(ds, sql)` で親クラスに渡すコンストラクターの、SQL の引数の番号 | `javasrc.MemberTypes.sqlParameter` |
+| 引数で受け取った SQL を `super(ds, sql)` で親クラスに渡すコンストラクターの、SQL の引数の番号（引数の数の同じコンストラクターが 2 つ以上あれば、2 つ以上になる） | `javasrc.MemberTypes.sqlParameters` |
 | データベースを使うが、SQL を読まないライブラリ（jOOQ、Doma など） | `javasrc.UnreadLibrary`。ライブラリを足すときは 1 行足し、読めるようにしたら消す |
 | JPQL を SQL に書き換える | `javasrc.Jpql`。メソッド名から作るクエリ（`javasrc.DerivedQuery`）も、JPQL にしてからここで書き換える |
 | ライブラリの型と、SQL の見つからない呼び出しの警告の文 | `core.LibraryReport` |

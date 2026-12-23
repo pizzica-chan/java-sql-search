@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 import javasqlsearch.javasrc.CallerFinder;
 import javasqlsearch.javasrc.JavaMapperReader;
 import javasqlsearch.javasrc.VariableTracer;
@@ -197,8 +198,13 @@ public final class MapperScanner {
         called.forEach((key, list) -> {
             List<Caller> merged = found.computeIfAbsent(key, k -> new ArrayList<>());
             for (Caller c : list) {
-                if (merged.stream().noneMatch(m -> m.file().equals(c.file()) && m.line() == c.line())) {
+                // 1 行に 2 つ以上のメソッドを書いた所は、メソッドごとに出す
+                int same = IntStream.range(0, merged.size()).filter(i -> merged.get(i).file().equals(c.file())
+                        && merged.get(i).line() == c.line() && merged.get(i).method().equals(c.method())).findFirst().orElse(-1);
+                if (same < 0) {
                     merged.add(c);
+                } else if (c.note().isEmpty() && !merged.get(same).note().isEmpty()) {
+                    merged.set(same, c);
                 }
             }
         });

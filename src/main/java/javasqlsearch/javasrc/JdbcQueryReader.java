@@ -114,7 +114,7 @@ public final class JdbcQueryReader {
         this.evaluator = new ExprEvaluator(sources);
         this.members = sources.members();
         this.objects = new SqlObjectCalls(sources);
-        this.declarations.withInheritedFields(members);
+        this.declarations.withReceivers(members, PROVIDED);
     }
 
     /** 文を読めた Java のソースの数 */
@@ -206,6 +206,7 @@ public final class JdbcQueryReader {
                 unreadable.add(place);
             }
         });
+        undecidedSql.stream().filter(place -> !unreadable.contains(place)).forEach(unreadable::add);
         objects.find(javaFiles, (key, caller) -> callers.get(key).add(caller));
         if (!objects.undecided().isEmpty()) {
             warn.accept("SqlUpdate や StoredProcedure などの update や execute を呼ぶ所のうち、どの文のオブジェクトか決められない所が "
@@ -335,24 +336,40 @@ public final class JdbcQueryReader {
     /** Spring の SqlUpdate などか、それを継承したクラスのコンストラクターを呼ぶ所で、SQL になる引数の番号。無ければ負の数 */
     private int sqlAt(Node node) {
         String full;
-        int args;
+        List<Expression> args;
         if (node instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o) {
             full = members.projectType(o, o.getType().getNameWithScope());
-            args = o.getArguments().size();
+            args = o.getArguments();
         } else {
             var s = (com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt) node;
-            args = s.getArguments().size();
+            args = s.getArguments();
             ClassOrInterfaceDeclaration type = s.findAncestor(ClassOrInterfaceDeclaration.class).orElse(null);
             full = type == null ? null : s.isThis() ? type.getFullyQualifiedName().orElse(null)
                     : type.getExtendedTypes().stream().map(t -> members.projectType(type, t.getNameWithScope()))
                             .filter(java.util.Objects::nonNull).findFirst().orElse(null);
         }
         Set<String> through = new java.util.LinkedHashSet<>();
-        int at = full == null ? MemberTypes.NO_CONSTRUCTOR
-                : members.sqlParameter(full, args, SqlReceivers.SQL_OBJECTS, through);
+        Set<Integer> found = full == null ? null : members.sqlParameters(full, args.size(), SqlReceivers.SQL_OBJECTS, through);
         used.addAll(through);
-        return at != MemberTypes.NO_CONSTRUCTOR ? at : args > 1 ? 1 : -1;
+        if (found == null) {
+            return args.size() > 1 ? 1 : -1;
+        }
+        // Run(String, DataSource) と Run(DataSource, String) のように、SQL の順が違うコンストラクターがあれば、渡す値の型で決める
+        List<Integer> at = found.stream().filter(i -> i < args.size()).toList();
+        if (at.size() > 1) {
+            List<Integer> possible = at.stream().filter(i -> !isNonStringArgument(args.get(i))).toList();
+            List<Integer> sure = possible.stream().filter(i -> isStringArgument(args.get(i))).toList();
+            at = sure.isEmpty() ? possible : sure;
+            if (at.size() > 1) {
+                undecidedSql.add(node.findCompilationUnit().flatMap(u -> sources.locate(u, null)).map(l -> sources.relative(l.file())).orElse("") + ":"
+                        + node.getBegin().map(p -> p.line).orElse(0));
+            }
+        }
+        return at.isEmpty() ? -1 : at.get(0);
     }
+
+    /** コンストラクターに渡す値のうち、どれが SQL か決まらない所（ファイル:行） */
+    private final Set<String> undecidedSql = new java.util.LinkedHashSet<>();
 
     /** 変数と式の型の単純名。JdbcTemplate などのほかの型も返す。分からなければ null */
     private String receiverType(Expression e) {
@@ -422,9 +439,10 @@ public final class JdbcQueryReader {
             // JdbcClient.create(dataSource).sql(...)。パッケージから書いたものも読む
             return simpleName(m.getScope().get().toString());
         } else if (scope instanceof MethodCallExpr m && m.getArguments().isEmpty()) {
-            String declared = m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr ? getterType(m) : null;
-            if (declared == null) {
-                declared = declarations.receiverTypeName(m);
+            // 型変数を返すメソッド（BaseDao<T> の T jdbc()）は、宣言のままでは T になるので、先に型引数まで見て決める
+            String declared = declarations.receiverTypeName(m);
+            if ((declared == null || declared.isEmpty()) && (m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr)) {
+                declared = getterType(m);
             }
             if (declared != null && !declared.isEmpty()) {
                 return springType(scope, declared);

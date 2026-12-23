@@ -85,6 +85,18 @@ final class Declarations {
         inherited = true;
     }
 
+    /**
+     * SQL を実行する型（EntityManager、JdbcTemplate など）の単純名。渡すと、呼んだ相手の式の型を広く調べる。宣言の見えない
+     * メソッドにクラスを渡していれば、その型を返すとし（ctx.getBean(JdbcTemplate.class)）、型変数は上限の型にし、パターンの
+     * 変数と static import したフィールドの型も調べる。別の型を返すメソッドもあるので、SQL を実行する相手を調べる所だけで使う
+     */
+    private Set<String> receiverTypes = Set.of();
+
+    void withReceivers(MemberTypes members, Set<String> types) {
+        withInheritedFields(members);
+        receiverTypes = types;
+    }
+
     /** 型の宣言か無名クラス n が受け継いだフィールドの型。探さないか、分からなければ null */
     private Type inheritedField(Node n, String name) {
         return inherited && (n instanceof TypeDeclaration<?> || n instanceof ObjectCreationExpr)
@@ -276,7 +288,60 @@ final class Declarations {
 
     /** 名前の宣言を内側から外側へ探す。無ければ null */
     Found find(Node at, String name, boolean fieldsOnly) {
-        Node n = at;
+        Found f = findDeclaration(at, name, fieldsOnly);
+        if (receiverTypes.isEmpty()) {
+            return f;
+        }
+        if (f == null) {
+            Type t = fieldsOnly ? null : importedField(at, name);
+            return t == null ? null : new Found(typeName(t), true);
+        }
+        String bound = bound(at, f.type());
+        return bound == null ? f : new Found(bound, f.field());
+    }
+
+    /** at から見える型変数 type（&lt;T extends JdbcTemplate&gt; の T）の上限の型の名前。型変数でないか、上限が無ければ null */
+    static String bound(Node at, String type) {
+        String name = type;
+        for (Node n = at; n != null; n = n.getParentNode().orElse(null)) {
+            if (n instanceof com.github.javaparser.ast.nodeTypes.NodeWithTypeParameters<?> p) {
+                for (com.github.javaparser.ast.type.TypeParameter t : p.getTypeParameters()) {
+                    if (t.getNameAsString().equals(name) && !t.getTypeBound().isEmpty()) {
+                        name = typeName(t.getTypeBound().get(0));
+                    }
+                }
+            }
+        }
+        return java.util.Objects.equals(name, type) ? null : name;
+    }
+
+    /** static import したフィールド name の型。分からなければ null */
+    private Type importedField(Node at, String name) {
+        CompilationUnit unit = at.findCompilationUnit().orElse(null);
+        for (String owner : unit == null ? List.<String>of() : Imports.of(unit).staticTypes(name)) {
+            Type t = members.field(unit, new ClassOrInterfaceType(null, owner), name);
+            if (t != null) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    /** Outer.this.x の x を探し始める所（Outer の、at を書いたメンバー）。ほかの式なら at */
+    static Node startOf(Node at) {
+        if (at instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr t && t.getTypeName().isPresent()) {
+            String outer = t.getTypeName().get().getIdentifier();
+            for (Node n = at; n.getParentNode().isPresent(); n = n.getParentNode().get()) {
+                if (n.getParentNode().get() instanceof TypeDeclaration<?> type && type.getNameAsString().equals(outer)) {
+                    return n;
+                }
+            }
+        }
+        return at;
+    }
+
+    private Found findDeclaration(Node at, String name, boolean fieldsOnly) {
+        Node n = startOf(at);
         while (n.getParentNode().isPresent()) {
             n = n.getParentNode().get();
             if (!fieldsOnly) {
@@ -806,7 +871,8 @@ final class Declarations {
     /** 要素を 1 つずつ受け取るラムダを渡すメソッド */
     private static final Set<String> ELEMENT_METHODS = Set.of("forEach", "forEachOrdered", "removeIf", "filter",
             "map", "flatMap", "peek", "anyMatch", "allMatch", "noneMatch", "ifPresent", "ifPresentOrElse", "sorted",
-            "max", "min", "takeWhile", "dropWhile", "mapToInt", "mapToLong", "mapToDouble", "reduce", "forEachRemaining");
+            "max", "min", "takeWhile", "dropWhile", "mapToInt", "mapToLong", "mapToDouble", "reduce", "forEachRemaining",
+            "ifAvailable", "ifUnique");
     /** CompletableFuture の、結果を最初の引数で受け取るラムダを渡すメソッド（Async を付けた名前も同じ） */
     private static final Set<String> FUTURE_METHODS = Set.of("thenApply", "thenAccept", "thenCompose", "whenComplete",
             "handle", "acceptEither", "applyToEither");
@@ -940,15 +1006,84 @@ final class Declarations {
         }
         if (e instanceof MethodCallExpr m) {
             Type held = heldType(m);
-            return held != null ? held : memberType(m);
+            Type t = held != null ? held : memberType(m);
+            boolean variable = t != null && typeVariable(e, typeName(t));
+            Type passed = receiverTypes.isEmpty() || t != null && !variable ? null : passedType(m, variable);
+            return passed != null ? passed : receiverTypes.isEmpty() || t != null && !variable && !isOpen(t) ? t
+                    : orElse(upperBound(m, m.getScope().orElse(null), m.getNameAsString(), m.getArguments().size()), t);
         }
         if (e instanceof FieldAccessExpr f && !(f.getScope() instanceof ThisExpr || f.getScope().isSuperExpr())) {
             // ほかのオブジェクトのフィールド（holder.mappers）
             ClassOrInterfaceType owner = members == null ? null : ownerType(f.getScope());
-            return owner == null ? null : f.findCompilationUnit()
+            Type t = owner == null ? null : f.findCompilationUnit()
                     .map(u -> members.field(u, owner, f.getNameAsString())).orElse(null);
+            return receiverTypes.isEmpty() || t != null && !isOpen(t) ? t
+                    : orElse(upperBound(f, f.getScope(), f.getNameAsString(), -1), t);
         }
         return declaredTypeNode(e);
+    }
+
+    private static Type orElse(Type t, Type other) {
+        return t != null ? t : other;
+    }
+
+    /** 型引数に書いた ? か */
+    private static boolean isOpen(Type t) {
+        return t instanceof com.github.javaparser.ast.type.WildcardType w && w.getExtendedType().isEmpty();
+    }
+
+    /** scope のメンバー name を型変数で宣言しているときの、型変数の上限の型（MemberTypes.upperBound）。分からなければ null */
+    private Type upperBound(Expression at, Expression scope, String name, int args) {
+        CompilationUnit unit = at.findCompilationUnit().orElse(null);
+        List<ClassOrInterfaceType> owners = new ArrayList<>();
+        if (scope == null || scope instanceof ThisExpr || scope.isSuperExpr()) {
+            for (Node n = at; n != null; n = n.getParentNode().orElse(null)) {
+                if (n instanceof TypeDeclaration<?> t) {
+                    owners.add(new ClassOrInterfaceType(null, t.getNameAsString()));
+                }
+            }
+        } else if (ownerType(scope) != null) {
+            owners.add(ownerType(scope));
+        }
+        return unit == null ? null : owners.stream().map(o -> members.upperBound(unit, o, name, args))
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+    }
+
+    /** クラスを渡すと、そのオブジェクトを取り出せる入れ物を返す Spring のメソッドと、入れ物の型 */
+    private static final Map<String, String> BEAN_HOLDERS = Map.of("getBeanProvider", "ObjectProvider", "getBeansOfType", "Map");
+
+    /**
+     * 宣言の見えないメソッドに渡したクラスか、型引数に書いた型（ctx.getBean(JdbcTemplate.class)、
+     * ctx.&lt;JdbcTemplate&gt;getBean("main")）。getBeanProvider(X.class).getObject() のように、入れ物から取り出す式では、入れ物を
+     * 作る呼び出しに渡したもの。クラスを 2 つ以上渡していれば、SQL を実行する型を選ぶ。無ければ null
+     *
+     * @param variable m の戻り値が型変数か。そのときは、メソッドの名前に関係なく、入れ物から取り出す式とみなす
+     */
+    private Type passedType(MethodCallExpr m, boolean variable) {
+        List<String> passed = new ArrayList<>();
+        for (Expression a : m.getArguments()) {
+            String name = passedClass(a);
+            if (name != null) {
+                passed.add(name);
+            }
+        }
+        if (m.getTypeArguments().isPresent()) {
+            m.getTypeArguments().get().forEach(t -> passed.add(typeName(t)));
+        }
+        if (passed.isEmpty()) {
+            return (variable || UNWRAPPERS.contains(m.getNameAsString()))
+                    && m.getScope().orElse(null) instanceof MethodCallExpr scope ? passedType(scope, false) : null;
+        }
+        String chosen = passed.stream().filter(p -> members.kindOf(m, p, receiverTypes) != null).findFirst()
+                .orElse(passed.get(0));
+        ClassOrInterfaceType type = new ClassOrInterfaceType(null, chosen);
+        String holder = BEAN_HOLDERS.get(m.getNameAsString());
+        return holder == null ? type : holder.equals("Map") ? holder(holder, new ClassOrInterfaceType(null, "String"), type)
+                : holder(holder, type);
+    }
+
+    private boolean passedNothing(MethodCallExpr m) {
+        return m.getTypeArguments().isEmpty() && m.getArguments().stream().allMatch(a -> passedClass(a) == null);
     }
 
     /** 入れ物から取り出す式（mappers.get(0)、entry.getValue()）と、渡した値をそのまま返す式の型。分からなければ null */
@@ -1003,7 +1138,7 @@ final class Declarations {
      */
     private Type madeHolder(MethodCallExpr m, Expression scope, String name) {
         String owner = staticOwner(scope);
-        if (owner == null || m.getArguments().isEmpty()) {
+        if (owner == null || m.getArguments().isEmpty() || ownClass(scope, owner)) {
             return null;
         }
         List<Expression> args = m.getArguments();
@@ -1040,6 +1175,12 @@ final class Declarations {
         String name = scope instanceof NameExpr n ? n.getNameAsString()
                 : scope instanceof FieldAccessExpr f && f.getScope().toString().startsWith("java.") ? f.getNameAsString() : "";
         return !name.isEmpty() && Character.isUpperCase(name.charAt(0)) ? name : null;
+    }
+
+    /** scope に書いたクラスの名前 name が、java.util の Map などではなく、読み込んだフォルダのクラスか */
+    private boolean ownClass(Expression scope, String name) {
+        return scope instanceof NameExpr && (!typesInFile(scope, name).isEmpty()
+                || members != null && members.projectType(scope, name) != null);
     }
 
     /** 引数に渡した値の型。(slave ? readTemplate : template) のように分かれる値は、分かる型がどれも同じなら、その型。違えば null */
@@ -1293,7 +1434,10 @@ final class Declarations {
                                 && d.getTypeParameters().stream().noneMatch(p -> p.getNameAsString().equals(d.getType().asString()))
                                 ? c.getTypeParameters().stream().map(p -> p.getNameAsString()).toList()
                                         .indexOf(d.getType().asString()) : -1;
-                        return at >= 0 && at < args.size() ? List.of(args.get(at)) : List.of();
+                        // <T extends JdbcTemplate> T find(...) で渡した型が分からなければ、上限の型にする
+                        String bound = receiverTypes.isEmpty() || !passedNothing(m) ? null : bound(d, d.getType().asString());
+                        return at >= 0 && at < args.size() ? List.of(args.get(at))
+                                : bound == null ? List.of() : List.of(new ClassOrInterfaceType(null, bound));
                     }
                     if (!d.getType().isVoidType()) {
                         addDistinct(out, d.getType());
@@ -1340,6 +1484,12 @@ final class Declarations {
     /** 式の型の単純名。Object は、型引数の分からない値を仮に Object としたものかもしれないので、分からないとする */
     private String argumentType(Expression e) {
         String name = MemberTypes.simpleName(exprType(e));
+        if (name == null && e instanceof MethodCallExpr m && m.getArguments().isEmpty() && m.getScope().isPresent()
+                && m.getNameAsString().equals("of")) {
+            // 要素の無い Map.of() と List.of()
+            String owner = staticOwner(m.getScope().get());
+            return owner != null && Set.of("Map", "List", "Set").contains(owner) && !ownClass(m.getScope().get(), owner) ? owner : null;
+        }
         return "Object".equals(name) ? null : name;
     }
 
@@ -1500,7 +1650,7 @@ final class Declarations {
             // Optional.of(mapper).map(m -> m.find()) や List.of(a, b).forEach(m -> ...) は、渡した変数の型が要素の型
             String holder = staticOwner(scope);
             if (holder != null && first != null) {
-                if (FACTORY_HOLDERS.contains(holder) && FACTORY_METHODS.contains(name)) {
+                if (FACTORY_HOLDERS.contains(holder) && FACTORY_METHODS.contains(name) && !ownClass(scope, holder)) {
                     Type t = argumentTypeNode(first);
                     return t instanceof ArrayType a && m.getArguments().size() == 1 ? a.getComponentType() : t;
                 }
@@ -1713,6 +1863,21 @@ final class Declarations {
 
     /** 名前（x か this.x）を宣言した型（型引数を含む）。分からなければ null */
     private Type declaredTypeNode(Expression e) {
+        Type t = declaredType(e);
+        if (receiverTypes.isEmpty() || !(e instanceof NameExpr || e instanceof FieldAccessExpr)) {
+            return t;
+        }
+        if (t == null && e instanceof NameExpr n) {
+            // パターンの変数（o instanceof JdbcTemplate t）と、static import したフィールド
+            Found f = find(e, n.getNameAsString(), false);
+            t = f == null || f.type().isEmpty() || f.type().equals(VAR_UNKNOWN) ? importedField(e, n.getNameAsString())
+                    : new ClassOrInterfaceType(null, f.type());
+        }
+        String bound = t instanceof ClassOrInterfaceType ? bound(e, typeName(t)) : null;
+        return bound == null ? t : new ClassOrInterfaceType(null, bound);
+    }
+
+    private Type declaredType(Expression e) {
         String name;
         boolean fieldsOnly;
         if (e instanceof NameExpr n) {
@@ -1729,7 +1894,7 @@ final class Declarations {
 
     /** at から見える名前 name を宣言した型（型引数を含む）。分からなければ null */
     private Type declaredTypeNode(Node at, String name, boolean fieldsOnly) {
-        Node n = at;
+        Node n = startOf(at);
         while (n.getParentNode().isPresent()) {
             n = n.getParentNode().get();
             if (!fieldsOnly) {
