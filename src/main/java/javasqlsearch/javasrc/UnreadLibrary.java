@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -43,8 +42,6 @@ enum UnreadLibrary {
     VERTX("Vert.x の SQL クライアント", "io.vertx.sqlclient.", "io.vertx.mutiny.sqlclient.", "io.vertx.reactivex.sqlclient.",
             "io.vertx.rxjava3.sqlclient.");
 
-    private static final Pattern IMPORT = Pattern.compile("(?m)(?:^|(?<=;))[ \\t]*import\\s+(?:static\\s+)?([\\w.]+(?:\\*)?;)");
-
     private final String label;
     private final List<String> prefixes;
 
@@ -53,6 +50,25 @@ enum UnreadLibrary {
         // Spring Batch 6 で、パッケージの名前が変わった
         this.prefixes = Stream.of(prefixes).flatMap(p -> Stream.of(p, p.replace(".batch.item.", ".batch.infrastructure.item.")))
                 .distinct().toList();
+    }
+
+    /**
+     * import に書いた名前（org.jooq.DSLContext;）。すべてのファイルで調べるので、正規表現を使わずに探す
+     */
+    private static List<String> imports(String text) {
+        List<String> out = new ArrayList<>();
+        for (int at = text.indexOf("import "); at >= 0; at = text.indexOf("import ", at + 1)) {
+            int before = at - 1;
+            while (before >= 0 && (text.charAt(before) == ' ' || text.charAt(before) == '\t')) {
+                before--;
+            }
+            int end = text.indexOf(';', at);
+            if (end >= 0 && (before < 0 || "\n\r;\uFEFF".indexOf(text.charAt(before)) >= 0)) {
+                String name = text.substring(at + 7, end + 1).strip();
+                out.add(name.startsWith("static ") ? name.substring(7).strip() : name);
+            }
+        }
+        return out;
     }
 
     private boolean usedIn(String text, List<String> imports) {
@@ -68,7 +84,7 @@ enum UnreadLibrary {
         private final Map<UnreadLibrary, List<String>> files = new EnumMap<>(UnreadLibrary.class);
 
         void add(String relativePath, String text) {
-            List<String> imports = IMPORT.matcher(text).results().map(m -> m.group(1)).toList();
+            List<String> imports = imports(text);
             for (UnreadLibrary l : values()) {
                 if (l.usedIn(text, imports)) {
                     files.computeIfAbsent(l, k -> new ArrayList<>()).add(relativePath);

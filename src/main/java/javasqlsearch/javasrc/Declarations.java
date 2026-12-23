@@ -552,7 +552,7 @@ final class Declarations {
         for (VariableDeclarator v : body.findAll(VariableDeclarator.class)) {
             if (v.getParentNode().orElse(null) instanceof VariableDeclarationExpr) {
                 String name = v.getNameAsString();
-                m.merge(name, variableType(v, preferCreatedType && !assigned(body, name), classTyped),
+                m.merge(name, variableType(v, preferCreatedType && created(v) && !assigned(body, name), classTyped),
                         (a, b) -> DUPLICATE);
             }
         }
@@ -607,6 +607,11 @@ final class Declarations {
             return typeName(t);
         }
         return null;
+    }
+
+    /** 初期値が new の式か */
+    private static boolean created(VariableDeclarator v) {
+        return v.getInitializer().orElse(null) instanceof ObjectCreationExpr;
     }
 
     /** body の中に、名前への代入（x = ... か this.x = ...）があるか */
@@ -1615,8 +1620,10 @@ final class Declarations {
         for (FieldDeclaration f : type.getFields()) {
             for (VariableDeclarator v : f.getVariables()) {
                 // 初期値の new のクラスを使うのは、final か、private でクラスの中で代入しないフィールドだけ
-                boolean fixed = f.isFinal() || f.isPrivate() && !assigned(type, v.getNameAsString());
-                m.putIfAbsent(v.getNameAsString(), variableType(v, preferCreatedType && fixed, Map.of()));
+                // 代入を探すのは時間がかかるので、初期値が new のときだけにする
+                boolean created = preferCreatedType && created(v)
+                        && (f.isFinal() || f.isPrivate() && !assigned(type, v.getNameAsString()));
+                m.putIfAbsent(v.getNameAsString(), variableType(v, created, Map.of()));
             }
         }
         if (type instanceof RecordDeclaration r) {

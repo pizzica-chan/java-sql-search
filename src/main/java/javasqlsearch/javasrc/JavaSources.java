@@ -406,8 +406,33 @@ public final class JavaSources {
         return Optional.empty();
     }
 
+    /** ソースの文字列に、型 name の宣言があるかもしれないか。class などの言葉（かコメントの終わり）のあとに name がある所を探す */
+    static boolean mayDeclare(String text, String name) {
+        for (int at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+            int end = at;
+            while (end > 0 && Character.isWhitespace(text.charAt(end - 1))) {
+                end--;
+            }
+            if (end < at && end > 0) {
+                if (text.charAt(end - 1) == '/') {
+                    return true;
+                }
+                String before = text.substring(Math.max(0, end - 9), end);
+                if (before.endsWith("class") || before.endsWith("interface") || before.endsWith("enum")
+                        || before.endsWith("record")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private Optional<TypeLocation> searchNested(String simpleName, String pkg) {
         for (Path f : filesInPackageDir(pkg.replace('.', '/'))) {
+            if (!mayDeclare(textOnce(f), simpleName)) {
+                // その名前の型を宣言していないファイルは解析しない
+                continue;
+            }
             Optional<CompilationUnit> cu = parse(f);
             if (cu.isEmpty() || !packageOf(cu.get()).equals(pkg)) {
                 continue;
