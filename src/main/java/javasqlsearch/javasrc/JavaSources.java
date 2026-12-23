@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
+import javasqlsearch.model.XmlBean;
 
 /**
  * フォルダの下の Java のソース。ファイル名（クラスの単純名）で引けるようにし、必要になったファイルだけを解析する。
@@ -43,6 +44,8 @@ public final class JavaSources {
     private final Map<CompilationUnit, Path> fileOf = new java.util.IdentityHashMap<>();
     private final JavaParser parser;
     private final Consumer<String> warn;
+    /** 設定ファイルの値を、${名前} を含む文字列から引く。{@link #settings(java.util.function.Function)} で渡す */
+    private java.util.function.Function<String, List<String>> settings = text -> List.of();
 
     public JavaSources(Path root, List<Path> files, Consumer<String> warn) {
         this.root = root;
@@ -54,6 +57,30 @@ public final class JavaSources {
             bySimpleName.computeIfAbsent(simple, k -> new ArrayList<>()).add(f);
         }
         this.parser = new JavaParser(WithoutValidation.configure(new ParserConfiguration().setAttributeComments(false)));
+    }
+
+    /** 設定ファイルの値の引き方（core.SettingValues）を渡す。渡さなければ、設定ファイルの値は分からないことにする */
+    public void settings(java.util.function.Function<String, List<String>> lookup) {
+        settings = lookup;
+    }
+
+    /** ${名前} を含む文字列に、設定ファイルの値を入れたもの。1 つに決まらなければすべて返し、分からなければ空にする */
+    List<String> settings(String text) {
+        return settings.apply(text);
+    }
+
+    /** Spring の XML の設定ファイルで登録した Bean のうち、文字列を入れるもの。クラスの名前ごと */
+    private Map<String, List<XmlBean>> beans = Map.of();
+
+    /** Spring の XML の設定ファイルで登録した Bean を渡す。渡さなければ、XML で入れる値は分からないことにする */
+    public void beans(List<XmlBean> all) {
+        beans = all.stream().filter(b -> !b.propertyValues().isEmpty() || !b.constructorValues().isEmpty())
+                .collect(java.util.stream.Collectors.groupingBy(XmlBean::className, java.util.LinkedHashMap::new,
+                        java.util.stream.Collectors.toList()));
+    }
+
+    Map<String, List<XmlBean>> beans() {
+        return beans;
     }
 
     /** {@link #parseOnce} で読んだ構文木に付ける、ファイルの場所 */

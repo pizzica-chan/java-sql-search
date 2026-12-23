@@ -1622,3 +1622,15 @@
   - 構文解析できない SQL から、実在しないテーブル（`base`、`delete`）を推定していた。`insert` の位置がテーブルの名前の途中になるときは、名前のすぐ後ろに入れて読む。`FROM` の直後の `delete` や `where` などはテーブルにしない
   - 9 つのプロジェクトでは文、テーブル、注意、呼び出し元の行、警告が変わらなかった
   - 直さないもの: 親クラスが `StoredProcedure` の `execute(Map)` をオーバーライドしているときに、子クラスの `super.execute(...)` を文の呼び出し元にすること。Java の `super` は直近の親クラスのメソッドを呼び、`StoredProcedure` のメソッドは動かない。spring-jdbc 5.3.31 で、指摘の名前のあるクラスと無名クラスの両方を実行し、プロシージャを呼ばないことを確かめた。`OverriddenMethodsTest` で今の動きを確かめる
+
+## 2026-12-23 共通の DAO のエンティティと設定ファイルの SQL（2b15300 のあと）
+
+- 観点: 警告に出すだけで読んでいなかった、共通の DAO の `T` で渡すエンティティと、設定ファイルに書いた SQL を読めるか。読み込みが遅くならないか
+- 範囲: `JpaQueryReader`、`EntityOperations`、`ExprEvaluator`、`VariableTracer`、`ConfigProperties`、`SpringXmlBeans`。小さなプロジェクトで書き方を約 30 通り試し、芋道、ThingsBoard、Broadleaf など 6 つのプロジェクトで、直す前と結果を比べた。画面は変えていないので対象外
+- モデル: Claude（エフォート: 不明）
+- 結果: 2 件を読めるようにし、そのときに見つけた 1 件を直した（`CommonDaoTest`、`SettingValuesTest`）
+  - `class BaseDao<T>` の `em.persist(value)` や `em.find(type, id)` は、`T` に書いた型を子クラスと変数の宣言から探し、そのエンティティの SQL を並べる。ThingsBoard では決まらなかった 6 か所のうち 4 か所（80 個あまりの DAO の書き込み）を読めた
+  - `@Value`、`@ConfigurationProperties`、`getProperty`、`ResourceBundle`、`@ConfigProperty`、Spring の XML の `property` と `constructor-arg` で入れる SQL とテーブルの名前を、設定ファイルの値から読む。mapper の `${...}` に渡す値にも使う
+  - YAML の値を次の行に続けて書くと、1 行目だけを値としていた
+  - 6 つのプロジェクトのうち、文が変わったのは ThingsBoard だけ（4 件増えた）。芋道の読み込みは同時に動かして 59 秒と 63 秒だった。プロファイラーで見ると、足した処理は全体の 0.3% ほどで、差は計測のばらつきと考えた
+  - 直さないもの: ThingsBoard の残りの 2 か所（`entity instanceof HasVersion v` で受けた変数を渡す `em.persist(v)`）、`new UserDao(sql)` のように、@Bean のメソッドの引数をコンストラクターに渡して入れる SQL。どちらも警告に出る

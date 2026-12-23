@@ -307,6 +307,7 @@ public final class JpaQueryReader {
         List<String> unknown = new ArrayList<>();
         EntityOperations operations = new EntityOperations(sources.members());
         java.util.function.Predicate<Path> reaching = reaching();
+        TypeBindings bindings = new TypeBindings(sources, javaFiles);
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             if (!EntityOperations.mayContain(text) && !(EntityOperations.mayCall(text) && reaching.test(file))) {
@@ -336,6 +337,16 @@ public final class JpaQueryReader {
                         JpaEntities.Entity entity = entities.resolve(typeName, unit);
                         List<JpaEntities.Entity> found = entity != null ? List.of(entity)
                                 : entities.implementations(typeName, unit);
+                        List<TypeBindings.Bound> bounds = found.isEmpty() && typeName != null ? bindings.of(call, typeName)
+                                : List.of();
+                        if (!bounds.isEmpty() && bounds.size() <= MAX_BOUNDS) {
+                            // 共通の DAO の T は、BaseDao<User> のように書いた型引数のエンティティにする
+                            List<JpaEntities.Entity> known = bounds.stream().map(b -> entities.resolve(b.type(), b.unit()))
+                                    .filter(java.util.Objects::nonNull).distinct().toList();
+                            complete &= known.size() == bounds.size();
+                            candidates.addAll(known);
+                            continue;
+                        }
                         complete &= !found.isEmpty() && found.size() <= MAX_IMPLEMENTATIONS;
                         candidates.addAll(found.size() <= MAX_IMPLEMENTATIONS ? found : List.of());
                     }
@@ -355,13 +366,16 @@ public final class JpaQueryReader {
         }
         if (!unknown.isEmpty()) {
             warn.accept("EntityManager か Hibernate の Session の find や persist などに渡したエンティティが分からない所が "
-                    + unknown.size() + " か所あります（" + places(unknown) + "）。型引数の型（共通の DAO の T など）で受け取った"
+                    + unknown.size() + " か所あります（" + places(unknown) + "）。どの型か決まらない型引数（共通の DAO の T など）で受け取った"
                     + "エンティティ、" + MAX_IMPLEMENTATIONS + " 個より多くのエンティティが実装する型、読み込んだフォルダに無いエンティティなどです。そのテーブルと列は、検索と CRUD 表に出ません");
         }
     }
 
     /** 渡す値の型を実装したエンティティを、候補にする数の上限。これより多い型（共通の親クラスなど）は、分からないものとする */
     private static final int MAX_IMPLEMENTATIONS = 8;
+
+    /** 共通の DAO の T に書いたエンティティを、候補にする数の上限。これより多ければ、分からないものとする */
+    private static final int MAX_BOUNDS = 200;
 
     /** 候補のエンティティのすべての SQL。作れなければ null */
     private SpringDataMethods.Query operation(EntityOperations.Kind kind, List<JpaEntities.Entity> candidates) {

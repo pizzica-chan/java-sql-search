@@ -47,7 +47,8 @@ final class SpringXmlBeans {
             if (className.isEmpty() || "true".equals(e.getAttribute("abstract")) || e.hasAttribute("factory-method")) {
                 continue;
             }
-            out.add(new XmlBean(beanName(e, className), className.replace('$', '.'), propertyRefs(e)));
+            out.add(new XmlBean(beanName(e, className), className.replace('$', '.'), propertyRefs(e),
+                    propertyValues(e), constructorValues(e)));
         }
         return out;
     }
@@ -150,6 +151,47 @@ final class SpringXmlBeans {
             }
         }
         return className + "#0";
+    }
+
+    /** property 要素（value 属性か、子の value 要素）と、p:名前 属性で入れる文字列 */
+    private static Map<String, String> propertyValues(Element bean) {
+        Map<String, String> out = new LinkedHashMap<>();
+        NamedNodeMap attrs = bean.getAttributes();
+        for (int i = 0; i < attrs.getLength(); i++) {
+            String n = attrs.item(i).getNodeName();
+            if (n.startsWith("p:") && !n.endsWith("-ref")) {
+                out.put(n.substring(2), attrs.item(i).getNodeValue().strip());
+            }
+        }
+        for (Element p : children(bean, "property")) {
+            String value = value(p);
+            if (value != null && !p.getAttribute("name").isBlank()) {
+                out.put(p.getAttribute("name").strip(), value);
+            }
+        }
+        return out;
+    }
+
+    /** constructor-arg 要素で入れる文字列。index も name も無ければ、書いた順の位置にする */
+    private static Map<String, String> constructorValues(Element bean) {
+        Map<String, String> out = new LinkedHashMap<>();
+        int position = 0;
+        for (Element a : children(bean, "constructor-arg")) {
+            String index = a.getAttribute("index").strip();
+            String name = a.getAttribute("name").strip();
+            String value = value(a);
+            if (value != null) {
+                out.put(!name.isEmpty() ? name : "#" + (index.isEmpty() ? position : index), value);
+            }
+            position++;
+        }
+        return out;
+    }
+
+    /** value 属性か、子の value 要素の文字列。無ければ null */
+    private static String value(Element e) {
+        return e.hasAttribute("value") ? e.getAttribute("value").strip()
+                : children(e, "value").stream().map(v -> v.getTextContent().strip()).findFirst().orElse(null);
     }
 
     /** property 要素（ref 属性か、子の ref 要素）と、p:名前-ref 属性で入れる Bean の名前 */

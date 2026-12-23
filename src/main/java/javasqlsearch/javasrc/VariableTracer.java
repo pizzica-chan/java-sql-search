@@ -92,6 +92,7 @@ public final class VariableTracer {
 
     private final JavaSources sources;
     private final ExprEvaluator types;
+    private final InjectedSettings settings;
     private final Map<Path, Optional<CompilationUnit>> callerUnits = new HashMap<>();
     private final Map<CompilationUnit, Path> unitFiles = new IdentityHashMap<>();
     private final Set<Node> visiting = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -100,6 +101,7 @@ public final class VariableTracer {
     public VariableTracer(JavaSources sources) {
         this.sources = sources;
         this.types = new ExprEvaluator(sources);
+        this.settings = new InjectedSettings(sources, types);
     }
 
     /** 条件付きの SQL に残した bind のコメント（BIND 名前 = 式）と、if と choose の始まりと終わり、choose の分岐の始まり */
@@ -1585,6 +1587,10 @@ public final class VariableTracer {
             }
             if (p instanceof CallableDeclaration<?> cd) {
                 boolean own = cd.getParameters().stream().anyMatch(x -> x.getNameAsString().equals(name));
+                List<String> injected = own ? settings.ofParameter(cd, name, context(n)) : List.of();
+                if (!injected.isEmpty()) {
+                    return setting(injected, n);
+                }
                 if (own && !inAnonymousClass(cd)) {
                     return parameterValue(n, name, cd);
                 }
@@ -1907,6 +1913,10 @@ public final class VariableTracer {
                 return new Val(Kind.CONSTANT, all, "", true, "", 0);
             }
         }
+        List<String> injected = settings.ofCall(m, context(m));
+        if (!injected.isEmpty()) {
+            return setting(injected, m);
+        }
         String s = scope.toString();
         boolean stringType = s.equals("String") || s.equals("java.lang.String");
         if (stringType && name.equals("format") && !m.getArguments().isEmpty()) {
@@ -2188,6 +2198,17 @@ public final class VariableTracer {
 
     // ---------------------------------------------------------------- フィールド
 
+    /** 設定ファイルの値。中に値の分からない ${名前} が残っていれば、決まらない */
+    private Val setting(List<String> values, Node at) {
+        return values.stream().anyMatch(v -> v.contains("${")) ? Val.unknown("設定ファイルの値の中の ${...} の値が決まりません。")
+                : new Val(Kind.CONSTANT, values, "", true, "", 0).withOrigin(pathOf(at), lineOf(at));
+    }
+
+    private static ExprEvaluator.Ctx context(Node at) {
+        return new ExprEvaluator.Ctx(at.findCompilationUnit().orElse(null), at.findAncestor(TypeDeclaration.class).orElse(null),
+                null);
+    }
+
     /** 使った場所を囲む型（内側から外側）と、その親のクラスのフィールド */
     private Optional<Val> fieldInScope(String name, Node at) {
         for (Node p = at.getParentNode().orElse(null); p != null; p = p.getParentNode().orElse(null)) {
@@ -2228,6 +2249,10 @@ public final class VariableTracer {
             for (VariableDeclarator v : fd.getVariables()) {
                 if (!v.getNameAsString().equals(name)) {
                     continue;
+                }
+                List<String> injected = settings.ofField(v, type, loc.unit());
+                if (!injected.isEmpty()) {
+                    return Optional.of(setting(injected, v));
                 }
                 boolean constant = fd.hasModifier(Modifier.Keyword.FINAL)
                         || type instanceof ClassOrInterfaceDeclaration c && c.isInterface();

@@ -155,6 +155,8 @@ public final class MapperScanner {
 
         report.accept("Java のソースを読み込み中");
         JavaSources sources = new JavaSources(root, files.java(), warnings::add);
+        sources.settings(new SettingValues(root, files.properties(), warnings::add));
+        sources.beans(xmlBeans);
         JavaMapperReader javaReader = new JavaMapperReader(sources, resolver, warnings::add);
         List<ResolvedStatement> fromJava = javaReader.read(files.java(), n -> report.accept(
                 "Java のソースを読み込み中: " + n + " / " + files.java().size()));

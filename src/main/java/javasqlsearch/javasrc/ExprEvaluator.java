@@ -119,6 +119,7 @@ final class ExprEvaluator {
     }
 
     private final JavaSources sources;
+    private final InjectedSettings settings;
     private final Map<String, String> overrides = new HashMap<>();
     private final Set<Node> visiting = Collections.newSetFromMap(new IdentityHashMap<>());
     private int depth;
@@ -176,6 +177,15 @@ final class ExprEvaluator {
 
     ExprEvaluator(JavaSources sources) {
         this.sources = sources;
+        this.settings = new InjectedSettings(sources, this);
+    }
+
+    /** 設定ファイルの値の候補から、いまの回で使う値を選ぶ。値の中に、値の分からない ${名前} が残っていれば記録する */
+    private String setting(Node node, List<String> values) {
+        guessed |= values.size() > 1 && forks == null;
+        String value = values.get(side(node, "setting", values.size()));
+        guessed |= value.contains("${");
+        return value;
     }
 
     /** ソースから決まらない部分があったことにする（SQL ビルダーの補助メソッドを展開しきれなかったときなど） */
@@ -403,7 +413,8 @@ final class ExprEvaluator {
             boolean isParameter = ctx.method().getParameters().stream()
                     .anyMatch(p -> p.getNameAsString().equals(name));
             if (isParameter) {
-                return unknown(e);
+                List<String> injected = settings.ofParameter(ctx.method(), name, ctx);
+                return injected.isEmpty() ? unknown(e) : setting(ctx.method(), injected);
             }
         }
         Optional<String> field = fieldValue(name, ctx.type(), ctx.unit());
@@ -511,6 +522,10 @@ final class ExprEvaluator {
                 if (local.isPresent()) {
                     return localValue(local.get(), ctx, m);
                 }
+            }
+            List<String> injected = settings.ofCall(m, ctx);
+            if (!injected.isEmpty()) {
+                return setting(m, injected);
             }
             String s = scope.get().toString();
             if (s.equals("String") || s.equals("java.lang.String")) {
@@ -2475,6 +2490,10 @@ final class ExprEvaluator {
             if (member instanceof FieldDeclaration fd) {
                 for (VariableDeclarator v : fd.getVariables()) {
                     if (v.getNameAsString().equals(name)) {
+                        List<String> injected = settings.ofField(v, type, unit);
+                        if (!injected.isEmpty()) {
+                            return Optional.of(setting(v, injected));
+                        }
                         noteUnreadField(v, unit);
                     }
                     if (v.getNameAsString().equals(name) && v.getInitializer().isPresent()) {

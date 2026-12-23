@@ -215,8 +215,10 @@ final class EntityOperations {
         // 結果を受ける型にする
         boolean known = types.stream().allMatch(t -> entities.resolve(t, unit) != null
                 || !entities.implementations(t, unit).isEmpty());
-        return known || !Set.of("find", "getReference", "get", "load").contains(method(call)) ? types
-                : java.util.Collections.singleton(receivedType(call));
+        String received = known || !Set.of("find", "getReference", "get", "load").contains(method(call)) ? null
+                : receivedType(call);
+        // 受ける型が分からなければ、共通の DAO の Class<T> type から分かる T などを、そのまま返す
+        return received == null ? types : java.util.Collections.singleton(received);
     }
 
     /** 式の値を受ける型（キャスト、宣言した変数、代入した変数、return を書いたメソッドの戻り値の型）。分からなければ null */

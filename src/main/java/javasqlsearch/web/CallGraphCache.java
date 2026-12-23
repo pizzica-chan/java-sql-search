@@ -59,6 +59,8 @@ final class CallGraphCache {
             LoadResult r = snap.result();
             long started = System.nanoTime();
             JavaSources sources = new JavaSources(r.root(), r.sourceFiles(), w -> { });
+            sources.settings(new javasqlsearch.core.SettingValues(r.root(), r.allFiles(), w -> { }));
+            sources.beans(r.xmlBeans());
             CallGraph g;
             try {
                 g = CallGraph.build(sources, r.sourceFiles(), r.xmlBeans(), n -> { });
