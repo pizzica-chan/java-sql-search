@@ -1136,7 +1136,10 @@ final class ExprEvaluator {
                         int at = m.getNameAsString().equals("append") ? 0 : m.getArguments().size() - 1;
                         String piece = eval(m.getArguments().get(at), ctx);
                         if (at == 0 && m.getArguments().size() == 3) {
-                            String part = part(piece, m.getArgument(1), m.getArgument(2));
+                            String part = part(piece, m.getArgument(0), m.getArgument(1), m.getArgument(2));
+                            if (part == null && !TRIMMED.matcher(piece).matches()) {
+                                noteChange(m, PART_NOTE);
+                            }
                             piece = part == null ? piece : part;
                         }
                         value = m.getNameAsString().equals("add") && !value.isEmpty() ? value + " " + piece
@@ -1375,18 +1378,32 @@ final class ExprEvaluator {
         int at = first ? 0 : index(m.getArgument(0), name, value);
         // insert(位置, 文字列, 開始, 終了) は、文字列の一部を入れる
         String text = m.getArguments().size() == 2 ? eval(m.getArgument(1), ctx) : m.getArguments().size() == 4
-                ? part(eval(m.getArgument(1), ctx), m.getArgument(2), m.getArgument(3)) : null;
+                ? part(eval(m.getArgument(1), ctx), m.getArgument(1), m.getArgument(2), m.getArgument(3)) : null;
         if (at < 0 || at > value.length() || text == null) {
             unread(m, true);
             return value;
         }
+        if (TABLE_BEFORE.matcher(value.substring(0, at)).find() && TABLE_REST.matcher(value.substring(at)).find()
+                && CLAUSE.matcher(text).matches()) {
+            // そのまま入れると名前が 2 つに分かれて、実在しないテーブルになる
+            while (at < value.length() && Character.isJavaIdentifierPart(value.charAt(at))) {
+                at++;
+            }
+            noteChange(m, SPLIT_NOTE);
+        }
         return value.substring(0, at) + text + value.substring(at);
     }
 
-    /** text の、数で書いた from から to までの部分。決まらなければ null */
-    private static String part(String text, Expression from, Expression to) {
+    /** テーブルの名前の途中で終わる文字列、名前の残りで始まる文字列、前後が名前につながらない句 */
+    private static final java.util.regex.Pattern TABLE_BEFORE = java.util.regex.Pattern.compile(
+            "(?i)\\b(?:from|join|into|update)\\s+[\\w$.]*[\\w$]$");
+    private static final java.util.regex.Pattern TABLE_REST = java.util.regex.Pattern.compile("^[\\w$]");
+    private static final java.util.regex.Pattern CLAUSE = java.util.regex.Pattern.compile("(?s)\\s.*\\w.*");
+
+    /** 文字列 text（式 of の値）の、from から to までの部分。from と to は数か of.length() で、決まらなければ null */
+    private static String part(String text, Expression of, Expression from, Expression to) {
         int start = literal(from);
-        int end = literal(to);
+        int end = to.toString().equals(of + ".length()") ? text.length() : literal(to);
         return start < 0 || end < start || end > text.length() || text.contains("${") ? null : text.substring(start, end);
     }
 
@@ -1428,8 +1445,25 @@ final class ExprEvaluator {
     private final Map<String, Boolean> unread = new java.util.TreeMap<>();
 
     private void unread(Node at, boolean adds) {
+        String place = placeOf(at);
+        unread.merge(place, adds, Boolean::logicalOr);
+    }
+
+    /** 実行する SQL と違うかもしれない読み方をした所。注意の文から、場所（ファイル:行） */
+    private final Map<String, Set<String>> changes = new java.util.TreeMap<>();
+    /** 注意の文の %s には場所が入る */
+    private static final String PART_NOTE = "StringBuilder に、範囲の決まらない文字列の一部を足している所があります（%s）。"
+            + "範囲の外かもしれないテーブルと列も含めています。";
+    private static final String SPLIT_NOTE = "StringBuilder の insert の位置が、テーブルの名前の途中になる所があります（%s）。"
+            + "名前のすぐ後ろに入れた SQL として読んでいます。";
+
+    private void noteChange(Node at, String note) {
+        changes.computeIfAbsent(note, k -> new java.util.TreeSet<>()).add(placeOf(at));
+    }
+
+    private String placeOf(Node at) {
         String file = at.findCompilationUnit().flatMap(u -> sources.locate(u, null)).map(l -> l.file().getFileName() + ":").orElse("");
-        at.getBegin().ifPresent(p -> unread.merge(file + p.line, adds, Boolean::logicalOr));
+        return file + at.getBegin().map(p -> p.line).orElse(0);
     }
 
     /** 前回呼んでから、StringBuilder の中身の変え方を読めなかった所があれば、文の注意に書く文。記録は消す */
@@ -1444,7 +1478,9 @@ final class ExprEvaluator {
             out.add("StringBuilder から、位置の決まらない文字列を消している所があります（" + removes
                     + "）。消した文字列のテーブルと列も含めています。");
         }
+        changes.forEach((note, places) -> out.add(note.formatted(String.join("、", places))));
         unread.clear();
+        changes.clear();
         return out;
     }
 

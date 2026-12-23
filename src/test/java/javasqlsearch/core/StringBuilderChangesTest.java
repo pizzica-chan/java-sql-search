@@ -53,7 +53,7 @@ class StringBuilderChangesTest {
         assertEquals(set(), ids(r, s -> s.id().startsWith("comma@") && s.analysis().failed() > 0));
     }
 
-    /** 名前の途中に入れて構文解析できなくなった側のテーブルも、推定して足す */
+    /** 名前の途中に入れる句は名前の後ろに入れ、構文解析できない側のテーブルは推定する。実在しない名前は出さない */
     @Test
     void guessesTablesOfUnparsedSides() throws Exception {
         write("Q.java", IMPORTS + """
@@ -62,8 +62,17 @@ class StringBuilderChangesTest {
                   void add(StringBuilder sb) { }
                 }
                 class Sub extends Q { void add(StringBuilder sb) { sb.insert(16, " where id in (select id from sub_t)"); } }
+                class Front extends Q { void add(StringBuilder sb) { sb.insert(0, "delete from front_t where x in (select 1 from "); } }
+                class P { JdbcTemplate j;
+                  void broken(boolean f) { String s = "delete from kept"; if (f) s = "delete from failed where x in ("; j.update(s); }
+                  void word() { StringBuilder sb = new StringBuilder("select * from t_x"); sb.insert(16, "user_"); j.queryForList(sb.toString()); }
+                }
                 """);
-        assertEquals(set("ins_t", "ins_", "sub_t"), tables(load(), "go"));
+        LoadResult r = load();
+        assertEquals(set("ins_t", "sub_t", "front_t"), tables(r, "go"));
+        assertEquals(set("kept", "failed"), tables(r, "broken"));
+        assertEquals(set("t_user_x"), tables(r, "word"));
+        assertEquals(set("go"), ids(r, s -> s.notes().stream().anyMatch(n -> n.contains("名前の途中") && n.contains("Q.java:8"))));
     }
 
     @Test
@@ -76,6 +85,8 @@ class StringBuilderChangesTest {
                   void reversed() { StringBuilder sb = new StringBuilder("4t morf eteled"); sb.reverse(); j.update(sb.toString()); }
                   void chained() { StringBuilder sb = new StringBuilder("delete from t5 where"); j.update(sb.delete(14, 20).toString()); }
                   void cast() { StringBuilder sb = new StringBuilder("delete from t6"); ((StringBuilder) sb).append(" where id in (select id from w6)"); j.update(sb.toString()); }
+                  void range(int a, int b) { StringBuilder sb = new StringBuilder("delete from t8"); sb.append(" where id in (select id from w8)", a, b); j.update(sb.toString()); }
+                  void whole() { String s = " where id in (select id from w9)"; StringBuilder sb = new StringBuilder("delete from t9"); sb.append(s, 0, s.length()); j.update(sb.toString()); }
                   void somewhere(int i) { StringBuilder sb = new StringBuilder("delete from t7"); sb.insert(sb.length(), " where 1 = 1 or", 0, i); j.update(sb.toString()); }
                 }
                 """);
@@ -88,6 +99,8 @@ class StringBuilderChangesTest {
         assertEquals(set("t6", "w6"), tables(r, "cast"));
         assertEquals(set("t7"), tables(r, "somewhere"));
         assertEquals(set("somewhere"), noted(r));
+        assertEquals(set("t8", "w8"), tables(r, "range"));
+        assertEquals(set("range"), ids(r, s -> s.notes().stream().anyMatch(n -> n.contains("範囲の決まらない"))));
     }
 
     @Test

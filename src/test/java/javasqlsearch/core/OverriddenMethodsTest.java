@@ -385,6 +385,26 @@ class OverriddenMethodsTest {
         assertEquals(set("S.mixed", "S.go"), callers(r, "f"));
     }
 
+    /**
+     * super.execute() が呼ぶのは、直近の親クラスのメソッド。親クラスが execute をオーバーライドしていれば、Spring の
+     * StoredProcedure の execute は動かない（spring-jdbc 5.3.31 で実行して確かめた）
+     */
+    @Test
+    void doesNotSkipOverriddenExecuteOfParent() throws Exception {
+        write("MyProc.java", """
+                package demo;
+                import java.util.*; import javax.sql.DataSource; import org.springframework.jdbc.object.StoredProcedure;
+                class MyProc extends StoredProcedure { MyProc(DataSource ds) { super(ds, "my_proc"); }
+                  public Map<String, Object> execute(Map<String, Object> m) { return null; } }
+                class ChildProc extends MyProc { ChildProc(DataSource ds) { super(ds); }
+                  void goSuper() { super.execute(new HashMap<>()); }
+                  void goArguments() { super.execute(1, 2); } }
+                class B { DataSource ds; void m() { new MyProc(ds) { void goAnonymous() { super.execute(new HashMap<>()); } }; } }
+                """);
+        assertEquals(set("MyProc.MyProc", "ChildProc.goArguments"), load().statements().stream().flatMap(s -> s.callers().stream())
+                .map(c -> c.method()).filter(m -> !m.equals("B.m")).collect(Collectors.toCollection(TreeSet::new)));
+    }
+
     /** 継承した型が見えない mapper では、get が mapper のメソッドか、リストから取り出すメソッドかを決められない */
     @Test
     void keepsBothMeaningsOfGet() throws Exception {

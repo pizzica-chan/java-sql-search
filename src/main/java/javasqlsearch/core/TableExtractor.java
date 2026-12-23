@@ -25,7 +25,9 @@ public final class TableExtractor {
                     + "|RETURNING)(?![\\p{L}\\p{N}_])|[();]");
     private static final Pattern LEADING_NAME = Pattern.compile("^\\s*(" + NAME + ")");
     private static final Set<String> NOT_TABLES = Set.of(
-            "SELECT", "WITH", "LATERAL", "TABLE", "ONLY", "UNNEST", "DUAL", "NULL", "OUTFILE", "DUMPFILE");
+            "SELECT", "WITH", "LATERAL", "TABLE", "ONLY", "UNNEST", "DUAL", "NULL",
+            // 構文解析できない SQL の FROM の直後に、別の文や句が続くことがある（FROM delete from a）
+            "INSERT", "UPDATE", "DELETE", "FROM", "INTO", "JOIN", "WHERE", "OUTFILE", "DUMPFILE");
 
     private TableExtractor() {
     }
