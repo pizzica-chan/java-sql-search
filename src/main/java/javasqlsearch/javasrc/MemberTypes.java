@@ -80,11 +80,17 @@ final class MemberTypes {
      * @param components レコードの成分の型
      * @param constructors コンストラクターから、ほかのコンストラクターと setSql に渡す引数
      * @param bounds       上限を書いた型変数（&lt;T extends JdbcTemplate&gt; の T）と、その上限の型
+     * @param generics     自分の型変数を使った型を返すメソッド（&lt;T&gt; List&lt;T&gt; all()）
      * @param bounded      上限を書いたメソッドの型変数を返すメソッド。戻り値の型は上限の型にする
      */
     private record Info(List<String> typeParams, Map<String, List<Method>> methods, Map<String, Type> fields,
                         List<Type> components, List<ClassOrInterfaceType> supers, Imports imports,
-                        List<Constructor> constructors, Map<String, Type> bounds, Map<String, List<Method>> bounded) {
+                        List<Constructor> constructors, Map<String, Type> bounds, Map<String, List<Method>> bounded,
+                        Map<String, List<Generic>> generics) {
+    }
+
+    /** @param variables メソッドの型変数の名前 */
+    private record Generic(Method method, List<String> variables) {
     }
 
     /**
@@ -194,6 +200,26 @@ final class MemberTypes {
         return single(findAll(Imports.of(unit), owner, 0, true, info -> args < 0 ? listOf(info.fields().get(name))
                 : java.util.stream.Stream.of(info.bounded(), info.methods()).flatMap(m -> m.getOrDefault(name, List.of()).stream())
                         .filter(m -> m.accepts(args)).map(Method::type).toList()));
+    }
+
+    /**
+     * 自分の型変数を使った型を返すメソッドの、型引数 written を書いて呼んだとき（holder.&lt;UserMapper&gt;all()）の戻り値の型。
+     * そのようなメソッドが無いか、1 つに決まらなければ null
+     */
+    Type genericMethod(CompilationUnit unit, ClassOrInterfaceType owner, String name, int args, List<Type> written) {
+        return single(findAll(Imports.of(unit), owner, 0, info -> {
+            List<Type> out = new ArrayList<>();
+            for (Generic g : info.generics().getOrDefault(name, List.of())) {
+                if (g.method().accepts(args) && g.variables().size() == written.size()) {
+                    Map<String, Type> bound = new HashMap<>();
+                    for (int i = 0; i < written.size(); i++) {
+                        bound.put(g.variables().get(i), written.get(i));
+                    }
+                    Declarations.addDistinct(out, substitute(g.method().type(), bound));
+                }
+            }
+            return out;
+        }));
     }
 
     /** メソッドの宣言の戻り値が、クラスの型変数（T getData()）か */
@@ -624,6 +650,7 @@ final class MemberTypes {
                     p.getNameAsString(), qualify(p.getTypeBound().get(0), imports, own, typeParams)));
         }
         Map<String, List<Method>> bounded = new HashMap<>();
+        Map<String, List<Generic>> generics = new HashMap<>();
         Map<String, List<Method>> methods = new HashMap<>();
         for (MethodDeclaration m : t.getMethods()) {
             m.getTypeParameters().stream().filter(p -> !p.getTypeBound().isEmpty()
@@ -634,8 +661,14 @@ final class MemberTypes {
             // メソッドの型変数を返すメソッドの型は、呼んだ所で決まるので入れない
             List<String> variables = new ArrayList<>(typeParams);
             m.getTypeParameters().forEach(p -> variables.add(p.getNameAsString()));
-            if (m.getType().isVoidType() || m.getTypeParameters().stream()
-                    .anyMatch(p -> mentions(m.getType(), p.getNameAsString()))) {
+            if (m.getType().isVoidType()) {
+                continue;
+            }
+            if (m.getTypeParameters().stream().anyMatch(p -> mentions(m.getType(), p.getNameAsString()))) {
+                generics.computeIfAbsent(m.getNameAsString(), k -> new ArrayList<>()).add(new Generic(
+                        new Method(m.getParameters().size(), m.getParameters().stream().anyMatch(Parameter::isVarArgs),
+                                parameterTypes(m), qualify(m.getType(), imports, own, variables)),
+                        m.getTypeParameters().stream().map(p -> p.getNameAsString()).toList()));
                 continue;
             }
             int params = m.getParameters().size();
@@ -664,7 +697,7 @@ final class MemberTypes {
             }
         }
         return new Info(typeParams, methods, fields, components, supers, imports,
-                t.getConstructors().stream().map(MemberTypes::describe).toList(), bounds, bounded);
+                t.getConstructors().stream().map(MemberTypes::describe).toList(), bounds, bounded, generics);
     }
 
     private static Constructor describe(com.github.javaparser.ast.body.ConstructorDeclaration c) {

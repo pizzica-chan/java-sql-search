@@ -897,14 +897,15 @@ public final class CallerFinder {
         }
         String type = typeOf(scope, at);
         if (type == null || type.isEmpty() || type.equals(VAR_UNKNOWN)) {
-            if ((allIds.contains(method) || commonDefaultNames.contains(method)) && maybeMapper(scope, at)
-                    && !stubbedByMock(at)) {
-                untypedCalls.add(callerAt(at));
-            }
+            noteUntyped(scope, method, at);
             return;
         }
         Set<String> ns = namespaces(unit, typeVariableBound(type, at));
         if (ns.isEmpty()) {
+            // <T> T mapper(String name) の戻り値のように、型変数の名前（T）までしか分からないもの
+            if (type.matches("[A-Z][A-Z0-9]?") && findClass(unit, type) == null) {
+                noteUntyped(scope, method, at);
+            }
             return;
         }
         for (String n : ns) {
@@ -913,6 +914,13 @@ public final class CallerFinder {
             }
         }
         addCaller(unresolved, ns.iterator().next() + "#" + method, callerAt(at));
+    }
+
+    /** 型の決まらない式 scope から、文の id と同じ名前のメソッドを呼んでいれば記録する */
+    private void noteUntyped(Expression scope, String method, Node at) {
+        if ((allIds.contains(method) || commonDefaultNames.contains(method)) && maybeMapper(scope, at) && !stubbedByMock(at)) {
+            untypedCalls.add(callerAt(at));
+        }
     }
 
     /** namespace の型がソースにあるクラスか、の作り置き */

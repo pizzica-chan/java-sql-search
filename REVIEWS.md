@@ -1551,3 +1551,15 @@
   - 確かめる途中で、`new Run(ds, sql).update()` の `sql` を読めないときに、同じクラスのほかの文に印を付けずに結び付けていたと分かり、印を付けるようにした
   - 9 つのプロジェクトでは文、注意、呼び出し元の行が変わらず、読み込みの時間もほぼ同じだった（芋道で 91 秒と 93 秒）
   - 直さないもの: `Registry.<?>bean()` のように型の手がかりが無い呼び出しを読むこと（javac でコンパイルできない書き方で、警告も出ない）。コンストラクターの可変長の引数の何番目が SQL かを決めることと、引数を加工して（`s.trim()` など）渡す形の警告を消すこと
+
+## 2026-12-23 型引数を書いた呼び出しと、型変数の要素の検証への対応（90c41b2 のあと）
+
+- 観点: 外部の検証で見つかった漏れ 2 件が今のコードにも当てはまるか。同じ原因の漏れが、呼び出しの木とほかの書き方に無いか
+- 範囲: `Declarations`、`MemberTypes`、`CallerFinder`。`CallGraph` と `${...}` の値は、結果だけを確かめた。mapper の受け取り方を 39 種類、型変数で宣言した `SqlUpdate`、`JdbcTemplate`、`EntityManager` の使い方を 25 種類書いて読んだ。samples、ruoyi-vue-plus、芋道、CiteSeerX など 9 つのプロジェクトで、直す前と結果を比べた。画面は変えていないので対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 2 件とも当てはまったので直した（`WrittenTypeArgumentsTest`）
+  - `Registry.<UserMapper>bean().clear("w_tbl")` の呼び出しが、呼び出し元、呼び出しの木、`${...}` の値のどれにも出なかった。`Registry` の宣言が見えると、戻り値の型が `T` と決まったものとして扱い、警告も出していなかった。型変数を書いた型に置き換え、`T` までしか分からない式は、型の決まらない式として警告に出す
+  - `<T extends SqlUpdate> void run(T... ts)` の `ts[0].update()` のように、型変数の配列、可変長の引数、リストから取り出した要素で実行する文が、呼び出し元に出なかった。`JdbcTemplate` と `EntityManager` では、文も出なかった
+  - 確かめる途中で、`<T extends UserMapper> T bean()` と `Box<?>` の `get()` のように、上限の型から決まる mapper も漏れると分かり、一緒に直した
+  - 9 つのプロジェクトでは文、注意、呼び出し元の行、警告が変わらず、読み込みの時間もほぼ同じだった（芋道で 93 秒と 99 秒）
+  - 直さないもの: `ctx.getBeanProvider(UserMapper.class).getObject()` や `Optional.of(ctx.getBean(UserMapper.class)).get()` から、変数に入れずに呼ぶ mapper。型の決まらない式として警告に出る

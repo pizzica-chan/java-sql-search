@@ -305,10 +305,13 @@ final class Declarations {
         String name = type;
         for (Node n = at; n != null; n = n.getParentNode().orElse(null)) {
             if (n instanceof com.github.javaparser.ast.nodeTypes.NodeWithTypeParameters<?> p) {
-                for (com.github.javaparser.ast.type.TypeParameter t : p.getTypeParameters()) {
-                    if (t.getNameAsString().equals(name) && !t.getTypeBound().isEmpty()) {
-                        name = typeName(t.getTypeBound().get(0));
-                    }
+                // <J extends JdbcTemplate, K extends J> の K は、J をたどって JdbcTemplate にする
+                String again = name;
+                for (int i = 0; i < p.getTypeParameters().size() && again != null; i++) {
+                    String now = again;
+                    again = p.getTypeParameters().stream().filter(t -> t.getNameAsString().equals(now)
+                            && !t.getTypeBound().isEmpty()).map(t -> typeName(t.getTypeBound().get(0))).findFirst().orElse(null);
+                    name = again == null ? name : again;
                 }
             }
         }
@@ -975,7 +978,12 @@ final class Declarations {
      * 成分から決める。分からなければ null
      */
     private Type exprType(Expression e) {
-        return remember(e, exprTypes, this::decideExprType);
+        return remember(e, exprTypes, receiverTypes.isEmpty() ? this::decideExprType : x -> {
+            // <T extends SqlUpdate> void run(T... ts) の ts[0] は T になるので、上限の型にする
+            Type t = decideExprType(x);
+            String bound = t instanceof ClassOrInterfaceType c && c.getTypeArguments().isEmpty() ? bound(x, typeName(t)) : null;
+            return bound == null ? t : new ClassOrInterfaceType(null, bound);
+        });
     }
 
     private Type decideExprType(Expression e) {
@@ -1019,7 +1027,7 @@ final class Declarations {
             ClassOrInterfaceType owner = members == null ? null : ownerType(f.getScope());
             Type t = owner == null ? null : f.findCompilationUnit()
                     .map(u -> members.field(u, owner, f.getNameAsString())).orElse(null);
-            return receiverTypes.isEmpty() || t != null && !isOpen(t) ? t
+            return members == null || t != null && !isOpen(t) ? t
                     : orElse(upperBound(f, f.getScope(), f.getNameAsString(), -1), t);
         }
         return declaredTypeNode(e);
@@ -1412,6 +1420,85 @@ final class Declarations {
      * 引数の数の同じオーバーロードは渡した値の型で絞り、それでも違う型が残れば、すべて返す
      */
     private List<Type> memberTypes(MethodCallExpr m) {
+        Type written = m.getTypeArguments().isEmpty() ? null : writtenReturnType(m);
+        if (written != null) {
+            return List.of(written);
+        }
+        List<Type> declared = declaredReturnTypes(m);
+        Type bound = declared.stream().allMatch(Declarations::isOpen) ? boundReturnType(m) : null;
+        return bound != null ? List.of(bound) : declared;
+    }
+
+    /** &lt;T extends UserMapper&gt; T bean() のように、型を決めるものを渡さない呼び出しの、戻り値の型変数の上限の型。違えば null */
+    private Type boundReturnType(MethodCallExpr m) {
+        return members == null || !receiverTypes.isEmpty() || !passedNothing(m) ? null
+                : upperBound(m, m.getScope().orElse(null), m.getNameAsString(), m.getArguments().size());
+    }
+
+    /** 型引数を書いても、その型をそのまま返さないメソッド（stream.&lt;UserMapper&gt;map(...) など） */
+    private static final Set<String> NOT_RETURNING = Set.of("map", "flatMap", "collect", "empty", "emptyList", "emptySet",
+            "emptyMap", "of", "ofNullable", "asList", "thenApply", "thenCompose");
+
+    /**
+     * 型引数を書いて呼んだメソッド（Registry.&lt;UserMapper&gt;bean()）の戻り値の型。宣言が読み込んだフォルダにあれば、宣言の
+     * 型変数を書いた型に置き換える。宣言が見えなければ、書いた型を返すものとする（2 つ以上書いていれば最後の型）。
+     * 型引数の関係しない戻り値か、分からなければ null
+     */
+    private Type writtenReturnType(MethodCallExpr m) {
+        CompilationUnit unit = members == null ? null : m.findCompilationUnit().orElse(null);
+        List<Type> written = m.getTypeArguments().get().stream().map(Declarations::upper).toList();
+        if (unit == null || written.isEmpty() || written.stream().anyMatch(Declarations::isOpen)) {
+            return null;
+        }
+        Expression scope = m.getScope().orElse(null);
+        List<ClassOrInterfaceType> owners = new ArrayList<>();
+        if (scope == null || scope instanceof ThisExpr || scope.isSuperExpr()) {
+            for (Node n = m; n != null; n = n.getParentNode().orElse(null)) {
+                if (n instanceof TypeDeclaration<?> t) {
+                    owners.add(new ClassOrInterfaceType(null, t.getNameAsString()));
+                }
+            }
+        } else if (ownerType(scope) != null) {
+            owners.add(ownerType(scope));
+        }
+        for (ClassOrInterfaceType o : owners) {
+            Type t = members.genericMethod(unit, o, m.getNameAsString(), m.getArguments().size(), written);
+            if (t != null) {
+                return t;
+            }
+        }
+        if (NOT_RETURNING.contains(m.getNameAsString()) || !declaredReturnTypes(m).isEmpty()) {
+            return null;
+        }
+        Type last = written.get(written.size() - 1);
+        String holder = holderOf(m, last, unit);
+        if (holder != null) {
+            return holder(holder, last);
+        }
+        // 2 つ以上書いた型から SQL を実行する型を選ぶのは passedType
+        return receiverTypes.isEmpty() ? last : null;
+    }
+
+    /** 宣言の見えない m の戻り値を、type に無いメソッド get や forEach の相手にしているときの、入れ物の型。入れ物でなければ null */
+    private String holderOf(MethodCallExpr m, Type type, CompilationUnit unit) {
+        Node parent = m.getParentNode().orElse(null);
+        if (parent instanceof ForEachStmt fe && fe.getIterable() == m) {
+            return type instanceof ArrayType ? null : "List";
+        }
+        if (!(type instanceof ClassOrInterfaceType c) || !(parent instanceof MethodCallExpr call)
+                || call.getScope().orElse(null) != m || !members.methods(unit, c, call.getNameAsString(),
+                        call.getArguments().size(), () -> argumentTypes(call)).isEmpty()) {
+            return null;
+        }
+        return switch (call.getNameAsString()) {
+            case "get" -> !typeArguments(c).isEmpty() ? null : call.getArguments().isEmpty() ? "Optional" : "List";
+            case "orElse", "orElseGet", "orElseThrow", "ifPresent" -> "Optional";
+            case "forEach", "stream", "iterator" -> typeArguments(c).isEmpty() ? "List" : null;
+            default -> null;
+        };
+    }
+
+    private List<Type> declaredReturnTypes(MethodCallExpr m) {
         List<TypeDeclaration<?>> owners = new ArrayList<>();
         ClassOrInterfaceType called = null;
         Expression scope = m.getScope().orElse(null);
@@ -1536,6 +1623,13 @@ final class Declarations {
      * クラスの get()）の、決まった型の名前。宣言した型と同じか、分からなければ null
      */
     String genericReturnType(MethodCallExpr m) {
+        // Registry.<UserMapper>bean() のように、型引数を書いた呼び出し
+        if (m.getTypeArguments().isPresent() && writtenReturnType(m) instanceof ClassOrInterfaceType written) {
+            return typeName(written);
+        }
+        if (members != null && declaredReturnTypes(m).stream().allMatch(Declarations::isOpen) && boundReturnType(m) instanceof ClassOrInterfaceType bound) {
+            return typeName(bound);
+        }
         if (members == null || m.getScope().isEmpty() || m.getScope().get() instanceof ThisExpr) {
             return null;
         }
