@@ -7,6 +7,7 @@ import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
@@ -17,7 +18,11 @@ import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * enum の定数の final のフィールドに入る値を書いた式を探す。Sort.NAME.column と、フィールドを返すだけのメソッド
@@ -68,16 +73,53 @@ final class EnumFields {
         return null;
     }
 
-    private static String lombokGetterField(EnumDeclaration en, String method) {
+    /** 型かフィールドに Lombok の @Getter（型には @Data、@Value も）を付けて作られる、メソッド method が返すフィールド。無ければ null */
+    static String lombokGetterField(TypeDeclaration<?> en, String method) {
         if (method.length() <= 3 || !method.startsWith("get") || !Character.isUpperCase(method.charAt(3))) {
             return null;
         }
         String field = Character.toLowerCase(method.charAt(3)) + method.substring(4);
-        boolean onType = en.getAnnotations().stream().anyMatch(EnumFields::isLombokGetter);
+        boolean onType = en.getAnnotations().stream().anyMatch(a -> isLombokGetter(a)
+                || Set.of("Data", "Value", "lombok.Data", "lombok.Value").contains(a.getNameAsString())
+                        && en.findCompilationUnit().filter(EnumFields::importsLombok).isPresent());
         boolean onField = en.getFields().stream().anyMatch(fd -> fd.getVariables().stream()
                 .anyMatch(v -> v.getNameAsString().equals(field))
                 && fd.getAnnotations().stream().anyMatch(EnumFields::isLombokGetter));
         return onType || onField ? field : null;
+    }
+
+    /**
+     * コンストラクターを Lombok が作る型で、フィールド field に入る引数の番号。count は渡した値の数。
+     * 引数の並びが決まらなければ -1
+     */
+    static int lombokArgument(TypeDeclaration<?> type, String field, int count) {
+        Set<String> names = new HashSet<>();
+        type.getAnnotations().forEach(a -> names.add(a.getNameAsString().replaceFirst("^lombok\\.", "")));
+        if (names.stream().noneMatch(Set.of("AllArgsConstructor", "RequiredArgsConstructor", "Data", "Value")::contains)) {
+            return -1;
+        }
+        List<String> all = new ArrayList<>();
+        List<String> required = new ArrayList<>();
+        for (FieldDeclaration fd : type.getFields()) {
+            boolean isFinal = fd.hasModifier(Modifier.Keyword.FINAL) || names.contains("Value");
+            boolean nonNull = fd.getAnnotations().stream().anyMatch(a -> a.getNameAsString().endsWith("NonNull"));
+            for (VariableDeclarator v : fd.getVariables()) {
+                if (fd.isStatic() || isFinal && v.getInitializer().isPresent()) {
+                    continue;
+                }
+                all.add(v.getNameAsString());
+                if (isFinal || nonNull && v.getInitializer().isEmpty()) {
+                    required.add(v.getNameAsString());
+                }
+            }
+        }
+        List<String> params = names.contains("AllArgsConstructor") || names.contains("Value") ? all : required;
+        return params.size() == count ? params.indexOf(field) : -1;
+    }
+
+    private static boolean importsLombok(com.github.javaparser.ast.CompilationUnit unit) {
+        Imports imports = Imports.of(unit);
+        return Stream.concat(imports.singles().stream(), imports.stars().stream()).anyMatch(i -> i.startsWith("lombok"));
     }
 
     private static boolean isLombokGetter(AnnotationExpr a) {

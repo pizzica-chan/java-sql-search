@@ -151,7 +151,7 @@ public final class SqlAnalyzer {
         Map<String, String> writes = TableExtractor.writeTargets(fallback);
         Set<String> withNames = TableExtractor.withNames(fallback);
         boolean first = true;
-        for (String name : TableExtractor.extract(fallback).split(",\\s*")) {
+        for (String name : TableExtractor.extract(fallback).split(",\\s*(?![^{}]*\\})")) {
             String upper = name.toUpperCase(Locale.ROOT);
             if (name.isEmpty() || isDummyTable(name) || withNames.contains(upper)) {
                 continue;

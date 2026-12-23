@@ -192,10 +192,10 @@ public final class JdbcQueryReader {
             }
             for (com.github.javaparser.ast.expr.MethodReferenceExpr ref
                     : unit.get().findAll(com.github.javaparser.ast.expr.MethodReferenceExpr.class)) {
-                // sqls.forEach(jdbcTemplate::execute) のように、メソッド参照に渡る SQL は読まない
+                // sqls.forEach(jdbcTemplate::execute) のほかは、メソッド参照に渡る SQL を読まない
                 boolean reference;
                 try {
-                    reference = sqlReference(ref);
+                    reference = sqlReference(ref) && !readReference(file, lines, unit.get(), ref, out, unreadable);
                 } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     reference = true;
                 }
@@ -497,6 +497,24 @@ public final class JdbcQueryReader {
         return members.inheritedKind(node, types);
     }
 
+    /** リストの要素を 1 つずつ渡すメソッド参照 ref（sqls.forEach(jdbcTemplate::execute)）なら、その SQL を読んで true を返す */
+    private boolean readReference(Path file, String[] lines, CompilationUnit unit,
+                                  com.github.javaparser.ast.expr.MethodReferenceExpr ref, List<ResolvedStatement> out,
+                                  List<String> unreadable) {
+        if (!(ref.getParentNode().orElse(null) instanceof MethodCallExpr each) || each.getScope().isEmpty()
+                || !HeldValues.EACH.contains(each.getNameAsString())) {
+            return false;
+        }
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, ref.findAncestor(TypeDeclaration.class).orElse(null),
+                ExprEvaluator.callableOf(ref));
+        Expression list = each.getScope().get();
+        String owner = (SPRING_METHODS.contains(ref.getIdentifier()) && SPRING_TYPES.contains(scopeType(ref.getScope()))
+                ? "JdbcTemplate の " : "JDBC の ") + ref.getIdentifier();
+        readSql(file, lines, unit, ref, owner, bound -> evaluator.anyItem(list, ctx, bound).trim(), "", false, null, out,
+                unreadable);
+        return true;
+    }
+
     /** SQL を受け取るメソッドのメソッド参照（jdbcTemplate::execute、connection::prepareStatement）か */
     private boolean sqlReference(com.github.javaparser.ast.expr.MethodReferenceExpr ref) {
         String name = ref.getIdentifier();
@@ -643,10 +661,6 @@ public final class JdbcQueryReader {
     }
 
     /**
-     * 型を書かないラムダの引数を、JdbcTemplate のメソッドに渡したコールバックの Connection とする
-     * （jdbcTemplate.update(con -&gt; con.prepareStatement(sql, ...), keyHolder) の con）。違えば null
-     */
-    /**
      * var で宣言したローカル変数 name の初期値が、Connection か Statement を返す呼び出し（var c = ds.getConnection()）なら、
      * その型の単純名。違えば null
      */
@@ -661,6 +675,10 @@ public final class JdbcQueryReader {
                 .orElse(null);
     }
 
+    /**
+     * 型を書かないラムダの引数を、JdbcTemplate のメソッドに渡したコールバックの Connection とする
+     * （jdbcTemplate.update(con -&gt; con.prepareStatement(sql, ...), keyHolder) の con）。違えば null
+     */
     private String connectionOfCallback(Node at, String name) {
         Optional<LambdaExpr> lambda = at.findAncestor(LambdaExpr.class);
         while (lambda.isPresent()) {
@@ -883,8 +901,9 @@ public final class JdbcQueryReader {
         }
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, call.findAncestor(TypeDeclaration.class).orElse(null),
                 ExprEvaluator.callableOf(call));
-        readSql(file, lines, unit, call, owner, bound -> evaluator.evalBound(arg, ctx, bound).trim(), idSuffix, procedure,
-                null, out, unreadable);
+        boolean batch = call instanceof MethodCallExpr m && m.getNameAsString().equals("batchUpdate") && m.getArguments().size() == 1;
+        readSql(file, lines, unit, call, owner, bound -> (batch ? evaluator.anyElement(arg, ctx, bound)
+                : evaluator.evalBound(arg, ctx, bound)).trim(), idSuffix, procedure, null, out, unreadable);
     }
 
     /** 条件演算子や if で分かれる SQL の一部が、引数で受け取った SQL か、値の分からない SQL のときの注意 */
@@ -926,6 +945,10 @@ public final class JdbcQueryReader {
         if (!guessed && values.stream().allMatch(v -> SESSION_WORD.matcher(v).find())) {
             // SET search_path TO public や COMMIT のような、テーブルを使わない文
             return;
+        }
+        if (values.stream().anyMatch(v -> SQL_WORD.matcher(v).find())) {
+            // String sql = "" や null のまま実行する側は無い
+            values.removeIf(v -> v.isEmpty() || v.equals("null"));
         }
         List<String> unknown = values.stream().filter(v -> !SQL_WORD.matcher(v).find()).toList();
         boolean waits = !unknown.isEmpty() && passed.add(file, call, sql, unknown, new By(owner, procedure));

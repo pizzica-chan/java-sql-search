@@ -1702,3 +1702,20 @@
   - `@Value` を付けたレコードの成分を `props.sql()` で読む形、ほかのクラスのメソッドが引数に足して返す SQL、コメントで始まる `insert`、`find: &find |` の形の YAML を読む
   - テストで `verify(connection).prepareStatement("...")` と書いて呼び出しを確かめるだけの所を、実行する文にしていた。芋道で 3 件
   - 直さないもの: SQL の定数を別のファイルに書き、型の分からない相手の `execute` に渡すファイル。JDBC の言葉も SQL も出てこないので、読むファイルの選び方で外れる。`execute` を書いたファイルをすべて構文解析すると、読み込みが遅くなる
+
+## 2026-12-24 警告にだけ出ていた SQL の書き方（27d2407 のあと）
+
+- 観点: 値が分からない SQL として警告に出るだけで、テーブルを読めていなかった書き方。Map や enum に並べた SQL、リストの要素ごとの実行、可変長の引数、ループで 1 つずつ足す SQL
+- 範囲: `ExprEvaluator`、新しい `HeldValues` と `Loops`、`FieldValues`、`EnumFields`、`PassedSql`、`JdbcQueryReader`。Fineract、ThingsBoard、芋道、OpenMRS、Roller、Openfire、JForum、Spring Batch、Broadleaf、y3、petclinic、shopizer で、直す前と結果を比べた。画面は変えていないので対象外
+- モデル: Claude（エフォート: 不明）
+- 結果: 次のものを直した（`HeldValuesTest`）
+  - `SQLS.get(key)`、`map.forEach((k, v) -> ...)`、`Properties`、`ImmutableMap.builder()`、`Optional.orElse(...)`、`Supplier.get()`、`it.next()`、`queue.poll()` で取り出す SQL を読む
+  - どの定数か分からない enum の変数の `q.sql`、`q.getSql()`、オーバーライドしたメソッド、`name()` を、すべての定数について読む。引数の数の同じコンストラクターは型で選ぶ
+  - `sqls.forEach(sql -> j.update(sql))`、`sqls.forEach(j::update)`、配列の変数を渡す `batchUpdate(sqls)`、リストか可変長の引数で受け取って実行するメソッドを読む
+  - ループで足す文字列を要素の数だけつなぐ。2 回めから「,」や AND を足す条件も見るので、`select a, , from t` のような構文解析できない SQL にならない。Fineract では、構文解析できない文が 24 件から 20 件に減った
+  - `replaceAll`、`MessageFormat.format`、`substring`、`repeat`、`Collections.nCopies`、続けて書いた `StringJoiner` の `add` を読む
+  - `String sql = ""` で始めて、あとで別の SQL を入れる文に、値の分からない文字列を渡すという注意を付けていた
+  - 構文解析できない文で、`${f(a, b)}` の「,」の前と後ろを別のテーブルにしていた
+  - ThingsBoard では、テーブルの分からない文が 111 件から 105 件に減った。芋道、Openfire、JForum、Spring Batch、Broadleaf、y3、petclinic、shopizer のテーブルは変わらなかった
+  - 読む分かれ道が増えたので、大きいプロジェクトの読み込みは長くなった（同時に動かして比べると、ThingsBoard で 76 秒から 95 秒、Fineract で 66 秒から 90 秒）
+  - 直さないもの: SQL を書いたファイルを読んで実行するもの、2 次元の配列の要素、変えられるリストのフィールドに入れた SQL、`Pair` の値。値の分からない SQL として警告か注意に出る

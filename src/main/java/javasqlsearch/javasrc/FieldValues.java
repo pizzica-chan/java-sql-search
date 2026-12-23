@@ -5,6 +5,7 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
+import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
@@ -41,8 +42,15 @@ final class FieldValues {
      * メソッドを呼んだ、ほかのオブジェクト
      *
      * @param arguments {@code new Mapper("users")} で渡した値。どこで作ったか分からなければ null
+     * @param written   渡した値を書いた式。引数の数の同じコンストラクターから選ぶのに使う
+     * @param constant  enum の定数なら、その宣言。違えば null
      */
-    record Instance(JavaSources.TypeLocation type, Supplier<List<String>> arguments) {
+    record Instance(JavaSources.TypeLocation type, Supplier<List<String>> arguments, List<Expression> written,
+                    EnumConstantDeclaration constant) {
+        /** どこで作ったか分からないオブジェクト */
+        Instance(JavaSources.TypeLocation type) {
+            this(type, null, List.of(), null);
+        }
     }
 
     /** フィールドの値を変える、メソッド、コンストラクター、初期化子 */
@@ -198,6 +206,10 @@ final class FieldValues {
         boolean first = built || v.getInitializer().filter(i -> methods.isEmpty() || !blank(i)).isPresent();
         int count = methods.size() + (first ? 1 : 0);
         if (count == 0) {
+            Optional<String> passed = lombokArgument(v, chain);
+            if (passed.isPresent()) {
+                return passed;
+            }
             return v.getInitializer().isPresent() ? constructed(v, name, chain, null) : Optional.empty();
         }
         int side = evaluator.side(v, name + " from", count);
@@ -209,6 +221,17 @@ final class FieldValues {
         }
         Writer w = methods.get(side - (first ? 1 : 0));
         return Optional.of(after(name, chain.get(0), w, constructed(v, name, chain, null).orElse(""), Map.of()));
+    }
+
+    /** コンストラクターを Lombok の @AllArgsConstructor などが作るクラスの、フィールド v に new で渡した値 */
+    private Optional<String> lombokArgument(VariableDeclarator v, List<JavaSources.TypeLocation> chain) {
+        if (self == null || self.arguments() == null || self.type().type() != chain.get(0).type() || chain.size() > 1
+                || !self.type().type().getConstructors().isEmpty()) {
+            return Optional.empty();
+        }
+        List<String> values = self.arguments().get();
+        int index = EnumFields.lombokArgument(self.type().type(), v.getNameAsString(), values.size());
+        return index < 0 ? Optional.empty() : known(values.get(index));
     }
 
     /** 変えるメソッドのうち、同じクラスの変えるメソッドから呼ぶ private のもの。呼ぶ側で、引数の値を入れて読む */
@@ -271,7 +294,7 @@ final class FieldValues {
         ExplicitConstructorInvocationStmt call = invocation(step.constructor());
         String out = null;
         if (call != null && call.isThis() && depth < 5) {
-            ConstructorDeclaration other = matching(owner, call.getArguments().size());
+            ConstructorDeclaration other = first(matching(owner, call.getArguments()));
             if (other != null) {
                 out = run(name, chain, owner, new Step(other, bind(other, arguments(call, owner, step))), value, depth + 1);
             }
@@ -303,17 +326,14 @@ final class FieldValues {
             return null;
         }
         return found.stream().filter(w -> w.member() instanceof MethodDeclaration d
-                && d.getNameAsString().equals(m.getNameAsString()) && d.getParameters().size() == m.getArguments().size()
-                && d.getParameters().stream().noneMatch(p -> p.isVarArgs())).findFirst().orElse(null);
+                && d.getNameAsString().equals(m.getNameAsString()) && MemberTypes.accepts(d, m.getArguments().size())).findFirst().orElse(null);
     }
 
     /** フィールドを変えるメソッドの呼び出し m のあとの値 */
     String afterCall(MethodCallExpr m, String name, String before, ExprEvaluator.Ctx ctx) {
         Writer w = writer(m, name);
         Map<String, String> bound = new HashMap<>();
-        for (int i = 0; i < m.getArguments().size(); i++) {
-            bound.put(((MethodDeclaration) w.member()).getParameter(i).getNameAsString(), evaluator.eval(m.getArgument(i), ctx));
-        }
+        evaluator.bind(((MethodDeclaration) w.member()).getParameters(), m.getArguments(), ctx, null, bound);
         return after(name, ctx.receiver(), w, before, bound);
     }
 
@@ -433,7 +453,7 @@ final class FieldValues {
         List<String> passed = self != null && self.arguments() != null && self.type().type() == first.type()
                 ? self.arguments().get() : null;
         List<ConstructorDeclaration> possible = passed != null
-                ? all.stream().filter(c -> c.getParameters().size() == passed.size()).toList()
+                ? matching(first, self.written())
                 : all.stream().filter(c -> !c.isPrivate() || all.size() == 1 || !delegated(c, all)).toList();
         ConstructorDeclaration chosen = possible.isEmpty() ? null
                 : possible.get(evaluator.side(first.type(), "constructor", possible.size()));
@@ -444,6 +464,7 @@ final class FieldValues {
         out.add(step);
         for (int i = 1; i < chain.size(); i++) {
             List<String> args = List.of();
+            List<Expression> written = List.of();
             Step from = step;
             for (int depth = 0; from != null && depth < 5; depth++) {
                 ExplicitConstructorInvocationStmt call = invocation(from.constructor());
@@ -452,13 +473,14 @@ final class FieldValues {
                 }
                 args = arguments(call, chain.get(i - 1), from);
                 if (!call.isThis()) {
+                    written = call.getArguments();
                     break;
                 }
-                ConstructorDeclaration other = matching(chain.get(i - 1), args.size());
+                ConstructorDeclaration other = first(matching(chain.get(i - 1), call.getArguments()));
                 from = other == null ? null : new Step(other, bind(other, args));
                 args = List.of();
             }
-            ConstructorDeclaration parent = matching(chain.get(i), args.size());
+            ConstructorDeclaration parent = first(matching(chain.get(i), written));
             step = parent == null ? null : new Step(parent, bind(parent, args));
             out.add(step);
         }
@@ -471,8 +493,15 @@ final class FieldValues {
                 && s.getArguments().size() == c.getParameters().size());
     }
 
-    private static ConstructorDeclaration matching(JavaSources.TypeLocation type, int count) {
-        return type.type().getConstructors().stream().filter(c -> c.getParameters().size() == count).findFirst().orElse(null);
+    /** args を渡して呼ぶコンストラクター。引数の型で決まらなければ、2 つ以上になる */
+    private static List<ConstructorDeclaration> matching(JavaSources.TypeLocation type, List<Expression> args) {
+        List<ConstructorDeclaration> same = type.type().getConstructors().stream()
+                .filter(c -> c.getParameters().size() == args.size()).toList();
+        return same.size() < 2 ? same : Overloads.choose(same, MemberTypes::parameterTypes, new Declarations().argumentTypes(args));
+    }
+
+    private static ConstructorDeclaration first(List<ConstructorDeclaration> found) {
+        return found.isEmpty() ? null : found.get(0);
     }
 
     /** コンストラクターの始まりに書いた this(...) か super(...)。無ければ null */

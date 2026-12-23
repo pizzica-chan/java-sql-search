@@ -1612,8 +1612,13 @@ final class Declarations {
 
     /** 渡した値の型の単純名。分からない値は null */
     List<String> argumentTypes(MethodCallExpr m) {
+        return argumentTypes(m.getArguments());
+    }
+
+    /** 引数に渡した式の型の単純名。分からなければ null */
+    List<String> argumentTypes(List<Expression> args) {
         List<String> out = new ArrayList<>();
-        for (Expression a : m.getArguments()) {
+        for (Expression a : args) {
             out.add(a instanceof com.github.javaparser.ast.expr.StringLiteralExpr
                     || a instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr ? "String"
                     : a instanceof com.github.javaparser.ast.expr.IntegerLiteralExpr ? "int"

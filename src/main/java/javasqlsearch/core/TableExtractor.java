@@ -46,7 +46,7 @@ public final class TableExtractor {
                 String rest = sql.substring(m.end());
                 Matcher end = FROM_LIST_END.matcher(rest);
                 String list = end.find() ? rest.substring(0, end.start()) : rest;
-                String[] items = list.split(",");
+                String[] items = list.split(",(?![^{}]*\\})");
                 for (int i = 1; i < items.length; i++) {
                     Matcher n = LEADING_NAME.matcher(items[i]);
                     if (n.find()) {

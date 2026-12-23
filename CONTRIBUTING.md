@@ -23,6 +23,9 @@
 | フィールドに入れて、あとで呼ぶ関数（ラムダ、メソッド参照、無名クラス）が、どのフィールドかどのメソッドの引数に入るか | `javasrc.Callbacks`。引数からフィールドへのつながりは `CallGraph.resolveFunctions` がたどる |
 | 数と文字のリテラルを文字列につないだときの形（`10L` は `10`、`1e3` は `1000.0`） | `javasrc.Numbers`。`${...}` の値と、アノテーションと Provider の SQL の両方から使う |
 | 要素を並べて書いたリストと配列（`List.of(...)`、`new String[] {...}`、フィールドに入れたもの）の要素と、あとから要素を変えるかの判定 | `javasrc.Elements`。`${...}` の値と Provider の SQL の両方から使う |
+| Map、リスト、キュー、`Optional`、`Supplier` から取り出す文字列の値（`SQLS.get(key)`、`sqls.forEach(sql -> ...)` のラムダの引数、`orElse`） | `javasrc.HeldValues`。どれを取り出すか決まらなければ、入れた値のすべてを分かれ道の側にする |
+| ループの何回めかと、変数が空かで決まる条件（`if (i > 0)`、`if (!first)`、`if (it.hasNext())`、`if (sb.length() > 0)`） | `javasrc.Loops`。要素の数だけ繰り返すのは `ExprEvaluator.eachTime`。決まらない条件は通るものとして読む |
+| メソッドの引数に渡した値（可変長の引数、リストと配列の要素を含む） | `javasrc.ExprEvaluator.bind`。引数の番号と渡した値の番号は、可変長の引数があると一致しないので、`getParameter(i)` を直接使わない |
 | `String.format` と `formatted` の書式（`%1$s`、`%-5s`、はじめの引数の `Locale`） | `javasrc.Formats`。`${...}` の値、Provider の SQL、文の id のどれからも使う |
 | enum の定数のフィールドに入る値を書いた式（`Sort.NAME.column`、`Sort.NAME.getColumn()`） | `javasrc.EnumFields`。`${...}` の値と Provider の SQL の両方から使う |
 | 継承するだけで文を作るライブラリ（MyBatis-Plus など） | `javasrc.Library`。ライブラリを足すときは 1 行足す |
@@ -40,7 +43,7 @@
 | `JdbcTemplate` のほかの、SQL の文字列を受け取るライブラリの型とメソッド（`SqlUpdate`、`QueryRunner` など） | `javasrc.SqlReceivers` |
 | `SqlUpdate` や `StoredProcedure` などの、文を実行するメソッド（`update`、`execute` など）と、それを呼ぶ所がどの文のオブジェクトを使うか | `javasrc.SqlObjectCalls` |
 | 自分のクラスのメソッドの呼び出しで、子クラスがオーバーライドしたメソッドのうち実行時に動くかもしれないもの | SQL の文字列を返すメソッドと、SQL を足すメソッドは `javasrc.ExprEvaluator.withOverriders`（this のクラスが決まっている Provider では使わない）。`SqlUpdate` などを返すメソッドは `javasrc.SqlObjectCalls.makersOf`。どちらも、メソッドがオーバーライドかどうか（引数の型、package-private、ローカルクラス、無名クラス、enum の定数）は `javasrc.Overrides` で判定し、子クラスのファイルは `javasrc.Inheritors.subclassFiles` で探す |
-| 宣言のあとで値の変わる、String と StringBuilder のフィールドの値（ほかのメソッドとコンストラクターで入れる値、`super(...)` と `this(...)` と `new` で渡す引数） | `javasrc.FieldValues`。値を変える式かどうかは `ExprEvaluator.changes` で決め、フィールドは `this.x` の形の名前で、同じ名前のローカル変数と分ける。ほかのオブジェクトのメソッドの呼び出しは `ExprEvaluator.ofInstance` で読む。時間がかかるので、`readInstances` を呼んだ読み取り（JDBC、JPA、Provider）だけで使う |
+| 宣言のあとで値の変わる、String と StringBuilder のフィールドの値（ほかのメソッドとコンストラクターで入れる値、`super(...)` と `this(...)` と `new` で渡す引数） | `javasrc.FieldValues`。同じ引数の数のコンストラクターは `Overloads` で絞る。値を変える式かどうかは `ExprEvaluator.changes` で決め、フィールドは `this.x` の形の名前で、同じ名前のローカル変数と分ける。ほかのオブジェクトのメソッドの呼び出しは `ExprEvaluator.ofInstance` で読む。時間がかかるので、`readInstances` を呼んだ読み取り（JDBC、JPA、Provider）だけで使う |
 | `StringBuilder` の途中を書き換える位置（`sb.insert(sb.indexOf("where"), ...)` など）と、中身を読めない書き方で変えている所 | `javasrc.ExprEvaluator` の `index` と `unread`。ほかの変数やメソッドに渡して中身を変えるかは `leaks`、フィールドは `noteUnreadField` で調べる。消す書き換えを足すときは、消さない側も読むように `loses` と `mayNotRun` の判定を通す。読めなかった所は `takeUnread` で受け取って文の注意に足す。注意の始まりの文は `model.SqlStatement.UNREAD_BUILDER_NOTE` で、`search.Unread` もこれを使う |
 | 引数で受け取った SQL を `super(ds, sql)` で親クラスに渡すコンストラクターの、SQL の引数の番号（引数の数の同じコンストラクターが 2 つ以上あれば、2 つ以上になる） | `javasrc.MemberTypes.sqlParameters` |
 | データベースを使うが、SQL を読まないライブラリ（jOOQ、Doma など） | `javasrc.UnreadLibrary`。ライブラリを足すときは 1 行足し、読めるようにしたら消す |

@@ -139,8 +139,8 @@ final class PassedSql {
     private boolean add(Path file, Node call, Value sql, List<String> values, Object by, Part part) {
         for (MethodDeclaration m = call.findAncestor(MethodDeclaration.class).orElse(null); m != null;
                 m = m.findAncestor(MethodDeclaration.class).orElse(null)) {
-            boolean passed = m.getParameters().stream().filter(p -> !p.isVarArgs()
-                            && TEXT_TYPES.contains(MemberTypes.simpleName(p.getType())))
+            boolean passed = m.getParameters().stream().filter(p -> ExprEvaluator.holdsTexts(p)
+                            || TEXT_TYPES.contains(MemberTypes.simpleName(p.getType())))
                     .map(p -> "${" + p.getNameAsString() + "}")
                     .anyMatch(p -> values.stream().anyMatch(v -> part == null ? v.startsWith(p) : v.contains(p)));
             if (!passed) {
@@ -281,10 +281,7 @@ final class PassedSql {
                 ExprEvaluator.callableOf(call));
         return bound -> {
             Map<String, String> values = new HashMap<>();
-            List<Parameter> parameters = r.method().getParameters();
-            for (int i = 0; i < parameters.size() && i < call.getArguments().size() && !parameters.get(i).isVarArgs(); i++) {
-                values.put(parameters.get(i).getNameAsString(), evaluator.evalBound(call.getArgument(i), ctx, bound));
-            }
+            evaluator.bind(r.method().getParameters(), call.getArguments(), ctx, bound, values);
             return r.sql().eval(values);
         };
     }

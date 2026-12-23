@@ -42,7 +42,7 @@ final class Elements {
             "removeLast", "pop", "poll", "clear", "sort", "ensureCapacity", "trimToSize");
     /** 中身を読むだけのメソッド */
     private static final Set<String> VIEWERS = Set.of("parallelStream", "containsAll", "lastIndexOf", "getFirst", "getLast",
-            "peek", "element", "toArray", "clone", "equals", "hashCode", "getClass");
+            "next", "hasNext", "peek", "element", "toArray", "clone", "equals", "hashCode", "getClass");
 
     private Elements() {
     }
@@ -132,6 +132,11 @@ final class Elements {
             String scope = m.getScope().get().toString().replaceFirst("^java\\.util\\.(?:stream\\.)?", "");
             boolean factory = m.getNameAsString().equals("of") && Set.of("List", "Set", "Stream").contains(scope)
                     || m.getNameAsString().equals("asList") && scope.equals("Arrays");
+            if (m.getNameAsString().equals("nCopies") && scope.equals("Collections") && m.getArguments().size() == 2) {
+                // Collections.nCopies(3, "?")。数が分からなければ 1 つにする
+                String count = m.getArgument(0).toString();
+                return java.util.Collections.nCopies(count.matches("[1-9]\\d?") ? Integer.parseInt(count) : 1, m.getArgument(1));
+            }
             return factory ? m.getArguments() : null;
         }
         if (e instanceof ObjectCreationExpr o && o.getArguments().size() == 1 && o.getAnonymousClassBody().isEmpty()) {

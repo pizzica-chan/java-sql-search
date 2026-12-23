@@ -80,7 +80,8 @@ final class InjectedSettings {
                 return sources.settings("${" + key(prefix, v.getNameAsString()) + "}");
             }
         }
-        List<String> assigned = ofAssignedParameter(v.getNameAsString(), type, ctx);
+        List<String> assigned = evaluator.remember(type, "injected " + v.getNameAsString(),
+                () -> ofAssignedParameter(v.getNameAsString(), type, ctx));
         if (!assigned.isEmpty() || sources.beans().isEmpty()) {
             return assigned;
         }
