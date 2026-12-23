@@ -1018,14 +1018,25 @@ function impactRouteText(r, path, statement, via, note) {
   return `${text}${arrow}${statement}`;
 }
 
-const IMPACT_NOTE_TIP = '共通の DAO が文の id の前に付ける namespace を、ソースから決められませんでした。'
-  + '漏れを防ぐため、同じ id の文をすべて、この呼び出しの呼び出し先の候補にしています。この文を呼ぶとは限りません。';
-const IMPACT_NOTE_NOTE = '共通の DAO が文の id の前に付ける namespace をソースから決められなかったので、'
-  + '同じ id の文をすべて呼び出し先の候補にした呼び出しです。その文を呼ぶとは限りません。';
+/** 呼び出しが文を呼ぶとは限らないときの印と、その説明。tip は印にマウスを乗せたとき、text は Markdown の注に出す */
+const IMPACT_NOTES = {
+  'namespace 不明': {
+    tip: '共通の DAO が文の id の前に付ける namespace を、ソースから決められませんでした。'
+      + '漏れを防ぐため、同じ id の文をすべて、この呼び出しの呼び出し先の候補にしています。この文を呼ぶとは限りません。',
+    text: '共通の DAO が文の id の前に付ける namespace をソースから決められなかったので、'
+      + '同じ id の文をすべて呼び出し先の候補にした呼び出しです。その文を呼ぶとは限りません。',
+  },
+  'オブジェクト不明': {
+    tip: 'SqlUpdate や StoredProcedure などのオブジェクトが、どの文のものかを、ソースから 1 つに決められませんでした。'
+      + '漏れを防ぐため、候補の文をすべて、この呼び出しの呼び出し先にしています。この文を呼ぶとは限りません。',
+    text: 'SqlUpdate や StoredProcedure などのオブジェクトがどの文のものかをソースから 1 つに決められなかったので、'
+      + '候補の文をすべて呼び出し先にした呼び出しです。その文を呼ぶとは限りません。',
+  },
+};
 
-/** 呼び出しが文を呼ぶとは限らないときの印（namespace 不明） */
+/** 呼び出しが文を呼ぶとは限らないときの印（namespace 不明、オブジェクト不明） */
 function impactNoteBadge(note) {
-  return note ? el('span', { class: 'imp-multi', text: note, 'data-tip': IMPACT_NOTE_TIP }) : null;
+  return note ? el('span', { class: 'imp-multi', text: note, 'data-tip': IMPACT_NOTES[note].tip }) : null;
 }
 
 /** 経路の上の端の 1 行。開くと、そこから文までの経路を表示する */
@@ -1171,7 +1182,7 @@ function impactMarkdown(r) {
   const stmt = (idx) => r.statementByIdx.get(idx);
   let multi = false;
   let privates = false;
-  let notes = false;
+  const notes = new Set();
   for (const [kind, label] of IMPACT_GROUPS) {
     const tops = groups.get(kind);
     if (!tops.length) continue;
@@ -1185,7 +1196,7 @@ function impactMarkdown(r) {
         const s = stmt(route.idx);
         const path = impactRouteText(r, route.path, s.fullId, route.via, route.note);
         if (path.includes('→（実装')) multi = true;
-        if (route.note) notes = true;
+        if (route.note) notes.add(route.note);
         lines.push(`  - ${s.type} ${mdCode(s.fullId)}: ${mdText(path)}`);
       }
     }
@@ -1199,7 +1210,7 @@ function impactMarkdown(r) {
   const tree = impactTreeMarkdown(r);
   if (tree.lines.length) lines.push('', '## 文から呼び出し元へ', '', ...tree.lines);
   if (multi || tree.multi) lines.push('', `※「実装 N 個」は${IMPACT_MULTI_TIP}`);
-  if (notes || tree.notes) lines.push('', `※「namespace 不明」は${IMPACT_NOTE_NOTE}`);
+  for (const n of new Set([...notes, ...tree.notes])) lines.push('', `※「${n}」は${IMPACT_NOTES[n].text}`);
   if (privates || tree.privates) lines.push('', `※ private と書いたメソッドは、${IMPACT_PRIVATE_NOTE}`);
   if (tree.cut) lines.push('', `※「文から呼び出し元へ」は行が多いので、${MAX_MD_TREE_LINES.toLocaleString()} 行で打ち切りました。`);
   if (r.truncated) lines.push('', `※ ${impactLimitNote(r)}`);
@@ -1217,7 +1228,7 @@ const MAX_MD_TREE_LINES = 3000;
  * 1 段ずつ呼び出し元をたどる。1 つの文の木で 2 回目に出てきたメソッドは、行は書くが、その呼び出し元は書かない
  */
 function impactTreeMarkdown(r) {
-  const out = { lines: [], multi: false, privates: false, notes: false, cut: false };
+  const out = { lines: [], multi: false, privates: false, notes: new Set(), cut: false };
   const push = (depth, text) => {
     if (out.lines.length >= MAX_MD_TREE_LINES) {
       out.cut = true;
@@ -1235,7 +1246,7 @@ function impactTreeMarkdown(r) {
     const marks = [];
     if (note) {
       marks.push(note);
-      out.notes = true;
+      out.notes.add(note);
     }
     if (alternatives >= 2) {
       marks.push(`実装 ${alternatives} 個`);
@@ -1270,7 +1281,7 @@ function impactTreeMarkdown(r) {
     const done = new Set();
     let ok = s.callers.length ? true : push(1, '呼び出し元が見つからない');
     for (const c of s.callers) {
-      if (c.note) out.notes = true;
+      if (c.note) out.notes.add(c.note);
       ok = c.method < 0 ? push(1, `${mdText(normPath(c.file))}:${c.line}（メソッドの外）${c.via ? ` → ${mdCode(c.via)}（resultMap）` : ''}`
         + `${c.note ? `（${c.note}）` : ''}`)
         : node(c.method, c.line, 1, [], 0, c.via || '', done, c.note || '');

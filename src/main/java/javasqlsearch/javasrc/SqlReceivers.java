@@ -9,6 +9,7 @@ import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -23,15 +24,20 @@ import java.util.stream.Stream;
  */
 final class SqlReceivers {
 
-    /** SQL を受け取っている所。owner は文の注意に書く呼び名、procedure はストアドプロシージャの名前を受け取る型か */
-    record Found(Expression sql, String owner, boolean procedure) {
+    /** SQL を受け取っている所。owner は文の注意に書く呼び名、object は SQL_OBJECTS の型の名前（ほかの型なら null） */
+    record Found(Expression sql, String owner, String object) {
         Found(Expression sql, String owner) {
-            this(sql, owner, false);
+            this(sql, owner, null);
+        }
+
+        /** SQL の代わりにストアドプロシージャの名前を受け取る型か */
+        boolean procedure() {
+            return object != null && PROCEDURES.contains(object);
         }
     }
 
-    /** コンストラクターの 2 つめに SQL を受け取る型 */
-    private static final Set<String> SQL_OBJECTS = Set.of("MappingSqlQuery", "MappingSqlQueryWithParameters",
+    /** コンストラクターの 2 つめに SQL を受け取る型。継承したクラスのコンストラクターでは、親クラスに渡す引数から決める */
+    static final Set<String> SQL_OBJECTS = Set.of("MappingSqlQuery", "MappingSqlQueryWithParameters",
             "UpdatableSqlQuery", "SqlQuery", "GenericSqlQuery", "SqlUpdate", "BatchSqlUpdate", "SqlFunction",
             "StoredProcedure", "GenericStoredProcedure", "SqlCall");
     /** SQL_OBJECTS のうち、SQL の代わりにストアドプロシージャの名前を受け取る型 */
@@ -57,14 +63,18 @@ final class SqlReceivers {
 
     private final Function<Expression, String> typeOf;
     private final BiFunction<Node, Set<String>, String> parentOf;
+    private final ToIntFunction<Node> sqlAt;
 
     /**
      * @param typeOf   式の型の単純名を返す。分からなければ null
      * @param parentOf ノードを書いたクラスが継承した型のうち、渡した名前のどれかを返す。無ければ null
+     * @param sqlAt    SQL_OBJECTS の型か、それを継承した型の new、super(...)、this(...) に渡す引数のうち、SQL の番号。無ければ負の数
      */
-    SqlReceivers(Function<Expression, String> typeOf, BiFunction<Node, Set<String>, String> parentOf) {
+    SqlReceivers(Function<Expression, String> typeOf, BiFunction<Node, Set<String>, String> parentOf,
+                 ToIntFunction<Node> sqlAt) {
         this.typeOf = typeOf;
         this.parentOf = parentOf;
+        this.sqlAt = sqlAt;
     }
 
     static boolean mayContain(String text) {
@@ -73,13 +83,16 @@ final class SqlReceivers {
 
     /** node で SQL を受け取っていれば、その SQL の式。違えば null */
     Found find(Node node, CompilationUnit unit) {
-        if (node instanceof ObjectCreationExpr o && o.getArguments().size() > 1
-                && SQL_OBJECTS.contains(o.getType().getNameAsString())) {
-            return sqlObject(o.getArgument(1), o.getType().getNameAsString(), "");
+        if (node instanceof ObjectCreationExpr o && !o.getArguments().isEmpty()) {
+            // 自分で書いた同じ名前のクラスは、Spring の型ではない
+            String type = typeOf.apply(o);
+            int at = type == null || !SQL_OBJECTS.contains(type) ? -1 : sqlAt.applyAsInt(o);
+            return at < 0 || at >= o.getArguments().size() ? null : sqlObject(o.getArgument(at), type, "");
         }
-        if (node instanceof ExplicitConstructorInvocationStmt s && !s.isThis() && s.getArguments().size() > 1) {
+        if (node instanceof ExplicitConstructorInvocationStmt s && !s.getArguments().isEmpty()) {
             String parent = parentOf.apply(s, SQL_OBJECTS);
-            return parent == null ? null : sqlObject(s.getArgument(1), parent, "");
+            int at = parent == null ? -1 : sqlAt.applyAsInt(s);
+            return at < 0 || at >= s.getArguments().size() ? null : sqlObject(s.getArgument(at), parent, "");
         }
         if (!(node instanceof MethodCallExpr m) || m.getArguments().isEmpty()) {
             return null;
@@ -111,7 +124,7 @@ final class SqlReceivers {
     }
 
     private static Found sqlObject(Expression sql, String type, String method) {
-        return new Found(sql, "Spring の " + type + method, PROCEDURES.contains(type));
+        return new Found(sql, "Spring の " + type + method, type);
     }
 
     /** Builder のメソッドを続けて呼んだ式の、はじめの new の型か、変数の型。Spring Batch の Builder でなければ null */

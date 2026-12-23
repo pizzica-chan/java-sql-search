@@ -1507,3 +1507,17 @@
   - 親のエンティティの型で `persist` や `save` をするとき、`JOINED` の子のテーブルは注意に出すだけだった。1 つのテーブルにまとめる継承では、子だけにある列が注意も無く抜けていた。どちらも子のエンティティの SQL を足す
   - 比べた 7 つのプロジェクトでは、Broadleaf Commerce の 8 件の推定した SQL か注意が変わっただけで（文のテーブルと列は同じ）、読み込みの時間もほぼ同じだった
   - 直さないもの: `SqlUpdate` や `StoredProcedure` のオブジェクトの `execute` や `update` を呼ぶ所を、呼び出し元に出すこと。出ないことを文の注意に書く
+
+## 2026-12-23 SqlUpdate などを実行する所の呼び出し元、036d231 の検証への対応、依存ライブラリの確認（036d231 のあと）
+
+- 観点: Spring の `SqlUpdate`、`StoredProcedure` などのオブジェクトの `update` や `execute` を呼ぶ所が、呼び出し元と影響範囲に出るか。外部の検証で残っていた 6 件が今のコードにも当てはまるか。依存ライブラリに公開済みの脆弱性が無いか
+- 範囲: `SqlObjectCalls`（新規）、`SqlReceivers`、`JdbcQueryReader`、`MemberTypes`、`Declarations`、`app.js` の印の説明、`pom.xml` の依存とプラグイン。`EntityManager` と `JdbcTemplate` の受け取り方を 46 種類書いて読んだ。これまでの 7 つのプロジェクトのほかに、`org.springframework.jdbc.object` を使う CiteSeerX と smartfactory を読んだ。画面は、詳細と影響範囲の印の説明と、影響範囲の Markdown だけをブラウザで確かめた
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果:
+  - `update` や `execute` を呼ぶ所を、文の呼び出し元にした（`SqlLibrariesTest`）。CiteSeerX では、Spring のオブジェクトに渡した SQL から作った文が 296 件あり、295 件に実行する所が出た。残る 1 件は、作ったオブジェクトをどこからも実行していない。読めた SQL を実行する所で、呼び出し元に出ないものは無かった
+  - 外部の検証の 6 件のうち、`Map.of(...).get(...)`、自分で書いた `Provider<T>`、クラスを変数や定数で渡す `getBean`、自分で書いた同じ名前の `StoredProcedure`、中間の親クラスの `super(ds, name)` への警告の 5 件を直した（`WrappedReceiversTest`、`SqlLibrariesTest`）
+  - 残る 1 件の `Optional.of(...).orElseThrow()` と `List.of(em).get(0)` は、手元で書いた形では直す前から読めた。渡す値が条件演算子で分かれる形と、`java.util.Optional.of` のようにパッケージから書く形が漏れていたので直した
+  - 確かめる途中で、`new Run(ds, "proc1")` のように、SQL を引数で受け取る自分のクラスに渡した SQL を読んでいないと分かり、直した。引数の順が Spring と違うコンストラクターも読む
+  - これまでの 7 つのプロジェクトでは結果が変わらず、読み込みの時間もほぼ同じだった（芋道で約 98 秒）
+  - jar に含める JSqlParser 5.4 と JavaParser 3.29.0、テストの依存、Maven のプラグインに、OSV に登録された脆弱性は無かった。jar にライセンスの文書が入っていなかったので足した（`ThirdPartyTest`）
+  - 直さないもの: 変数の型だけから決めた候補が 50 を超える呼び出しを、呼び出し元に出すこと。その所は警告に出す

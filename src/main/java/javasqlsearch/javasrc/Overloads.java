@@ -102,7 +102,7 @@ final class Overloads {
     }
 
     /** 箱に入れるか出すかすれば渡せるか */
-    private static boolean accepts(String arg, String param) {
+    static boolean accepts(String arg, String param) {
         return acceptsAsIs(arg, param) || BOXED.containsKey(arg) && acceptsAsIs(BOXED.get(arg), param)
                 || UNBOXED.containsKey(arg) && acceptsAsIs(UNBOXED.get(arg), param);
     }

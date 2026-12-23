@@ -7,6 +7,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.TreeSet;
+import javasqlsearch.javasrc.CallGraph;
+import javasqlsearch.javasrc.JavaSources;
+import javasqlsearch.model.Caller;
 import javasqlsearch.model.LoadResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -66,9 +69,8 @@ class SqlLibrariesTest {
         LoadResult r = MapperScanner.load(dir, null, true);
         assertEquals(List.of("{call pkg.proc1}", "{call proc2}", "{call proc3(?)}", "{call proc4}"),
                 r.statements().stream().map(s -> s.plainSql().trim()).sorted().toList());
-        // 名前を引数で受け取る Base は、警告に出す
-        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("合わせて 1 か所") && w.contains("Procs.java:7")),
-                r.warnings()::toString);
+        // 名前を引数で受け取る Base は、子クラスの Fourth で名前を読めているので、警告に出さない
+        assertTrue(r.warnings().isEmpty(), r.warnings()::toString);
     }
 
     @Test
@@ -105,6 +107,172 @@ class SqlLibrariesTest {
         String w = warnings.get(0);
         assertTrue(w.contains("jOOQ: 4 ファイル") && w.contains("ItemReader など: 1 ファイル、Batch.java"), w);
         assertTrue(!w.contains("Doma") && !w.contains("Jdbi"), w);
+    }
+
+    /** SqlUpdate などのオブジェクトの update や execute を呼ぶ所を、そのオブジェクトの文の呼び出し元にする */
+    @Test
+    void callersOfSqlObjects() throws Exception {
+        write("Dao.java", """
+                package d;
+                import java.util.*;
+                import javax.sql.DataSource;
+                import org.springframework.jdbc.object.*;
+                class Dao {
+                    static class Ins extends SqlUpdate { Ins(DataSource d) { super(d, "INSERT INTO t1 (a) VALUES (?)"); } }
+                    static abstract class All extends MappingSqlQuery<String> {
+                        All(DataSource d, String s) { super(d, s); }
+                        List<String> all() { return execute(); }
+                    }
+                    static class Sel extends All { Sel(DataSource d) { super(d, "SELECT a FROM t2"); } }
+                    Ins ins; Sel sel; private SqlUpdate upd; SqlUpdate lazy;
+                    Dao(DataSource d) { ins = new Ins(d); upd = new SqlUpdate(d, "UPDATE t3 SET a = ?"); }
+                    void field() { ins.update(1); }
+                    void query() { sel.findObject(1L); }
+                    void plain() { upd.update(2); }
+                    void set(DataSource d) {
+                        SqlUpdate u = new SqlUpdate();
+                        u.setSql("DELETE FROM t4");
+                        u.update();
+                    }
+                    SqlUpdate lazy(DataSource d) {
+                        if (lazy == null) {
+                            lazy = new SqlUpdate(d, "UPDATE t5 SET a = ?");
+                        }
+                        return lazy;
+                    }
+                    void made() { lazy(null).update(1); }
+                    void each(List<Integer> l) { l.forEach(ins::update); }
+                    void other(Runner r) { r.execute("x"); r.update(1); }
+                }
+                class Runner { void execute(String s) { } void update(int i) { } }
+                """);
+        write("Use.java", """
+                package d;
+                class Use {
+                    Dao dao;
+                    void run() { dao.ins.update(1); }
+                    void top() { run(); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("Ins.Ins Dao.field Dao.each Use.run", callers(r, "t1(C)"));
+        assertEquals("Sel.Sel All.all Dao.query", callers(r, "t2(R)"));
+        assertEquals("Dao.Dao Dao.plain", callers(r, "t3(U)"));
+        assertEquals("Dao.set Dao.set", callers(r, "t4(D)"));
+        assertEquals("Dao.lazy Dao.made", callers(r, "t5(U)"));
+        // 影響範囲は、実行する所を呼ぶメソッドまでたどる
+        CallGraph g = CallGraph.build(new JavaSources(dir, r.sourceFiles(), w -> { }), r.sourceFiles(), n -> { });
+        int t1 = r.statements().stream().map(s -> s.tables()).toList().indexOf("t1(C)");
+        assertTrue(Impact.analyze(g, r.statements(), List.of(t1)).methods().stream()
+                .anyMatch(id -> g.method(id).displayName().contains("top")));
+        // 引数で SQL を受け取る All の super(d, s) は、子クラスで読めているので警告に出さない
+        assertTrue(r.warnings().isEmpty(), r.warnings()::toString);
+    }
+
+    /** どの文のオブジェクトか決まらない呼び出しは、候補の文すべての呼び出し元にして印を付ける */
+    @Test
+    void marksCallersOfUndecidedObjects() throws Exception {
+        write("Procs.java", """
+                package d;
+                import java.util.*;
+                import javax.sql.DataSource;
+                import org.springframework.jdbc.object.*;
+                interface PetProc { Map<String, Object> execute(Map<String, ?> in); void execute(String name); }
+                class First extends StoredProcedure implements PetProc {
+                    First(DataSource d) { super(d, "p1"); }
+                    public void execute(String name) {
+                        super.execute(Map.of("name", name));
+                    }
+                }
+                class Second extends StoredProcedure { Second(DataSource d) { super(d, "p2"); } }
+                class Use {
+                    PetProc pet;
+                    void viaInterface() { pet.execute(Map.of()); }
+                    void own() { pet.execute("x"); }
+                    void any(StoredProcedure p) { p.execute(Map.of()); }
+                    void exact(DataSource d) { StoredProcedure p = new Second(d); p.execute(Map.of()); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("First.First First.execute Use.viaInterface Use.any?", callers(r, 0));
+        assertEquals("Second.Second Use.any? Use.exact", callers(r, 1));
+    }
+
+    /** 候補が多すぎる呼び出しは、呼び出し元に入れずに警告に出す */
+    @Test
+    void warnsAboutTooManyCandidates() throws Exception {
+        StringBuilder sb = new StringBuilder("package d;\nimport org.springframework.jdbc.object.*;\nclass Many {\n");
+        for (int i = 0; i < 51; i++) {
+            sb.append("  SqlUpdate u").append(i).append(" = new SqlUpdate(null, \"DELETE FROM t").append(i).append("\");\n");
+        }
+        write("Many.java", sb + "  void run(SqlUpdate u) { u.update(); }\n}\n");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertTrue(r.statements().stream().allMatch(s -> s.callers().size() == 1));
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("オブジェクトか決められない所が 1 か所")
+                && w.contains("Many.java:55")), r.warnings()::toString);
+    }
+
+    /** 継承したクラスのコンストラクターに渡す SQL は、親クラスに渡す引数の順から決める */
+    @Test
+    void readsSqlPassedThroughConstructors() throws Exception {
+        write("Subs.java", """
+                package d;
+                import javax.sql.DataSource;
+                import org.springframework.jdbc.object.*;
+                class Run extends StoredProcedure { Run(DataSource d, String name) { super(d, name); } }
+                class Rev extends SqlUpdate {
+                    Rev(String sql, DataSource d) { super(d, sql); }
+                    Rev(DataSource d) { this("DELETE FROM g2", d); }
+                }
+                class RevChild extends Rev { RevChild(DataSource d) { super("DELETE FROM g3", d); } }
+                class Late extends SqlUpdate { Late(DataSource d, int n, String sql) { setDataSource(d); setSql(sql); } }
+                class Fixed extends SqlUpdate { Fixed(DataSource d, String tag) { super(d, "DELETE FROM g5"); } }
+                class FixedChild extends Fixed { FixedChild(DataSource d) { super(d, "tag"); } }
+                class Never extends SqlUpdate { Never(DataSource d, String sql) { super(d, sql); } }
+                class Use {
+                    void run(DataSource d) { new Run(d, "p1").execute(); }
+                    void rev(DataSource d) { new Rev("DELETE FROM g4", d).update(); }
+                    void late(DataSource d) { new Late(d, 1, "DELETE FROM g6").update(); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals(List.of("DELETE FROM g2", "DELETE FROM g3", "DELETE FROM g4", "DELETE FROM g5", "DELETE FROM g6",
+                "{call p1}"), r.statements().stream().map(s -> s.plainSql().trim()).sorted().toList());
+        // 渡す所の見つからない Never だけを、読めない SQL とする
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("合わせて 1 か所") && w.contains("Subs.java:13")),
+                r.warnings()::toString);
+    }
+
+    /** 自分で書いたか、ほかのライブラリから import した同じ名前のクラスは、Spring の型としない */
+    @Test
+    void ignoresOwnClassesOfTheSameName() throws Exception {
+        write("Own.java", """
+                package d;
+                class StoredProcedure { StoredProcedure(Object d, String n) { } void execute() { } }
+                class Use {
+                    org.springframework.jdbc.core.JdbcTemplate t;
+                    void run() { new StoredProcedure(null, "p").execute(); }
+                }
+                """);
+        write("Lib.java", """
+                package e;
+                import com.example.SqlUpdate;
+                import org.springframework.jdbc.object.MappingSqlQuery;
+                class Lib { void run() { new SqlUpdate(null, "DELETE FROM t1").update(); } }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals(List.of(), r.statements().stream().map(s -> s.fullId()).toList());
+    }
+
+    /** 表のテーブル tables の文の呼び出し元。「オブジェクト不明」の印には ? を付ける */
+    private static String callers(LoadResult r, String tables) {
+        return callers(r, r.statements().stream().map(s -> s.tables()).toList().indexOf(tables));
+    }
+
+    private static String callers(LoadResult r, int index) {
+        return r.statements().get(index).callers().stream()
+                .map(c -> c.method() + (c.note().equals(Caller.OBJECT_UNKNOWN) ? "?" : ""))
+                .collect(java.util.stream.Collectors.joining(" "));
     }
 
     private void write(String name, String text) throws Exception {

@@ -3,6 +3,7 @@ package javasqlsearch.javasrc;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.CallableDeclaration;
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
@@ -104,6 +105,7 @@ public final class JdbcQueryReader {
     private final MemberTypes members;
     private final Map<String, List<Caller>> callers = new LinkedHashMap<>();
     private final Set<ResolvedStatement> made = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final SqlObjectCalls objects;
     private int files;
 
     public JdbcQueryReader(JavaSources sources, Consumer<String> warn) {
@@ -111,6 +113,7 @@ public final class JdbcQueryReader {
         this.warn = warn;
         this.evaluator = new ExprEvaluator(sources);
         this.members = sources.members();
+        this.objects = new SqlObjectCalls(sources);
         this.declarations.withInheritedFields(members);
     }
 
@@ -197,6 +200,18 @@ public final class JdbcQueryReader {
                 files++;
             }
         }
+        // 子クラスや new で渡す SQL は、渡す所で読んでいる。渡す所が見つからなければ、読めない SQL とする
+        waiting.forEach((place, owner) -> {
+            if (!used.contains(owner)) {
+                unreadable.add(place);
+            }
+        });
+        objects.find(javaFiles, (key, caller) -> callers.get(key).add(caller));
+        if (!objects.undecided().isEmpty()) {
+            warn.accept("SqlUpdate や StoredProcedure などの update や execute を呼ぶ所のうち、どの文のオブジェクトか決められない所が "
+                    + objects.undecided().size() + " か所あります（" + JpaQueryReader.places(objects.undecided())
+                    + "）。その所は、文の呼び出し元と影響範囲に入っていません");
+        }
         if (unread.warning() != null) {
             warn.accept(unread.warning());
         }
@@ -277,17 +292,66 @@ public final class JdbcQueryReader {
     /** JdbcTemplate のほかの、SQL の文字列を受け取るライブラリ（{@link SqlReceivers}）に渡した SQL を読む */
     private void readReceivers(Path file, String[] lines, CompilationUnit unit, List<ResolvedStatement> out,
                                List<String> unreadable) {
-        SqlReceivers receivers = new SqlReceivers(this::receiverType, this::receiverParent);
+        SqlReceivers receivers = new SqlReceivers(this::receiverType, this::receiverParent, this::sqlAt);
         unit.walk(node -> {
             try {
                 SqlReceivers.Found found = receivers.find(node, unit);
                 if (found != null) {
+                    int size = out.size();
+                    int unread = unreadable.size();
                     readSql(file, lines, unit, node, found.owner(), found.sql(), "", found.procedure(), out, unreadable);
+                    if (found.object() != null && out.size() == size && unreadable.size() > unread) {
+                        String owner = constructorParameter(node, found.sql());
+                        if (owner != null) {
+                            waiting.put(unreadable.remove(unreadable.size() - 1), owner);
+                        }
+                    }
+                    if (found.object() != null && out.size() > size) {
+                        ResolvedStatement s = out.get(size);
+                        objects.add(file, node, found.object(), s.namespace() + "." + s.id());
+                    }
                 }
             } catch (RuntimeException | StackOverflowError e) {
                 unreadable.add(sources.relative(file) + ":" + node.getBegin().map(p -> p.line).orElse(0));
             }
         });
+    }
+
+    /** 引数で受け取った SQL を super(ds, sql) などで渡している所（ファイル:行）と、そのコンストラクターのクラス */
+    private final Map<String, String> waiting = new LinkedHashMap<>();
+    /** new Run(ds, "proc1") や子クラスの super(ds, "proc1") のように、引数で SQL を受け取るコンストラクターを使っているクラス */
+    private final Set<String> used = new java.util.HashSet<>();
+
+    /** sql がコンストラクターの引数そのものなら、そのクラスの名前。違えば null */
+    private static String constructorParameter(Node node, Expression sql) {
+        com.github.javaparser.ast.body.ConstructorDeclaration c =
+                node.findAncestor(com.github.javaparser.ast.body.ConstructorDeclaration.class).orElse(null);
+        return c != null && sql instanceof NameExpr n
+                && c.getParameters().stream().anyMatch(p -> p.getNameAsString().equals(n.getNameAsString()))
+                ? c.findAncestor(TypeDeclaration.class).flatMap(t -> ((TypeDeclaration<?>) t).getFullyQualifiedName()).orElse(null)
+                : null;
+    }
+
+    /** Spring の SqlUpdate などか、それを継承したクラスのコンストラクターを呼ぶ所で、SQL になる引数の番号。無ければ負の数 */
+    private int sqlAt(Node node) {
+        String full;
+        int args;
+        if (node instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o) {
+            full = members.projectType(o, o.getType().getNameWithScope());
+            args = o.getArguments().size();
+        } else {
+            var s = (com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt) node;
+            args = s.getArguments().size();
+            ClassOrInterfaceDeclaration type = s.findAncestor(ClassOrInterfaceDeclaration.class).orElse(null);
+            full = type == null ? null : s.isThis() ? type.getFullyQualifiedName().orElse(null)
+                    : type.getExtendedTypes().stream().map(t -> members.projectType(type, t.getNameWithScope()))
+                            .filter(java.util.Objects::nonNull).findFirst().orElse(null);
+        }
+        Set<String> through = new java.util.LinkedHashSet<>();
+        int at = full == null ? MemberTypes.NO_CONSTRUCTOR
+                : members.sqlParameter(full, args, SqlReceivers.SQL_OBJECTS, through);
+        used.addAll(through);
+        return at != MemberTypes.NO_CONSTRUCTOR ? at : args > 1 ? 1 : -1;
     }
 
     /** 変数と式の型の単純名。JdbcTemplate などのほかの型も返す。分からなければ null */
@@ -299,8 +363,13 @@ public final class JdbcQueryReader {
         }
         // QueryRunner などを継承した自分のクラスは、継承した型の名前にする
         String written = type.replaceAll("<.*", "");
-        String kind = e.findCompilationUnit().map(u -> members.kindOf(u, written, SqlReceivers.TYPES)).orElse(null);
-        return kind != null ? kind : simpleName(written);
+        String kind = members.kindOf(e, written, SqlReceivers.TYPES);
+        String simple = simpleName(written);
+        // 自分で書いたか、ほかのライブラリから import した同じ名前のクラスは、Spring などの型ではない
+        String imported = e.findCompilationUnit().map(u -> Imports.of(u).single(simple)).orElse(null);
+        boolean other = kind == null ? SqlReceivers.TYPES.contains(simple) : kind.equals(simple) && imported != null
+                && members.projectType(e, written) == null && !SqlReceivers.mayContain(imported);
+        return other ? null : kind != null ? kind : simple;
     }
 
     /** node を書いたクラスが継承した、types のどれかの型の名前。親クラスの親クラスまでたどる。無ければ null */
@@ -380,6 +449,9 @@ public final class JdbcQueryReader {
         String type = found.type();
         if (type.isEmpty() || type.equals(Declarations.VAR_UNKNOWN)) {
             type = varOfJdbcCall(scope, name);
+            // var template = ctx.getBean(TYPE)
+            Expression init = type != null ? null : declarations.varInitializer(scope, name);
+            type = init instanceof MethodCallExpr ? declarations.receiverTypeName(init) : type;
         }
         if (type == null || type.isEmpty()) {
             type = connectionOfCallback(scope, name);
@@ -403,7 +475,7 @@ public final class JdbcQueryReader {
     /** 型の単純名。JdbcTemplate などを継承した自分のクラスなら、継承した型の名前にする */
     private String springType(Node at, String type) {
         String written = type.replaceAll("<.*", "");
-        String kind = at.findCompilationUnit().map(u -> members.kindOf(u, written, KNOWN_TYPES)).orElse(null);
+        String kind = members.kindOf(at, written, KNOWN_TYPES);
         return kind != null ? kind : KNOWN_TYPES.contains(simpleName(written)) ? null : simpleName(written);
     }
 
@@ -701,7 +773,7 @@ public final class JdbcQueryReader {
         List<String> notes = new ArrayList<>();
         notes.add(owner + (procedure ? " に渡した名前のストアドプロシージャを呼びます。" : " に渡した SQL です。"));
         if (procedure || owner.startsWith("Spring の ")) {
-            notes.add("SQL を渡した所を呼び出し元にしています。作ったオブジェクトの execute などを呼ぶ所は、呼び出し元に出ません。");
+            notes.add("SQL を渡した所と、作ったオブジェクトの execute や update などを呼ぶ所を、呼び出し元にしています。型の分からない変数で呼ぶ所は、呼び出し元に出ません。");
         }
         if (guessed) {
             notes.add("SQL の文字列に、ソースから値が決まらない部分があります。その部分は ${式} の形で残しました。");
@@ -792,9 +864,8 @@ public final class JdbcQueryReader {
                 new SqlResolver.Resolved(sql, sql, variants), JavaMapperReader.extractCall(lines, call), notes);
         made.add(s);
         out.add(s);
-        String code = SqlText.codeLine(lines, line);
-        callers.computeIfAbsent(namespace + "." + id, k -> new ArrayList<>()).add(new Caller(file,
-                sources.relative(file), line, (type == null ? "" : type.getNameAsString() + ".") + methodName, code));
+        callers.computeIfAbsent(namespace + "." + id, k -> new ArrayList<>())
+                .add(SqlObjectCalls.caller(sources, file, lines, call, line));
     }
 
     /**

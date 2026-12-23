@@ -37,6 +37,8 @@
 | `SimpleJdbcInsert` と `SimpleJdbcCall` に渡したテーブル、列、プロシージャの名前の式 | `javasrc.SimpleJdbc` |
 | ほかのファイルに書いた `EntityManager` や `JdbcTemplate` を使うファイル（親クラスのフィールド、ほかのクラスのメソッドの戻り値）を、構文解析の前に選ぶ | `javasrc.Inheritors`。JPA と JDBC の読み取りで使う。ファイルにライブラリの名前があるかだけで選ぶと、使う側のファイルが漏れる |
 | `JdbcTemplate` のほかの、SQL の文字列を受け取るライブラリの型とメソッド（`SqlUpdate`、`QueryRunner` など） | `javasrc.SqlReceivers` |
+| `SqlUpdate` や `StoredProcedure` などの、文を実行するメソッド（`update`、`execute` など）と、それを呼ぶ所がどの文のオブジェクトを使うか | `javasrc.SqlObjectCalls` |
+| 引数で受け取った SQL を `super(ds, sql)` で親クラスに渡すコンストラクターの、SQL の引数の番号 | `javasrc.MemberTypes.sqlParameter` |
 | データベースを使うが、SQL を読まないライブラリ（jOOQ、Doma など） | `javasrc.UnreadLibrary`。ライブラリを足すときは 1 行足し、読めるようにしたら消す |
 | JPQL を SQL に書き換える | `javasrc.Jpql`。メソッド名から作るクエリ（`javasrc.DerivedQuery`）も、JPQL にしてからここで書き換える |
 | ライブラリの型と、SQL の見つからない呼び出しの警告の文 | `core.LibraryReport` |
@@ -61,6 +63,7 @@ JPA の `EntityManager` の `createQuery` などを呼んだ場所は `JpaQueryR
 
 ## サーバーと画面
 
+- 呼び出しが文を呼ぶとは限らない印（`model.Caller` の `NAMESPACE_UNKNOWN` など）を足すときは、`app.js` の `IMPACT_NOTES` に説明も足す
 - `WebServer` には HTTP の受け付けと API の振り分けだけを書く。JSON の組み立ては `GraphJson`（呼び出しの木と `${...}` の値）と `ImpactJson`（影響範囲）に、呼び出しの木の作り置きは `CallGraphCache` に書く
 - API は `/api/` の下に足す。`WebServer` は `/api/` の下の要求を振り分ける前に、合言葉（X-Token ヘッダー）と Host を確かめる。API ごとに確かめる処理は書かない
 - ファイルの中身を返す API は読み込みで読んだファイルだけを返す（README の「安全のための作り」）
@@ -68,6 +71,7 @@ JPA の `EntityManager` の `createQuery` などを呼んだ場所は `JpaQueryR
 
 ## Java
 
+- jar に含めるライブラリを足すか、バージョンを上げるときは、`src/main/resources/META-INF/licenses/THIRD-PARTY.txt` も直す（`ThirdPartyTest` がバージョンを確かめる）
 - JDK 17 でビルドする（`pom.xml` の `maven.compiler.release`。CI は Java 17 と 21 でビルドしてテストする）。Java 18 以降の書き方（switch のパターンマッチングなど）は使えない
 - `Boot.java` は、古い Java で起動したときに案内を出すため、Java 8 でコンパイルする。Java 9 以降の API を使わない（`BootClassVersionTest` がクラスファイルのバージョンを確かめる）
 - `build.bat`、`start.bat`、`cli.bat`、`stop.bat` は、どれも `:pick` の同じ手順で Java のバージョンを調べる。1 つを直したら 4 つとも直す

@@ -109,6 +109,14 @@ final class Inheritors {
         return f -> children.contains(f) || mentions(sources.textOnce(f), types);
     }
 
+    /** holder に当てはまるファイルと、そこに書いた型を継承したファイル */
+    Set<Path> family(Predicate<String> holder) {
+        List<Path> holders = files.stream().filter(f -> holder.test(sources.textOnce(f))).toList();
+        Set<Path> out = new java.util.LinkedHashSet<>(holders);
+        out.addAll(children(holders));
+        return out;
+    }
+
     /** files に書いた型を、直接か、ほかのクラスを通して継承したファイル */
     private Set<Path> children(List<Path> files) {
         Deque<Path> next = new ArrayDeque<>(files);

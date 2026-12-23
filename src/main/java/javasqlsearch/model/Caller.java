@@ -12,7 +12,7 @@ import java.nio.file.Path;
  * @param code         呼び出しを書いた行のコード（前後の空白を除く）
  * @param via          resultMap のネストした select（{@code <association select="...">} など）でこの文を実行する文。
  *                     コードが呼ぶのはその文で、この文はその文の結果を作るときに動く。直接の呼び出しなら空文字
- * @param note         この文を呼ぶとは限らない呼び出しの理由（{@link #NAMESPACE_UNKNOWN}）。確かな呼び出しなら空文字
+ * @param note         この文を呼ぶとは限らない呼び出しの理由（{@link #NAMESPACE_UNKNOWN}、{@link #OBJECT_UNKNOWN}）。確かな呼び出しなら空文字
  */
 public record Caller(Path file, String relativePath, int line, String method, String code, String via, String note) {
 
@@ -20,6 +20,12 @@ public record Caller(Path file, String relativePath, int line, String method, St
      * 共通の DAO が文の id の前に付ける namespace が分からないので、同じ id の文をすべて呼び出し先の候補にした呼び出し
      */
     public static final String NAMESPACE_UNKNOWN = "namespace 不明";
+
+    /**
+     * Spring の SqlUpdate や StoredProcedure などのオブジェクトの execute などを呼ぶが、どの文のオブジェクトかがソースから
+     * 1 つに決まらないので、候補の文すべての呼び出し元にした呼び出し
+     */
+    public static final String OBJECT_UNKNOWN = "オブジェクト不明";
 
     public Caller(Path file, String relativePath, int line, String method, String code) {
         this(file, relativePath, line, method, code, "", "");

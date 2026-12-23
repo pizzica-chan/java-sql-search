@@ -177,7 +177,7 @@ final class Cli {
                     // resultMap のネストした select で実行する文には、コードが呼ぶ文を添える（画面の印と同じ）
                     System.out.println("   呼び出し元: " + c.relativePath() + ":" + c.line() + "  " + c.method()
                             + (c.via().isEmpty() ? "" : "  → " + c.via() + "（resultMap）")
-                            + (c.note().isEmpty() ? "" : "  ※" + c.note() + "（同じ id の文をすべて候補にした）"));
+                            + (c.note().isEmpty() ? "" : "  ※" + c.note() + "（候補の文すべてに出す）"));
                 }
                 for (WrapperUse w : s.wrappers()) {
                     for (String sql : w.sqls()) {

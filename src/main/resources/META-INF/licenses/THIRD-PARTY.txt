@@ -1,0 +1,8 @@
+java-sql-search.jar に含まれるライブラリ
+
+- JSqlParser 5.4
+  https://github.com/JSQLParser/JSqlParser
+  LGPL 2.1 と Apache License 2.0 のうち、Apache License 2.0（Apache-2.0.txt）で使用
+- JavaParser（javaparser-core）3.29.0
+  https://github.com/javaparser/javaparser
+  LGPL と Apache License 2.0 のうち、Apache License 2.0（Apache-2.0.txt）で使用
