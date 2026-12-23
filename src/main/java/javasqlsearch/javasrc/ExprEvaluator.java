@@ -8,6 +8,7 @@ import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.EnumDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.ArrayAccessExpr;
@@ -402,6 +403,10 @@ final class ExprEvaluator {
     }
 
     private String evalName(String name, Expression e, Ctx ctx) {
+        Parameter parameter = parameterOf(name, ctx, e);
+        if (parameter != null && !visiting.contains(parameter)) {
+            return parameterValue(parameter, ctx, e);
+        }
         if (overrides.containsKey(name)) {
             return overrides.get(name);
         }
@@ -410,11 +415,8 @@ final class ExprEvaluator {
             if (local.isPresent()) {
                 return localValue(local.get(), ctx, e);
             }
-            boolean isParameter = ctx.method().getParameters().stream()
-                    .anyMatch(p -> p.getNameAsString().equals(name));
-            if (isParameter) {
-                List<String> injected = settings.ofParameter(ctx.method(), name, ctx);
-                return injected.isEmpty() ? unknown(e) : setting(ctx.method(), injected);
+            if (ctx.method().getParameterByName(name).isPresent()) {
+                return unchangedParameter(name, ctx, e);
             }
         }
         Optional<String> field = fieldValue(name, ctx.type(), ctx.unit());
@@ -1527,7 +1529,8 @@ final class ExprEvaluator {
 
     /** 宣言 key（ローカル変数か、引数を持つメソッド）の変数 name が、StringBuilder か StringBuffer か */
     private static boolean isBuilder(String name, Node key) {
-        Type type = key instanceof VariableDeclarator v ? v.getType() : key instanceof MethodDeclaration d
+        Type type = key instanceof VariableDeclarator v ? v.getType() : key instanceof Parameter own ? own.getType()
+                : key instanceof MethodDeclaration d
                 ? d.getParameterByName(name).map(p -> (Type) p.getType()).orElse(null) : null;
         if (type != null && type.isVarType() && key instanceof VariableDeclarator v
                 && v.getInitializer().orElse(null) instanceof ObjectCreationExpr o) {
@@ -2602,6 +2605,36 @@ final class ExprEvaluator {
             child = parent;
         }
         return false;
+    }
+
+    /** 式 e に書いた名前 name が、評価しているメソッドの引数なら、その引数。違えば null */
+    private static Parameter parameterOf(String name, Ctx ctx, Expression e) {
+        if (ctx.method() == null || ctx.method().getBody().isEmpty() || !Declarations.contains(ctx.method(), e)) {
+            return null;
+        }
+        return ctx.method().getParameterByName(name).filter(p -> Declarations.refersTo(e, name, ctx.method())).orElse(null);
+    }
+
+    /** sql += " JOIN roles" のように、メソッドの中で引数に足すか入れ直した文字列も含めた、引数の値 */
+    private String parameterValue(Parameter parameter, Ctx ctx, Expression use) {
+        String name = parameter.getNameAsString();
+        String passed = overrides.get(name);
+        visiting.add(parameter);
+        try {
+            return changedValue(name, parameter, () -> passed != null ? passed : unchangedParameter(name, ctx, use),
+                    position(ctx.method()), ctx.method().getBody().get(), ctx, use);
+        } finally {
+            visiting.remove(parameter);
+            if (passed != null) {
+                overrides.put(name, passed);
+            }
+        }
+    }
+
+    /** 渡した値の分からない引数の値。設定ファイルの値を入れる引数なら、その値 */
+    private String unchangedParameter(String name, Ctx ctx, Expression e) {
+        List<String> injected = settings.ofParameter(ctx.method(), name, ctx);
+        return injected.isEmpty() ? unknown(e) : setting(ctx.method(), injected);
     }
 
     private Optional<String> staticImportValue(String name, CompilationUnit unit) {

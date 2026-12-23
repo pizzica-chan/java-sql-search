@@ -43,6 +43,7 @@
 | `StringBuilder` の途中を書き換える位置（`sb.insert(sb.indexOf("where"), ...)` など）と、中身を読めない書き方で変えている所 | `javasrc.ExprEvaluator` の `index` と `unread`。ほかの変数やメソッドに渡して中身を変えるかは `leaks`、フィールドは `noteUnreadField` で調べる。消す書き換えを足すときは、消さない側も読むように `loses` と `mayNotRun` の判定を通す。読めなかった所は `takeUnread` で受け取って文の注意に足す。注意の始まりの文は `model.SqlStatement.UNREAD_BUILDER_NOTE` で、`search.Unread` もこれを使う |
 | 引数で受け取った SQL を `super(ds, sql)` で親クラスに渡すコンストラクターの、SQL の引数の番号（引数の数の同じコンストラクターが 2 つ以上あれば、2 つ以上になる） | `javasrc.MemberTypes.sqlParameters` |
 | データベースを使うが、SQL を読まないライブラリ（jOOQ、Doma など） | `javasrc.UnreadLibrary`。ライブラリを足すときは 1 行足し、読めるようにしたら消す |
+| SQL の全体か一部を引数で受け取って実行するメソッドと、それを呼ぶ所で渡す値 | `javasrc.PassedSql`。`JdbcQueryReader` と `JpaQueryReader` の両方から使う |
 | 共通の DAO（`class BaseDao<T>`）の `T` に、子クラスと変数の宣言で書いた型 | `javasrc.TypeBindings` |
 | 設定ファイルから入れる値（`@Value`、`@ConfigurationProperties`、`getProperty`、Spring の XML の `property` と `constructor-arg`）が、どのフィールド、引数、式に入るか | `javasrc.InjectedSettings`。`${...}` の値（`VariableTracer`）と SQL の文字列（`ExprEvaluator`）の両方から使う。設定ファイルの中身は `core.SettingValues` が引く |
 | YAML の設定ファイルを `a.b.c` の形のキーにして読む | `core.YamlFile` |

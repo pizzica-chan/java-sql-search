@@ -247,6 +247,7 @@ public final class JpaQueryReader {
         List<String> unknownNames = new ArrayList<>();
         EntityOperations operations = new EntityOperations(sources.members());
         java.util.function.Predicate<Path> reaching = reaching();
+        passed = new PassedSql(sources, evaluator);
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             if (!(text.contains("createQuery") || text.contains("createNativeQuery") || text.contains("createSQLQuery")
@@ -280,6 +281,10 @@ public final class JpaQueryReader {
                 }
             }
         }
+        // 引数で受け取ったクエリは、そのメソッドを呼ぶ所で読む
+        passed.find(javaFiles, (file, lines, unit, call, query, runner) -> readQuery(file, lines, unit, call,
+                (com.github.javaparser.ast.expr.MethodCallExpr) runner.by(), query, runner, out, files, unreadable, unknownNames))
+                .stream().filter(place -> !unreadable.contains(place)).forEach(unreadable::add);
         if (!unreadable.isEmpty()) {
             warn.accept("EntityManager の createQuery などに、文字列ではないクエリ（Criteria API の CriteriaQuery など）か、"
                     + "値の分からない文字列を渡している所が " + unreadable.size() + " か所あります（" + places(unreadable)
@@ -438,20 +443,56 @@ public final class JpaQueryReader {
             // テストで when(entityManager.createNativeQuery(anyString())) のように置き換える式。クエリを作らない
             return;
         }
-        int line = call.getBegin().map(p -> p.line).orElse(1);
-        int endLine = call.getEnd().map(p -> p.line).orElse(line);
-        TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
-        MethodDeclaration method = call.findAncestor(MethodDeclaration.class).orElse(null);
-        String methodName = call.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class)
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, call.findAncestor(TypeDeclaration.class).orElse(null),
+                call.findAncestor(MethodDeclaration.class).orElse(null));
+        readQuery(file, lines, unit, call, call, bound -> evaluator.evalBound(call.getArgument(0), ctx, bound).trim(), null,
+                out, files, unreadable, unknownNames);
+    }
+
+    /** クエリを引数で受け取って実行するメソッドと、それを呼ぶ所 */
+    private PassedSql passed;
+    /** クエリを引数で受け取るメソッドを呼ぶ所と、そこで読んだクエリ */
+    private final Map<String, java.util.Set<List<String>>> readCalls = new java.util.HashMap<>();
+
+    /**
+     * @param at     クエリを渡した所。文の場所と id にする
+     * @param call   クエリを実行する EntityManager などの呼び出し
+     * @param query  クエリの読み方
+     * @param runner クエリを引数で受け取って実行するメソッド。EntityManager などに直接渡していれば null
+     */
+    private void readQuery(Path file, String[] lines, CompilationUnit unit, com.github.javaparser.ast.expr.MethodCallExpr at,
+                           com.github.javaparser.ast.expr.MethodCallExpr call, PassedSql.Value query, PassedSql.Runner runner,
+                           List<ResolvedStatement> out, java.util.Set<Path> files, List<String> unreadable,
+                           List<String> unknownNames) {
+        int line = at.getBegin().map(p -> p.line).orElse(1);
+        int endLine = at.getEnd().map(p -> p.line).orElse(line);
+        TypeDeclaration<?> type = at.findAncestor(TypeDeclaration.class).orElse(null);
+        String methodName = at.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class)
                 .map(c -> c.getNameAsString()).orElse("<init>");
-        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
         evaluator.takeUnread();
         evaluator.takeGuessed();
         evaluator.takeBranched();
         // if と else で足す文字列が分かれるときは、分かれ道の側ごとに読む（そのままつなげると文にならない）
-        List<String> others = new ArrayList<>(evaluator.eachIfBranch(() -> evaluator.eval(call.getArgument(0), ctx).trim()));
+        List<String> values = new ArrayList<>(evaluator.eachIfBranch(() -> query.eval(null)));
+        boolean guessed = evaluator.takeGuessed() && (runner == null || values.stream().anyMatch(v -> v.contains("${")));
+        if (runner != null && !readCalls.computeIfAbsent(sources.relative(file) + ":" + at.getRange().orElse(null),
+                k -> new java.util.HashSet<>()).add(List.copyOf(values))) {
+            // 渡した先のメソッドの 2 か所以上で、同じクエリを実行する
+            evaluator.takeBranched();
+            evaluator.takeUnread();
+            return;
+        }
+        List<String> unknown = values.stream().filter(v -> v.startsWith("${")).toList();
+        boolean waits = !unknown.isEmpty() && passed.add(file, at, query, unknown, call);
+        if (unknown.size() < values.size()) {
+            values.removeAll(unknown);
+        } else if (waits) {
+            evaluator.takeBranched();
+            evaluator.takeUnread();
+            return;
+        }
+        List<String> others = new ArrayList<>(values);
         String value = others.remove(0);
-        boolean guessed = evaluator.takeGuessed();
         boolean branched = evaluator.takeBranched();
         String code = SqlText.codeLine(lines, line);
         Caller caller = new Caller(file, sources.relative(file), line,
@@ -486,18 +527,24 @@ public final class JpaQueryReader {
         // createSQLQuery と Hibernate 6 のメソッドは Hibernate の Session のもの
         String owner = HIBERNATE_METHODS.contains(call.getNameAsString()) ? "Hibernate の Session の "
                 : template ? "Spring の HibernateTemplate の " : "EntityManager の ";
+        if (runner != null) {
+            owner = runner.label() + " に渡し、" + runner.place() + " で " + owner;
+        }
         notes.add(storedProcedure ? "EntityManager の createStoredProcedureQuery で、ストアドプロシージャを呼びます。"
                 : nativeQuery ? owner + call.getNameAsString() + " に渡した SQL です。"
                 : owner + call.getNameAsString() + " に渡した JPQL を、テーブルと列の名前の SQL に置き換えて解析しています。");
         if (guessed) {
             notes.add("クエリの文字列に、ソースから値が決まらない部分があります。その部分は ${式} の形で残しました。");
         }
+        if (unknown.size() > 0 && values.size() > 0 && !values.get(0).startsWith("${")) {
+            notes.add(waits ? JdbcQueryReader.WAITS_NOTE : JdbcQueryReader.UNKNOWN_NOTE);
+        }
         notes.addAll(evaluator.takeUnread());
         if (branched) {
             notes.add(JavaMapperReader.BRANCHED_NOTE);
         }
         ResolvedStatement s = statement(file, namespace, id, value, nativeQuery, null, null, line, endLine,
-                JavaMapperReader.extractCall(lines, call), notes);
+                JavaMapperReader.extractCall(lines, at), notes);
         if (!others.isEmpty()) {
             List<String> variants = new ArrayList<>(s.resolved().variants());
             for (String other : others) {
@@ -506,14 +553,37 @@ public final class JpaQueryReader {
                 variants.addAll(more);
             }
             notes.add(evaluator.ifBranchesNote(variants.size()));
-            s = new ResolvedStatement(s.file(), s.relativePath(), s.namespace(), s.id(), s.type(), s.databaseId(),
-                    s.source(), s.startLine(), s.endLine(), new SqlResolver.Resolved(s.resolved().annotated(),
-                    s.resolved().plain(), variants), s.raw(), notes);
+            s = withVariants(s, variants, notes);
         }
         outsideRepository.add(s);
         out.add(s);
+        if (guessed && !storedProcedure) {
+            ResolvedStatement made = s;
+            PassedSql.Part[] part = new PassedSql.Part[1];
+            part[0] = new PassedSql.Part(() -> {
+                // 引数の部分に、呼び出し元が渡す値を入れたクエリを足す
+                List<String> variants = new ArrayList<>(made.resolved().variants());
+                for (String other : part[0].sqls()) {
+                    List<String> more = new ArrayList<>();
+                    more.add(0, toSql(other, nativeQuery, null, file, notes, false, more));
+                    more.stream().filter(v -> !variants.contains(v)).forEach(variants::add);
+                }
+                notes.add(PassedSql.note(part[0]));
+                ResolvedStatement changed = withVariants(made, variants, notes);
+                outsideRepository.remove(made);
+                outsideRepository.add(changed);
+                out.replaceAll(x -> x == made ? changed : x);
+            });
+            passed.addPart(file, at, query, values, part[0]);
+        }
         files.add(file);
         callers.computeIfAbsent(namespace + "." + id, k -> new ArrayList<>()).add(caller);
+    }
+
+    private static ResolvedStatement withVariants(ResolvedStatement s, List<String> variants, List<String> notes) {
+        return new ResolvedStatement(s.file(), s.relativePath(), s.namespace(), s.id(), s.type(), s.databaseId(),
+                s.source(), s.startLine(), s.endLine(), new SqlResolver.Resolved(s.resolved().annotated(),
+                s.resolved().plain(), variants), s.raw(), notes);
     }
 
     /**

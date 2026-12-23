@@ -234,7 +234,7 @@ final class Inheritors {
     }
 
     /** text の中に、names のどれかが言葉として（ほかの名前の一部でなく）あるか */
-    private static boolean mentions(String text, Set<String> names) {
+    static boolean mentions(String text, Set<String> names) {
         for (int i = 0; i < text.length(); i++) {
             if (Character.isJavaIdentifierStart(text.charAt(i))) {
                 int start = i;

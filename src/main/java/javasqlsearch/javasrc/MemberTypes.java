@@ -365,6 +365,11 @@ final class MemberTypes {
         return info(imports, written) == null ? null : fullName(imports, written);
     }
 
+    /** 完全な名前 full の型を、読み込んだフォルダに書いているか */
+    boolean isProjectType(String full) {
+        return info(Imports.NONE, full) != null;
+    }
+
     /** 読み込んだフォルダの型 full と、full が継承した型の名前。近い順。読み込んだフォルダに無い型は、書いた名前のまま */
     List<String> lineage(String full) {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();

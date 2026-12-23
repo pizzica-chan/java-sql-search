@@ -106,7 +106,6 @@ public final class JdbcQueryReader {
     private final Map<String, List<Caller>> callers = new LinkedHashMap<>();
     private final Set<ResolvedStatement> made = Collections.newSetFromMap(new IdentityHashMap<>());
     private final SqlObjectCalls objects;
-    private int files;
 
     public JdbcQueryReader(JavaSources sources, Consumer<String> warn) {
         this.sources = sources;
@@ -115,12 +114,13 @@ public final class JdbcQueryReader {
         this.evaluator.readSubclasses();
         this.members = sources.members();
         this.objects = new SqlObjectCalls(sources);
+        this.passed = new PassedSql(sources, evaluator);
         this.declarations.withReceivers(members, PROVIDED);
     }
 
     /** 文を読めた Java のソースの数 */
     public int fileCount() {
-        return files;
+        return readers.size();
     }
 
     /**
@@ -170,7 +170,6 @@ public final class JdbcQueryReader {
             }
             declarations.clear();
             String[] lines = text.split("\\r\\n|\\n|\\r", -1);
-            int before = out.size();
             for (MethodCallExpr call : unit.get().findAll(MethodCallExpr.class)) {
                 try {
                     Kind kind = kind(call);
@@ -203,9 +202,6 @@ public final class JdbcQueryReader {
                     unreadable.add(sources.relative(file) + ":" + ref.getBegin().map(p -> p.line).orElse(0));
                 }
             }
-            if (out.size() > before) {
-                files++;
-            }
         }
         // 子クラスや new で渡す SQL は、渡す所で読んでいる。渡す所が見つからなければ、読めない SQL とする
         waiting.forEach((place, owner) -> {
@@ -213,6 +209,11 @@ public final class JdbcQueryReader {
                 unreadable.add(place);
             }
         });
+        // 引数で受け取った SQL は、そのメソッドを呼ぶ所で読む
+        passed.find(javaFiles, (file, lines, unit, call, sql, runner) -> {
+            By by = (By) runner.by();
+            readSql(file, lines, unit, call, by.owner(), sql, "", by.procedure(), runner, out, unreadable);
+        }).stream().filter(place -> !unreadable.contains(place)).forEach(unreadable::add);
         undecidedSql.stream().filter(place -> !unreadable.contains(place)).forEach(unreadable::add);
         objects.find(javaFiles, (key, caller) -> callers.get(key).add(caller));
         if (!objects.undecided().isEmpty()) {
@@ -232,7 +233,7 @@ public final class JdbcQueryReader {
             warn.accept("JDBC、JdbcTemplate、R2DBC の DatabaseClient などに値の分からない文字列を SQL として渡している所と、"
                     + "テーブルかプロシージャの名前の"
                     + "分からない SimpleJdbcInsert か SimpleJdbcCall を実行している所が、合わせて " + unreadable.size()
-                    + " か所あります（" + JpaQueryReader.places(unreadable) + "）。引数で受け取った SQL や、ファイルから読んだ SQL "
+                    + " か所あります（" + JpaQueryReader.places(unreadable) + "）。呼ぶ所の見つからないメソッドが引数で受け取った SQL や、ファイルから読んだ SQL "
                     + "などです。その SQL のテーブルと列は、検索と CRUD 表に出ません");
         }
         return out;
@@ -776,17 +777,45 @@ public final class JdbcQueryReader {
         if (isCallback(arg) || isMockMatcher(arg)) {
             return;
         }
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, call.findAncestor(TypeDeclaration.class).orElse(null),
+                call.findAncestor(MethodDeclaration.class).orElse(null));
+        readSql(file, lines, unit, call, owner, bound -> evaluator.evalBound(arg, ctx, bound).trim(), idSuffix, procedure,
+                null, out, unreadable);
+    }
+
+    /** 条件演算子や if で分かれる SQL の一部が、引数で受け取った SQL か、値の分からない SQL のときの注意 */
+    static final String WAITS_NOTE = "引数で受け取った SQL を渡すこともあります。そのテーブルと列は、このメソッドを呼ぶ所の文に入れています。";
+    static final String UNKNOWN_NOTE = "値の分からない文字列を渡すこともあります。そのテーブルと列は入っていません。";
+
+    /** SQL を引数で受け取るメソッドを呼ぶ所と、そこで読んだ SQL */
+    private final Map<String, Set<List<String>>> readCalls = new java.util.HashMap<>();
+
+    /** SQL を引数で受け取って実行するメソッドと、それを呼ぶ所 */
+    private final PassedSql passed;
+
+    /** 引数で受け取った SQL を実行する所の、SQL を渡した先の呼び名と、渡すのがプロシージャの名前かもしれないか */
+    private record By(String owner, boolean procedure) {
+    }
+
+    /** @param runner sql を引数で受け取って実行するメソッド。SQL を JDBC などに直接渡していれば null */
+    private void readSql(Path file, String[] lines, CompilationUnit unit, Node call, String owner, PassedSql.Value sql,
+                         String idSuffix, boolean procedure, PassedSql.Runner runner, List<ResolvedStatement> out,
+                         List<String> unreadable) {
         int line = call.getBegin().map(p -> p.line).orElse(1);
-        TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
-        MethodDeclaration method = call.findAncestor(MethodDeclaration.class).orElse(null);
-        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, type, method);
         evaluator.takeUnread();
         evaluator.takeGuessed();
         evaluator.takeBranched();
         // if と else で足す文字列が分かれるときは、分かれ道の側ごとに読む（そのままつなげると文にならない）
-        List<String> values = new ArrayList<>(evaluator.eachIfBranch(() -> evaluator.eval(arg, ctx).trim()));
-        boolean guessed = evaluator.takeGuessed();
+        List<String> values = new ArrayList<>(evaluator.eachIfBranch(() -> sql.eval(null)));
+        // SQL のほかの引数に、値の分からないものを渡していてもよい
+        boolean guessed = evaluator.takeGuessed() && (runner == null || values.stream().anyMatch(v -> v.contains("${")));
         boolean branched = evaluator.takeBranched();
+        if (runner != null && !readCalls.computeIfAbsent(sources.relative(file) + ":" + call.getRange().orElse(null),
+                k -> new java.util.HashSet<>()).add(List.copyOf(values))) {
+            // 渡した先のメソッドの 2 か所以上で、同じ SQL を実行する
+            evaluator.takeUnread();
+            return;
+        }
         if (procedure) {
             values.replaceAll(v -> PROCEDURE_NAME.matcher(v).matches() ? "{call " + v + "}" : v);
         }
@@ -794,18 +823,26 @@ public final class JdbcQueryReader {
             // SET search_path TO public や COMMIT のような、テーブルを使わない文
             return;
         }
-        values.removeIf(v -> !SQL_WORD.matcher(v).find());
+        List<String> unknown = values.stream().filter(v -> !SQL_WORD.matcher(v).find()).toList();
+        boolean waits = !unknown.isEmpty() && passed.add(file, call, sql, unknown, new By(owner, procedure));
+        values.removeAll(unknown);
+        if (values.isEmpty() && waits) {
+            return;
+        }
         if (values.isEmpty()) {
             unreadable.add(sources.relative(file) + ":" + line);
             return;
         }
         List<String> notes = new ArrayList<>();
-        notes.add(owner + (procedure ? " に渡した名前のストアドプロシージャを呼びます。" : " に渡した SQL です。"));
+        notes.add((runner == null ? owner : runner.label() + " に渡し、" + runner.place() + " で " + owner) + (procedure ? " に渡した名前のストアドプロシージャを呼びます。" : " に渡した SQL です。"));
         if (procedure || owner.startsWith("Spring の ")) {
             notes.add("SQL を渡した所と、作ったオブジェクトの execute や update などを呼ぶ所を、呼び出し元にしています。型の分からない変数で呼ぶ所は、呼び出し元に出ません。");
         }
         if (guessed) {
             notes.add("SQL の文字列に、ソースから値が決まらない部分があります。その部分は ${式} の形で残しました。");
+        }
+        if (!unknown.isEmpty()) {
+            notes.add(waits ? WAITS_NOTE : UNKNOWN_NOTE);
         }
         notes.addAll(evaluator.takeUnread());
         if (branched) {
@@ -818,8 +855,29 @@ public final class JdbcQueryReader {
         if (variants.size() > 1) {
             notes.add(evaluator.ifBranchesNote(variants.size()));
         }
-        add(file, lines, unit, call, idSuffix, variants, notes, out);
+        ResolvedStatement made = add(file, lines, unit, call, idSuffix, variants, notes, out);
+        if (guessed && !procedure) {
+            PassedSql.Part[] part = new PassedSql.Part[1];
+            part[0] = new PassedSql.Part(() -> withPassed(made, part[0], notes, out));
+            passed.addPart(file, call, sql, values, part[0]);
+        }
     }
+
+    /** 文 s の SQL の引数の部分に、呼び出し元が渡す値を入れた SQL を足す */
+    private void withPassed(ResolvedStatement s, PassedSql.Part part, List<String> notes, List<ResolvedStatement> out) {
+        List<String> variants = new ArrayList<>(s.resolved().variants());
+        part.sqls().stream().map(SqlText::format).filter(v -> !variants.contains(v)).forEach(variants::add);
+        notes.add(PassedSql.note(part));
+        ResolvedStatement changed = new ResolvedStatement(s.file(), s.relativePath(), s.namespace(), s.id(), s.type(),
+                s.databaseId(), s.source(), s.startLine(), s.endLine(), new SqlResolver.Resolved(s.resolved().annotated(),
+                s.resolved().plain(), variants), s.raw(), notes);
+        made.remove(s);
+        made.add(changed);
+        out.replaceAll(x -> x == s ? changed : x);
+    }
+
+    /** 文を読めたファイル */
+    private final Set<String> readers = new java.util.HashSet<>();
 
     /**
      * 文字列ではない型にキャストした式か、文字列ではない型で宣言した変数か
@@ -880,7 +938,7 @@ public final class JdbcQueryReader {
      *
      * @param idSuffix 1 つの呼び出しから SQL を 2 つ以上作るときに、文の id の後ろに付ける番号（-1、-2）
      */
-    private void add(Path file, String[] lines, CompilationUnit unit, Node call, String idSuffix,
+    private ResolvedStatement add(Path file, String[] lines, CompilationUnit unit, Node call, String idSuffix,
                      List<String> variants, List<String> notes, List<ResolvedStatement> out) {
         int line = call.getBegin().map(p -> p.line).orElse(1);
         int endLine = call.getEnd().map(p -> p.line).orElse(line);
@@ -894,8 +952,10 @@ public final class JdbcQueryReader {
                 new SqlResolver.Resolved(sql, sql, variants), JavaMapperReader.extractCall(lines, call), notes);
         made.add(s);
         out.add(s);
+        readers.add(sources.relative(file));
         callers.computeIfAbsent(namespace + "." + id, k -> new ArrayList<>())
                 .add(SqlObjectCalls.caller(sources, file, lines, call, line));
+        return s;
     }
 
     /**
