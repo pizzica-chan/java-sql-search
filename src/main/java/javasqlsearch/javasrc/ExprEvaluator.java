@@ -260,6 +260,7 @@ final class ExprEvaluator {
     String eval(Expression e, Ctx ctx) {
         if (depth == 0) {
             steps = 0;
+            readingUnit = ctx.unit();
         }
         // s1 = s0 + s0; s2 = s1 + s1; ... のように同じ変数を何度も使う式は、評価の回数と値の長さが倍々に増える。
         // 上限を超えたら、その部分は値が分からないものにする
@@ -504,7 +505,8 @@ final class ExprEvaluator {
         if (scope.isPresent()) {
             Expression root = rootOf(m);
             if (root instanceof NameExpr rootName && ctx.method() != null
-                    && (APPEND_METHODS.contains(name) || name.equals("insert") || SAME_VALUE_METHODS.contains(name))) {
+                    && (APPEND_METHODS.contains(name) || name.equals("insert") || SAME_VALUE_METHODS.contains(name)
+                            || rewrites(m, rootName.getNameAsString()))) {
                 Optional<VariableDeclarator> local = findLocal(rootName.getNameAsString(), ctx.method(), rootName);
                 if (local.isPresent()) {
                     return localValue(local.get(), ctx, m);
@@ -1113,6 +1115,7 @@ final class ExprEvaluator {
         String value = changes.emptied() ? "" : start == null ? initial.get()
                 : start instanceof AssignExpr a ? eval(a.getValue(), ctx) : "";
         for (Node n : changes.nodes()) {
+            String before = value;
             overrides.put(name, value);
             try {
                 if (n instanceof AssignExpr a) {
@@ -1126,14 +1129,22 @@ final class ExprEvaluator {
                     } else if (!isMutationOf(m, name)) {
                         Appends to = appendsInCall(m, name, ctx);
                         value = to == null ? value : appendedInCall(m, to, ctx, value);
-                    } else if (m.getNameAsString().equals("insert") && m.getArguments().size() == 2) {
+                    } else if (m.getNameAsString().equals("insert")) {
                         value = inserted(m, name, value, ctx);
                     } else if (!m.getArguments().isEmpty()) {
                         // append(文字列, 開始, 終了) の文字列は先頭、list.add(位置, 値) の値は末尾の引数
                         int at = m.getNameAsString().equals("append") ? 0 : m.getArguments().size() - 1;
                         String piece = eval(m.getArguments().get(at), ctx);
+                        if (at == 0 && m.getArguments().size() == 3) {
+                            String part = part(piece, m.getArgument(1), m.getArgument(2));
+                            piece = part == null ? piece : part;
+                        }
                         value = m.getNameAsString().equals("add") && !value.isEmpty() ? value + " " + piece
                                 : value + piece;
+                    }
+                    if (loses(before, value) && mayNotRun(m, use, ctx.method()) && side(m, name + " skipped", 2) == 1) {
+                        // if やループの中で消す文字列は、消さずに実行することもある
+                        value = before;
                     }
                 }
             } finally {
@@ -1281,7 +1292,45 @@ final class ExprEvaluator {
         return known;
     }
 
-    private static final Map<String, Integer> REWRITERS = Map.of("replace", 3, "delete", 2, "deleteCharAt", 1, "setLength", 1);
+    private static final java.util.regex.Pattern TRIMMED = java.util.regex.Pattern.compile(
+            "(?i)(?:[^\\w$]|\\b(?:and|or|where|on|union|all|set)\\b)*");
+
+    /** before を after に変えると、テーブルか列の名前が消えるかもしれないか。末尾の「,」や「AND」を削るだけなら false */
+    private static boolean loses(String before, String after) {
+        int start = 0;
+        int max = Math.min(before.length(), after.length());
+        while (start < max && before.charAt(start) == after.charAt(start)) {
+            start++;
+        }
+        int end = 0;
+        while (end < max - start && before.charAt(before.length() - 1 - end) == after.charAt(after.length() - 1 - end)) {
+            end++;
+        }
+        return !TRIMMED.matcher(before.substring(start, before.length() - end)).matches();
+    }
+
+    /** m を実行せずに use に着くことがあるか（if、ループ、switch、try、ラムダの中に書いてあるか） */
+    private static boolean mayNotRun(Node m, Node use, Node method) {
+        if (use != null && position(m) > position(use)) {
+            return true;
+        }
+        Set<Node> aroundUse = ancestors(use);
+        Node child = m;
+        for (Node p = m.getParentNode().orElse(null); p != null && p != method && !aroundUse.contains(p);
+                child = p, p = p.getParentNode().orElse(null)) {
+            if (p instanceof IfStmt i && i.getCondition() != child || p instanceof ConditionalExpr c && c.getCondition() != child
+                    || p instanceof com.github.javaparser.ast.stmt.ForStmt || p instanceof ForEachStmt
+                    || p instanceof com.github.javaparser.ast.stmt.WhileStmt || p instanceof SwitchEntry
+                    || p instanceof com.github.javaparser.ast.stmt.TryStmt t && t.getFinallyBlock().orElse(null) != child
+                    || p instanceof com.github.javaparser.ast.expr.LambdaExpr) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static final Map<String, Integer> REWRITERS = Map.of("replace", 3, "delete", 2, "deleteCharAt", 1,
+            "setLength", 1, "setCharAt", 2, "reverse", 0, "appendCodePoint", 1);
 
     /** StringBuilder の途中を書き換える式（sb.replace(0, 3, "x")、sb.delete(3, sb.length())、sb.deleteCharAt(0)）か */
     private static boolean rewrites(Expression e, String name) {
@@ -1293,14 +1342,30 @@ final class ExprEvaluator {
     /** 途中を書き換えた値。位置が決まらなければ、値を変えずに、読めなかった所として覚える */
     private String rewritten(MethodCallExpr m, String name, String value, Ctx ctx) {
         String method = m.getNameAsString();
+        if (method.equals("reverse")) {
+            if (value.contains("${")) {
+                unread(m, true);
+                return value;
+            }
+            return new StringBuilder(value).reverse().toString();
+        }
+        if (method.equals("appendCodePoint")) {
+            int code = m.getArgument(0) instanceof CharLiteralExpr c ? c.asChar() : literal(m.getArgument(0));
+            if (!Character.isValidCodePoint(code)) {
+                unread(m, true);
+                return value;
+            }
+            return value + Character.toString(code);
+        }
         int from = index(m.getArgument(0), name, value);
-        int to = method.equals("setLength") ? value.length() : method.equals("deleteCharAt") ? from + 1
+        int to = method.equals("setLength") ? value.length() : Set.of("deleteCharAt", "setCharAt").contains(method) ? from + 1
                 : index(m.getArgument(1), name, value);
         if (from < 0 || to < from || from > value.length()) {
-            unread(m, method.equals("replace"));
+            unread(m, Set.of("replace", "setCharAt").contains(method));
             return value;
         }
-        String text = method.equals("replace") ? eval(m.getArgument(2), ctx) : "";
+        String text = method.equals("replace") ? eval(m.getArgument(2), ctx)
+                : method.equals("setCharAt") ? eval(m.getArgument(1), ctx) : "";
         return value.substring(0, from) + text + value.substring(Math.min(to, value.length()));
     }
 
@@ -1308,11 +1373,26 @@ final class ExprEvaluator {
     private String inserted(MethodCallExpr m, String name, String value, Ctx ctx) {
         boolean first = m.getArgument(0) instanceof IntegerLiteralExpr i && i.getValue().equals("0");
         int at = first ? 0 : index(m.getArgument(0), name, value);
-        if (at < 0 || at > value.length()) {
+        // insert(位置, 文字列, 開始, 終了) は、文字列の一部を入れる
+        String text = m.getArguments().size() == 2 ? eval(m.getArgument(1), ctx) : m.getArguments().size() == 4
+                ? part(eval(m.getArgument(1), ctx), m.getArgument(2), m.getArgument(3)) : null;
+        if (at < 0 || at > value.length() || text == null) {
             unread(m, true);
             return value;
         }
-        return value.substring(0, at) + eval(m.getArgument(1), ctx) + value.substring(at);
+        return value.substring(0, at) + text + value.substring(at);
+    }
+
+    /** text の、数で書いた from から to までの部分。決まらなければ null */
+    private static String part(String text, Expression from, Expression to) {
+        int start = literal(from);
+        int end = literal(to);
+        return start < 0 || end < start || end > text.length() || text.contains("${") ? null : text.substring(start, end);
+    }
+
+    /** 数のリテラルの値。ほかの式なら -1 */
+    private static int literal(Expression e) {
+        return e instanceof IntegerLiteralExpr i && i.getValue().matches("\\d{1,6}") ? Integer.parseInt(i.getValue()) : -1;
     }
 
     /** 文字の位置を表す式の値。数、sb.length()、sb.indexOf("x")、それらに数を足し引きした式を読む。分からなければ -1 */
@@ -1405,19 +1485,149 @@ final class ExprEvaluator {
         return type != null && BUILDER.matcher(type.asString()).matches();
     }
 
-    /** 変数 e を、ほかの変数に入れるか、中身の見えないメソッドに渡しているか */
+    /** StringBuilder の中身を変えるメソッド */
+    private static final Set<String> BUILDER_CHANGES = Set.of("append", "insert", "replace", "delete", "deleteCharAt",
+            "setLength", "setCharAt", "reverse", "appendCodePoint");
+    /** 渡した StringBuilder を写すか読むだけの、ほかのオブジェクトのメソッド（other.append(sb) など） */
+    private static final Set<String> BUILDER_READERS = Set.of("append", "insert", "equals", "contentEquals", "matcher",
+            "contains", "concat", "print", "println");
+
+    /**
+     * StringBuilder の変数 e の中身を、値として読まない書き方で変えるかもしれないか。sb.append(...) と、中身の見えるメソッドに
+     * 渡す所は値として読む。ほかの変数、配列、リスト、中身の見えないメソッドに渡すか、条件演算子で選ぶか、渡した値を返す
+     * メソッドを通すと、その先で足した文字列は読まない
+     */
     private boolean leaks(NameExpr e, Ctx ctx) {
-        Node child = e;
-        Node parent = e.getParentNode().orElse(null);
-        while (parent instanceof EnclosedExpr || parent instanceof CastExpr) {
-            child = parent;
-            parent = parent.getParentNode().orElse(null);
-        }
-        return parent instanceof VariableDeclarator
-                || parent instanceof AssignExpr a && a.getValue() == child && a.getOperator() == AssignExpr.Operator.ASSIGN
-                || (parent instanceof MethodCallExpr || parent instanceof ObjectCreationExpr)
-                        && passes(parent, e.getNameAsString(), ctx);
+        return leaks(e, e.getNameAsString(), ctx, false);
     }
+
+    /** @param field e がフィールドか。フィールドの中身を変える式は読まないので、sb.append(...) なども数える */
+    private boolean leaks(Expression e, String name, Ctx ctx, boolean field) {
+        Node child = e;
+        // 値として読む sb.append(...).append(...) の途中か
+        boolean read = true;
+        boolean changed = false;
+        for (Node p = e.getParentNode().orElse(null); p != null; child = p, p = p.getParentNode().orElse(null)) {
+            if (p instanceof EnclosedExpr || p instanceof CastExpr) {
+                continue;
+            }
+            if (p instanceof ConditionalExpr c && c.getCondition() != child
+                    || p instanceof com.github.javaparser.ast.expr.SwitchExpr s && s.getSelector() != child
+                    || p instanceof SwitchEntry && p.getParentNode().orElse(null) instanceof com.github.javaparser.ast.expr.SwitchExpr
+                    || p instanceof com.github.javaparser.ast.stmt.YieldStmt) {
+                read = false;
+                continue;
+            }
+            if (p instanceof ExpressionStmt && p.getParentNode().orElse(null) instanceof SwitchEntry w
+                    && w.getParentNode().orElse(null) instanceof com.github.javaparser.ast.expr.SwitchExpr) {
+                continue;
+            }
+            if (p instanceof MethodCallExpr m && m.getScope().orElse(null) == child) {
+                if (!BUILDER_CHANGES.contains(m.getNameAsString())) {
+                    return false;
+                }
+                if (!read || field) {
+                    return true;
+                }
+                changed = true;
+                continue;
+            }
+            if (p instanceof MethodCallExpr m) {
+                if (requiresNonNull(m)) {
+                    read = false;
+                    continue;
+                }
+                List<Appends> to = child == e && !field ? appendersIn(m, name, ctx) : List.of();
+                if (to.isEmpty()) {
+                    String target = typeOrName(m);
+                    return !BUILDER_READERS.contains(m.getNameAsString()) && (Set.of("Stream.of", "Arrays.asList",
+                            "Arrays.fill", "Collections.addAll", "Collections.fill").contains(target) || !readsOnly(m, name));
+                }
+                if (to.stream().noneMatch(a -> BUILDER.matcher(a.method().getTypeAsString()).matches())) {
+                    return false;
+                }
+                // same(sb).append(...) の append は読まない
+                read = false;
+                continue;
+            }
+            if (p instanceof ObjectCreationExpr o) {
+                return !COPYING_TYPES.contains(o.getType().getNameAsString());
+            }
+            if (p instanceof AssignExpr a) {
+                return a.getValue() == child && a.getOperator() == AssignExpr.Operator.ASSIGN
+                        && !(a.getTarget() instanceof NameExpr t && t.getNameAsString().equals(name));
+            }
+            if (p instanceof ReturnStmt || p instanceof ExpressionStmt) {
+                // () -> sb のように、変数そのものを返すラムダ
+                return !changed && read && (p instanceof ReturnStmt ? inLambda(p)
+                        : p.getParentNode().orElse(null) instanceof com.github.javaparser.ast.expr.LambdaExpr);
+            }
+            return p instanceof VariableDeclarator || p instanceof com.github.javaparser.ast.expr.ArrayInitializerExpr
+                    || p instanceof com.github.javaparser.ast.expr.InstanceOfExpr i && i.getPattern().isPresent();
+        }
+        return false;
+    }
+
+    private static boolean inLambda(Node n) {
+        for (Node p = n.getParentNode().orElse(null); p != null && !(p instanceof BodyDeclaration); p = p.getParentNode().orElse(null)) {
+            if (p instanceof com.github.javaparser.ast.expr.LambdaExpr) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 渡した値をそのまま返す Objects.requireNonNull(sb) か */
+    private static boolean requiresNonNull(MethodCallExpr m) {
+        return Set.of("Objects.requireNonNull", "requireNonNull").contains(typeOrName(m));
+    }
+
+    /**
+     * フィールドの StringBuilder v の中身を変えるか、ほかへ渡している所があれば、読めなかった所として覚える。フィールドの値は、
+     * 宣言かコンストラクターで入れた値だけを読む。使うファイルと宣言したファイルの中を見る
+     */
+    private void noteUnreadField(VariableDeclarator v, CompilationUnit unit) {
+        if (!BUILDER.matcher(v.getTypeAsString()).matches()) {
+            return;
+        }
+        String name = v.getNameAsString();
+        for (CompilationUnit u : readingUnit == null || readingUnit == unit ? List.of(unit) : List.of(unit, readingUnit)) {
+            for (Expression e : u.findAll(Expression.class)) {
+                boolean plain = e instanceof NameExpr n && n.getNameAsString().equals(name);
+                boolean reference = e instanceof MethodReferenceExpr r && r.getScope().toString().matches(
+                        "(?:.*\\.)?" + java.util.regex.Pattern.quote(name)) && BUILDER_CHANGES.contains(r.getIdentifier());
+                if (!plain && !reference && !(e instanceof FieldAccessExpr f && f.getNameAsString().equals(name))) {
+                    continue;
+                }
+                var at = e.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class);
+                if ((plain || reference && !e.toString().contains(".")) && at.isPresent() && declaresLocal(at.get(), name)) {
+                    // 同じ名前のローカル変数か引数
+                    continue;
+                }
+                if (!(e instanceof FieldAccessExpr) && declaredElsewhere(e, v)) {
+                    continue;
+                }
+                if (reference || leaks(e, name, null, true)) {
+                    unread(e, true);
+                    break;
+                }
+            }
+        }
+    }
+
+    /** e を書いたクラスか外側のクラスが、v と同じ名前の、ほかのフィールドを宣言しているか */
+    private static boolean declaredElsewhere(Node e, VariableDeclarator v) {
+        for (Node p = e.getParentNode().orElse(null); p != null; p = p.getParentNode().orElse(null)) {
+            if (p instanceof TypeDeclaration<?> t && t.getFieldByName(v.getNameAsString()).isPresent()) {
+                return !Declarations.contains(t, v) || t.getFieldByName(v.getNameAsString()).get().getVariables().stream()
+                        .noneMatch(x -> x == v);
+            }
+        }
+        return false;
+    }
+
+    /** いちばん外側の式を書いたファイル */
+    private CompilationUnit readingUnit;
 
     /** 変数に別の値を入れ直すか、空にする式（t = "a"、sb.setLength(0)、sb.delete(0, sb.length())、list.clear()）か */
     private static boolean resets(Expression e, String name) {
@@ -1516,7 +1726,9 @@ final class ExprEvaluator {
             return List.of();
         }
         int at = index;
-        return callees(m, ctx, md -> BUILDER.matcher(md.getParameter(at).getTypeAsString()).matches()).stream()
+        // 可変長の引数（StringBuilder... s）で受け取ると、s[0].append(...) のように書くので読まない
+        return callees(m, ctx, md -> !md.getParameter(at).isVarArgs()
+                && BUILDER.matcher(md.getParameter(at).getTypeAsString()).matches()).stream()
                 .map(c -> new Appends(c, at)).toList();
     }
 
@@ -1700,6 +1912,21 @@ final class ExprEvaluator {
                 && (scope == null || Declarations.contains(scope, n)) && passes(n, name, ctx)).isEmpty();
     }
 
+    /** 型の名前かメソッドの名前だけにした、呼び出すメソッド。java.util.Objects.requireNonNull(sb) は Objects.requireNonNull */
+    private static String typeOrName(MethodCallExpr m) {
+        String type = m.getScope().map(Node::toString).orElse("").replaceAll("^([a-z_][\\w]*\\.)+(?=[A-Z])", "");
+        return type.isEmpty() ? m.getNameAsString() : type + "." + m.getNameAsString();
+    }
+
+    /** 引数に渡した変数 name の中身を変えないメソッドか */
+    private static boolean readsOnly(MethodCallExpr m, String name) {
+        String target = m.getScope().map(Node::toString).orElse("");
+        return target.equals(name) && OWN_METHODS.contains(m.getNameAsString()) || READ_ONLY_STATIC.contains(typeOrName(m))
+                || LOGGER.matcher(target).matches()
+                // all.addAll(list) は、渡した list を変えない
+                || Set.of("addAll", "containsAll").contains(m.getNameAsString());
+    }
+
     /** 呼び出しか new の call が、変数 name を、中身の見えないメソッドかコンストラクターの引数に渡すか */
     private boolean passes(Node call, String name, Ctx ctx) {
         if (!appendersIn(call, name, ctx).isEmpty()) {
@@ -1707,15 +1934,7 @@ final class ExprEvaluator {
         }
         List<Expression> args;
         if (call instanceof MethodCallExpr m) {
-            String target = m.getScope().map(Node::toString).orElse("");
-            // java.util.Objects.requireNonNull(sb) も Objects.requireNonNull(sb) と同じに見る
-            String typeName = target.replaceAll("^([a-z_][\\w]*\\.)+(?=[A-Z])", "");
-            if (target.equals(name) && OWN_METHODS.contains(m.getNameAsString())
-                    || READ_ONLY_STATIC.contains(typeName.isEmpty() ? m.getNameAsString()
-                            : typeName + "." + m.getNameAsString())
-                    || LOGGER.matcher(target).matches()
-                    // all.addAll(list) は、渡した list を変えない
-                    || Set.of("addAll", "containsAll").contains(m.getNameAsString())) {
+            if (readsOnly(m, name)) {
                 return false;
             }
             args = m.getArguments();
@@ -2152,8 +2371,8 @@ final class ExprEvaluator {
         while (e instanceof MethodCallExpr mc && mc.getScope().isPresent()) {
             e = mc.getScope().get();
         }
-        while (e instanceof EnclosedExpr en) {
-            e = en.getInner();
+        while (e instanceof EnclosedExpr || e instanceof CastExpr) {
+            e = e instanceof EnclosedExpr en ? en.getInner() : ((CastExpr) e).getExpression();
         }
         return e;
     }
@@ -2186,8 +2405,8 @@ final class ExprEvaluator {
             if (v.isPresent()) {
                 return v;
             }
-            if (t instanceof ClassOrInterfaceDeclaration c) {
-                for (var parent : concat(c.getExtendedTypes(), c.getImplementedTypes())) {
+            if (!MemberTypes.supers(t).isEmpty()) {
+                for (var parent : MemberTypes.supers(t)) {
                     Optional<JavaSources.TypeLocation> p = resolveType(parent.getNameWithScope(),
                             new Ctx(unit, t, null));
                     if (p.isPresent() && p.get().type() != t) {
@@ -2219,6 +2438,9 @@ final class ExprEvaluator {
         for (BodyDeclaration<?> member : type.getMembers()) {
             if (member instanceof FieldDeclaration fd) {
                 for (VariableDeclarator v : fd.getVariables()) {
+                    if (v.getNameAsString().equals(name)) {
+                        noteUnreadField(v, unit);
+                    }
                     if (v.getNameAsString().equals(name) && v.getInitializer().isPresent()) {
                         if (!visiting.add(v)) {
                             return Optional.empty();
@@ -2437,12 +2659,6 @@ final class ExprEvaluator {
     private static String packageOf(String typeName) {
         int dot = typeName.lastIndexOf('.');
         return dot < 0 ? "" : typeName.substring(0, dot);
-    }
-
-    private static <T> List<T> concat(List<? extends T> a, List<? extends T> b) {
-        List<T> list = new ArrayList<>(a);
-        list.addAll(b);
-        return list;
     }
 
     /** 値の分からない式は ${式} の形で残す。構文解析では、${...} を名前の位置の値として扱う。 */

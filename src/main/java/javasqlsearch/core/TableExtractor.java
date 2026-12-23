@@ -25,7 +25,7 @@ public final class TableExtractor {
                     + "|RETURNING)(?![\\p{L}\\p{N}_])|[();]");
     private static final Pattern LEADING_NAME = Pattern.compile("^\\s*(" + NAME + ")");
     private static final Set<String> NOT_TABLES = Set.of(
-            "SELECT", "WITH", "LATERAL", "TABLE", "ONLY", "UNNEST", "DUAL", "OUTFILE", "DUMPFILE");
+            "SELECT", "WITH", "LATERAL", "TABLE", "ONLY", "UNNEST", "DUAL", "NULL", "OUTFILE", "DUMPFILE");
 
     private TableExtractor() {
     }

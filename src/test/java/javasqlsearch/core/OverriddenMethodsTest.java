@@ -342,6 +342,49 @@ class OverriddenMethodsTest {
                 .anyMatch(c -> g.method(c.from()).displayName().equals("C.In.outer")));
     }
 
+    /** enum とレコードがインターフェースのメソッドを実装したときも読む */
+    @Test
+    void readsEnumsAndRecordsOfInterfaces() throws Exception {
+        write("I.java", """
+                package demo;
+                import org.springframework.jdbc.core.JdbcTemplate;
+                interface I { JdbcTemplate jdbc = null; String sql(); default String part() { return "delete from parent"; }
+                  default void run() { jdbc.update(sql()); }
+                  default void runPart() { jdbc.update(part()); } }
+                interface J extends I { }
+                enum E implements I { A { public String sql() { return "delete from constant"; } }, B { public String part() { return "delete from part"; } };
+                  public String sql() { return "delete from enum_own"; } }
+                enum F implements J { A; public String sql() { return "delete from through"; } }
+                record R() implements I { public String sql() { return "delete from recorded"; } }
+                """);
+        LoadResult r = load();
+        assertEquals(set("constant", "enum_own", "through", "recorded"), tables(r, "run"));
+        assertEquals(set("parent", "part"), tables(r, "runPart"));
+    }
+
+    /** 無名クラスの super.update() が、オーバーライドした update を呼ぶか */
+    @Test
+    void marksSuperUpdatesOfAnonymousClasses() throws Exception {
+        write("S.java", SQL_OBJECT + """
+                class Base extends SqlUpdate { Base(DataSource d, String s) { super(d, s); } public int update(Object... a) { return 0; } }
+                class S { DataSource ds; java.util.List<Integer> l;
+                  void parent() { new Base(ds, "delete from a") { void go() { super.update(1); } }; }
+                  void parentReference() { new Base(ds, "delete from b") { void go() { l.forEach(super::update); } }; }
+                  void own() { new SqlUpdate(ds, "delete from c") { public int update(Object... p) { return 0; } void go() { super.update(1); } }; }
+                  void ownReference() { new SqlUpdate(ds, "delete from d") { public int update(Object... p) { return 0; } void go() { l.forEach(super::update); } }; }
+                  void executed() { new SqlUpdate(ds, "delete from e") { public int update(Object... p) { return super.update(p); } }; }
+                  void mixed() { new SqlUpdate(ds, "delete from f") { public int update(Object... p) { return 0; } void go() { super.update(1, "x"); } }; }
+                }
+                """);
+        LoadResult r = load();
+        assertEquals(set("S.parent"), callers(r, "a"));
+        assertEquals(set("S.parentReference", "S.go ?"), callers(r, "b"));
+        assertEquals(set("S.own"), callers(r, "c"));
+        assertEquals(set("S.ownReference", "S.go ?"), callers(r, "d"));
+        assertEquals(set("S.executed", "S.update"), callers(r, "e"));
+        assertEquals(set("S.mixed", "S.go"), callers(r, "f"));
+    }
+
     /** 継承した型が見えない mapper では、get が mapper のメソッドか、リストから取り出すメソッドかを決められない */
     @Test
     void keepsBothMeaningsOfGet() throws Exception {

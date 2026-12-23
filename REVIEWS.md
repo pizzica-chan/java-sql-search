@@ -1596,3 +1596,18 @@
   - 確かめる途中で、パッケージとフォルダの名前が合わないファイルに書いたインターフェースの default メソッドも漏れると分かり、一緒に直した
   - 9 つのプロジェクトでは文、注意、呼び出し元の行、警告が変わらず、読み込みの時間もほぼ同じだった（芋道で 94 秒と 91 秒）
   - 直さないもの: 変数に入れない `new StringBuilder("...").insert(16, "...")` を読むこと。値の分からない SQL として警告に出る
+
+## 2026-12-23 StringBuilder の書き換えと enum の実装の検証への対応（48928e3 のあと）
+
+- 観点: 外部の検証で見つかった 7 項目（漏れ、48928e3 で起きた後退、印の無い誤り）が今のコードにも当てはまるか。同じ原因の漏れがほかの書き方に無いか
+- 範囲: `ExprEvaluator`、`MemberTypes`、`SqlObjectCalls`、`SqlAnalyzer`、`TableExtractor`。7 項目の書き方を約 60 通り書いて読んだ。samples、ruoyi-vue-plus、芋道、CiteSeerX など 9 つのプロジェクトで、直す前と結果を比べた。画面は変えていないので対象外
+- モデル: claude-opus-5-6（エフォート: 不明）
+- 結果: 7 項目とも当てはまったので直した（`StringBuilderChangesTest`、`OverriddenMethodsTest`）
+  - enum がインターフェースのメソッドを実装したとき、その SQL が注意も警告も無く漏れていた。enum が継承した型を調べていなかった
+  - `if`、ループ、`switch`、`try` の中で `delete`、`replace`、`setLength` を呼ぶと、消したあとの SQL だけを読んでいた。48928e3 で起きた後退。消さない SQL も分かれ道の側として読む。末尾の「,」や「AND」を削るだけなら分けない
+  - 子クラスの `sb.insert(16, ...)` で足したテーブルが漏れていた。原因は `insert` ではなく、分かれ道の一部の SQL を構文解析できないと、その SQL のテーブルを捨てていたこと。残りの SQL が構文解析できても、できない SQL のテーブルを推定して足す
+  - `where(StringBuilder... sb)` と `where(StringBuilder[] sb)`、フィールドの StringBuilder、条件演算子、switch 式、配列、`Stream.of(sb)`、渡した値を返すメソッドを通した書き換えに、注意を出していなかった。`((StringBuilder) sb).append(...)` は SQL として読む
+  - 引数が 4 つの `insert`、引数が 3 つの `append`、`setCharAt`、`reverse`、`appendCodePoint` を読み違えていた
+  - 無名クラスの中の `super.update(1)` と `super::update` で、親クラスか自分がオーバーライドした `update(Object...)` を見ずに、印なしで文の呼び出し元にしていた
+  - 9 つのプロジェクトでは文、テーブル、注意、呼び出し元の行、警告が変わらず、読み込みの時間もほぼ同じだった（芋道で 89 秒と 93 秒）
+  - 直さないもの: `s[0].append(...)` のように配列と可変長の引数から足す文字列と、フィールドの StringBuilder に足す文字列を SQL として読むこと。文の注意に出し、検索では「条件に合うかもしれない文」に数える

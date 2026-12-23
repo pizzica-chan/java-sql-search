@@ -413,9 +413,9 @@ final class SqlObjectCalls {
         found.removeIf(t -> !METHODS.getOrDefault(t.made().kind(), Set.of()).contains(name));
         if (scope.map(Expression::isSuperExpr).orElse(false)) {
             // super::update は引数の型が分からないので、親クラスに自分で書いたメソッドがあれば、どちらを呼ぶか決まらない
-            boolean unsure = args == null && found.stream().anyMatch(t -> t.type() != null && ownMethod(t.type().lineage().stream()
-                    .skip(1).toList(), name, null) != Own.NO);
-            return new Called(found, unsure);
+            boolean unsure = args == null && !found.isEmpty() && (ownMethod(parents(call, scope.get().asSuperExpr()), name, null)
+                    != Own.NO || redirected(call, name, List.of()) != Own.NO);
+            return new Called(found, unsure || args != null && redirected(call, name, args) == Own.MAYBE);
         }
         Set<Target> out = new LinkedHashSet<>();
         boolean unsure = false;
@@ -429,6 +429,39 @@ final class SqlObjectCalls {
         }
         return new Called(out, unsure);
     }
+
+    /**
+     * super.update(1) が、オーバーライドした update(Object...) を呼ぶか。Spring の SqlUpdate の update()、update(int)、
+     * update(String) などは、中で update(Object...) を呼ぶだけなので、オーバーライドしていると文を実行しない
+     */
+    private Own redirected(Node call, String name, List<String> args) {
+        if (!name.equals("update") || args.size() > 2) {
+            return Own.NO;
+        }
+        for (Node n = call.getParentNode().orElse(null); n != null; n = n.getParentNode().orElse(null)) {
+            if (members.ownKind(n, SqlReceivers.SQL_OBJECTS) == null) {
+                continue;
+            }
+            List<String> lineage = members.lineage(n);
+            boolean overridden = Stream.concat(Overrides.methods(n, name).stream(), lineage.stream()
+                    .filter(classes::containsKey).flatMap(c -> classes.get(c).methods().stream()))
+                    .anyMatch(m -> m.getNameAsString().equals(name) && m.getParameters().size() == 1
+                            && (m.getParameter(0).getTypeAsString() + (m.getParameter(0).isVarArgs() ? "[]" : ""))
+                                    .replace("java.lang.", "").equals("Object[]"));
+            // update(1, "x") に合うものは無いので、親クラスの update(Object...) を直に呼ぶ
+            boolean mixed = args.size() == 2 && !args.contains(null) && args.get(0).equals("String") != args.get(1).equals("String");
+            if (!overridden || mixed) {
+                return Own.NO;
+            }
+            return args.stream().allMatch(DELEGATED::contains) ? Own.YES
+                    : args.stream().allMatch(a -> a == null || DELEGATED.contains(a)) ? Own.MAYBE : Own.NO;
+        }
+        return Own.NO;
+    }
+
+    /** SqlUpdate の update のうち、中で update(Object...) を呼ぶものの引数の型 */
+    private static final Set<String> DELEGATED = Set.of("int", "long", "short", "byte", "char", "String",
+            "Integer", "Long", "Short", "Byte", "Character");
 
     /** Outer.this と Outer.super の Outer。ほかの式なら null */
     private static String outerOf(Expression scope) {
@@ -454,8 +487,8 @@ final class SqlObjectCalls {
                 continue;
             }
             if (members.ownKind(n, SqlReceivers.SQL_OBJECTS) != null) {
-                if (scope instanceof SuperExpr && n instanceof TypeDeclaration<?> t && ownMethod(members.lineage(nameOf(t))
-                        .stream().skip(1).toList(), name, args) == Own.YES) {
+                if (scope instanceof SuperExpr s && args != null && (ownMethod(parents(call, s), name, args) == Own.YES
+                        || redirected(call, name, args) == Own.YES)) {
                     return Set.of();
                 }
                 return n instanceof ObjectCreationExpr o ? created(file, o).targets() : withShared(ofType(nameOf((TypeDeclaration<?>) n)));
@@ -759,7 +792,7 @@ final class SqlObjectCalls {
     }
 
     /** at に書いた s（super か Outer.super か Named.super）が指す型と、その親の型。近い順 */
-    private List<String> parents(Expression at, SuperExpr s) {
+    private List<String> parents(Node at, SuperExpr s) {
         String outer = outerOf(s);
         for (Node body : outer == null ? Overrides.anonymousBodies(at) : List.<Node>of()) {
             return members.lineage(body);

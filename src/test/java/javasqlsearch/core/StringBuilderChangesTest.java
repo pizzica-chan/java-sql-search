@@ -1,0 +1,168 @@
+package javasqlsearch.core;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import javasqlsearch.model.LoadResult;
+import javasqlsearch.model.SqlStatement;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** StringBuilder の途中を書き換えた SQL のテーブルを読むか、読めなければ文の注意に出すか */
+class StringBuilderChangesTest {
+
+    @TempDir
+    Path dir;
+
+    private static final String IMPORTS = """
+            package demo;
+            import java.util.*; import java.util.function.*; import java.util.stream.*;
+            import org.springframework.jdbc.core.JdbcTemplate;
+            """;
+
+    /** if、ループ、switch、try の中で消すときは、消さない側のテーブルも読む */
+    @Test
+    void keepsTablesThatMayNotBeRemoved() throws Exception {
+        write("D.java", IMPORTS + """
+                class D { JdbcTemplate j;
+                  void branch(boolean f) { StringBuilder sb = new StringBuilder("delete from t where x in (select x from w)"); if (f) sb.delete(sb.indexOf(" where"), sb.length()); j.update(sb.toString()); }
+                  void replaced(boolean f) { StringBuilder sb = new StringBuilder("delete from t"); if (f) sb.replace(0, sb.length(), "delete from w"); j.update(sb.toString()); }
+                  void loop(List<String> l) { StringBuilder sb = new StringBuilder("delete from t where x in (select x from w)"); for (String s : l) sb.setLength(13); j.update(sb.toString()); }
+                  void cases(int i) { StringBuilder sb = new StringBuilder("delete from t where x in (select x from w)"); switch (i) { case 1: sb.setLength(13); break; default: } j.update(sb.toString()); }
+                  void tried() { StringBuilder sb = new StringBuilder("delete from t where x in (select x from w)"); try { check(); sb.setLength(13); } catch (Exception e) { } j.update(sb.toString()); }
+                  void called(boolean f) { StringBuilder sb = new StringBuilder("delete from t where x in (select x from w)"); if (f) cut(sb); j.update(sb.toString()); }
+                  void cut(StringBuilder sb) { sb.setLength(13); }
+                  void always() { StringBuilder sb = new StringBuilder("delete from t where x in (select x from w)"); sb.setLength(13); j.update(sb.toString()); }
+                  void comma(List<String> l) { StringBuilder sb = new StringBuilder("select a from t where x in ("); for (String s : l) sb.append("?,"); if (!l.isEmpty()) sb.setLength(sb.length() - 1); sb.append(")"); j.queryForList(sb.toString()); }
+                  void check() throws Exception { }
+                }
+                """);
+        LoadResult r = load();
+        for (String m : new String[] {"branch", "replaced", "loop", "cases", "tried", "called"}) {
+            assertEquals(set("t", "w"), tables(r, m), m);
+        }
+        assertEquals(set("t"), tables(r, "always"));
+        assertEquals(set("t"), tables(r, "comma"));
+        assertEquals(set(), ids(r, s -> s.id().startsWith("comma@") && s.analysis().failed() > 0));
+    }
+
+    /** 名前の途中に入れて構文解析できなくなった側のテーブルも、推定して足す */
+    @Test
+    void guessesTablesOfUnparsedSides() throws Exception {
+        write("Q.java", IMPORTS + """
+                class Q { JdbcTemplate j;
+                  void go() { StringBuilder sb = new StringBuilder("delete from ins_t"); add(sb); j.update(sb.toString()); }
+                  void add(StringBuilder sb) { }
+                }
+                class Sub extends Q { void add(StringBuilder sb) { sb.insert(16, " where id in (select id from sub_t)"); } }
+                """);
+        assertEquals(set("ins_t", "ins_", "sub_t"), tables(load(), "go"));
+    }
+
+    @Test
+    void readsOtherChanges() throws Exception {
+        write("G.java", IMPORTS + """
+                class G { JdbcTemplate j;
+                  void part() { StringBuilder sb = new StringBuilder("delete from t"); sb.insert(sb.length(), " where id in (select id from w) or", 0, 31); j.update(sb.toString()); }
+                  void appended() { StringBuilder sb = new StringBuilder("delete from "); sb.append("xxt2xx", 2, 4); j.update(sb.toString()); }
+                  void character() { StringBuilder sb = new StringBuilder("delete from t1"); sb.setCharAt(13, '3'); j.update(sb.toString()); }
+                  void reversed() { StringBuilder sb = new StringBuilder("4t morf eteled"); sb.reverse(); j.update(sb.toString()); }
+                  void chained() { StringBuilder sb = new StringBuilder("delete from t5 where"); j.update(sb.delete(14, 20).toString()); }
+                  void cast() { StringBuilder sb = new StringBuilder("delete from t6"); ((StringBuilder) sb).append(" where id in (select id from w6)"); j.update(sb.toString()); }
+                  void somewhere(int i) { StringBuilder sb = new StringBuilder("delete from t7"); sb.insert(sb.length(), " where 1 = 1 or", 0, i); j.update(sb.toString()); }
+                }
+                """);
+        LoadResult r = load();
+        assertEquals(set("t", "w"), tables(r, "part"));
+        assertEquals(set("t2"), tables(r, "appended"));
+        assertEquals(set("t3"), tables(r, "character"));
+        assertEquals(set("t4"), tables(r, "reversed"));
+        assertEquals(set("t5"), tables(r, "chained"));
+        assertEquals(set("t6", "w6"), tables(r, "cast"));
+        assertEquals(set("t7"), tables(r, "somewhere"));
+        assertEquals(set("somewhere"), noted(r));
+    }
+
+    @Test
+    void notesChangesThroughOtherExpressions() throws Exception {
+        String start = "StringBuilder sb = new StringBuilder(\"delete from t\"); ";
+        String end = " j.update(sb.toString()); }\n";
+        write("F.java", IMPORTS + "class F { JdbcTemplate j;\n"
+                + "void array() { " + start + "StringBuilder[] h = { sb }; h[0].append(\"x\");" + end
+                + "void conditional(boolean f) { " + start + "StringBuilder o = f ? sb : null; o.append(\"x\");" + end
+                + "void direct(boolean f) { " + start + "(f ? sb : new StringBuilder()).append(\"x\");" + end
+                + "void switched(int i) { " + start + "StringBuilder o = switch (i) { case 1 -> sb; default -> null; }; o.append(\"x\");" + end
+                + "void stream() { " + start + "Stream.of(sb).forEach(x -> x.append(\"x\"));" + end
+                + "void returned() { " + start + "same(sb).append(\"x\");" + end
+                + "void supplied() { " + start + "Supplier<StringBuilder> s = () -> sb; s.get().append(\"x\");" + end
+                + "void result() { " + start + "StringBuilder o = sb.append(\" \"); o.append(\"x\");" + end
+                + "void varargs() { " + start + "many(sb);" + end
+                + "void arrays() { " + start + "hook(new StringBuilder[] { sb });" + end
+                + "void plain(boolean f) { " + start + "Objects.requireNonNull(sb); if (sb.length() > 0) System.out.println(sb); "
+                + "String s = f ? sb.toString() : \"\"; new StringBuilder().append(sb); sb.append(f ? \" \" : \"\");" + end
+                + "StringBuilder same(StringBuilder s) { return s; }\n"
+                + "void many(StringBuilder... s) { s[0].append(\"x\"); }\n"
+                + "void hook(StringBuilder[] s) { }\n}\n");
+        assertEquals(set("array", "conditional", "direct", "switched", "stream", "returned", "supplied", "result",
+                "varargs", "arrays"), noted(load()));
+    }
+
+    @Test
+    void notesChangesOfFields() throws Exception {
+        write("P.java", IMPORTS + """
+                class P { StringBuilder inherited = new StringBuilder("delete from t0"); }
+                """);
+        write("A.java", IMPORTS + """
+                class A extends P { JdbcTemplate j;
+                  StringBuilder q = new StringBuilder("delete from t1"); StringBuilder own = new StringBuilder("delete from t2");
+                  StringBuilder alias = new StringBuilder("delete from t3"); StringBuilder kept = new StringBuilder("delete from t4");
+                  void insert(int i) { q.insert(i, "x"); }
+                  void run() { j.update(q.toString()); }
+                  void runThis() { this.own.append("x"); j.update(this.own.toString()); }
+                  void runAlias() { StringBuilder a = alias; a.append("x"); j.update(alias.toString()); }
+                  void runInherited() { inherited.append("x"); j.update(inherited.toString()); }
+                  class In { void runOuter() { A.this.q.append("x"); j.update(A.this.q.toString()); } }
+                  void runKept() { j.update(kept.toString()); }
+                }
+                class Other { StringBuilder kept = new StringBuilder(); void add() { kept.append("x"); } }
+                """);
+        LoadResult r = load();
+        assertEquals(set("run", "runThis", "runAlias", "runInherited", "runOuter"), noted(r));
+        assertTrue(tables(r, "runKept").contains("t4"));
+    }
+
+    private LoadResult load() throws Exception {
+        return MapperScanner.load(dir, null, true);
+    }
+
+    private void write(String name, String text) throws Exception {
+        Files.writeString(dir.resolve(name), text);
+    }
+
+    private static Set<String> set(String... values) {
+        return new TreeSet<>(Arrays.asList(values));
+    }
+
+    /** 読めない書き換えの注意が付いた文を書いたメソッド */
+    private static Set<String> noted(LoadResult r) {
+        return ids(r, s -> s.notes().stream().anyMatch(n -> n.startsWith(SqlStatement.UNREAD_BUILDER_NOTE)));
+    }
+
+    private static Set<String> ids(LoadResult r, Predicate<SqlStatement> test) {
+        return r.statements().stream().filter(test).map(s -> s.id().replaceAll("@.*", ""))
+                .collect(Collectors.toCollection(TreeSet::new));
+    }
+
+    /** メソッド method に書いた文のテーブル */
+    private static Set<String> tables(LoadResult r, String method) {
+        return r.statements().stream().filter(s -> s.id().startsWith(method + "@"))
+                .flatMap(s -> s.analysis().tables().keySet().stream()).collect(Collectors.toCollection(TreeSet::new));
+    }
+}

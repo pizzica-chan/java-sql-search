@@ -91,6 +91,7 @@ public final class SqlAnalyzer {
         Map<String, Set<Clause>> columns = new LinkedHashMap<>();
         Set<String> routines = new LinkedHashSet<>();
         String firstError = null;
+        List<String> failures = new java.util.ArrayList<>();
         int parsed = 0;
         int failed = 0;
         for (String sql : variants) {
@@ -112,12 +113,18 @@ public final class SqlAnalyzer {
             } catch (Exception | StackOverflowError e) {
                 // 入れ子の深い SQL では、構文解析の再帰が深くなりすぎることがある
                 failed++;
+                failures.add(sql);
                 if (firstError == null) {
                     firstError = errorMessage(e);
                 }
             }
         }
         if (parsed > 0) {
+            // 一部の側だけ構文解析できなければ、その側のテーブルは推定する
+            for (String sql : failures) {
+                guess(sql, type).forEach((k, v) -> tables.computeIfAbsent(sameName(tables.keySet(), k),
+                        x -> EnumSet.noneOf(Op.class)).addAll(v));
+            }
             tables.keySet().removeIf(SqlAnalyzer::isDummyTable);
             // SELECT dummy FROM dual の dummy は、テーブルに数えない表の列なので出さない
             columns.keySet().removeIf(c -> SqlAnalysis.columnDot(c) > 0
@@ -126,6 +133,18 @@ public final class SqlAnalyzer {
             return new SqlAnalysis(true, false, failed > 0 ? firstError : "", parsed + failed, failed,
                     ordered, columns, List.copyOf(routines), SqlAnalysis.tentativeOf(ordered, certain));
         }
+        // SQL が空なら、推定もしていない（heuristic を false にする）
+        return new SqlAnalysis(false, failed > 0, firstError == null ? "SQL が空です" : firstError,
+                failed, failed, guess(fallback, type), Map.of());
+    }
+
+    /** names に、大文字と小文字だけが違う同じ名前があれば、その名前 */
+    private static String sameName(Set<String> names, String name) {
+        return names.stream().filter(name::equalsIgnoreCase).findFirst().orElse(name);
+    }
+
+    /** 構文解析できない SQL の、直前の語から推定したテーブルと操作 */
+    private static Map<String, Set<Op>> guess(String fallback, String type) {
         Map<String, Set<Op>> guessed = new LinkedHashMap<>();
         // INSERT INTO a、UPDATE a、DELETE FROM a、MERGE INTO a のように、名前の直前の語で書き込みを推定する。
         // INSERT ALL INTO a ... INTO b ... の b や、WITH d AS (DELETE FROM a ...) INSERT INTO b ... の a も書き込み先にする
@@ -157,9 +176,7 @@ public final class SqlAnalyzer {
             }
             first = false;
         }
-        // SQL が空なら、推定もしていない（heuristic を false にする）
-        return new SqlAnalysis(false, failed > 0, firstError == null ? "SQL が空です" : firstError,
-                failed, failed, guessed, Map.of());
+        return guessed;
     }
 
     /** 構文解析できない INSERT のうち、行があれば更新するもの（MySQL と PostgreSQL の書き方） */

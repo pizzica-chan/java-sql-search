@@ -449,6 +449,10 @@ final class MemberTypes {
         if (node instanceof ClassOrInterfaceDeclaration c) {
             out.addAll(c.getExtendedTypes());
             out.addAll(c.getImplementedTypes());
+        } else if (node instanceof com.github.javaparser.ast.body.EnumDeclaration e) {
+            out.addAll(e.getImplementedTypes());
+        } else if (node instanceof RecordDeclaration r) {
+            out.addAll(r.getImplementedTypes());
         } else if (node instanceof ObjectCreationExpr o && o.getAnonymousClassBody().isPresent()) {
             out.add(o.getType());
         }
@@ -686,13 +690,11 @@ final class MemberTypes {
         List<Type> components = new ArrayList<>();
         if (t instanceof ClassOrInterfaceDeclaration c) {
             c.getTypeParameters().forEach(p -> typeParams.add(p.getNameAsString()));
-            c.getExtendedTypes().forEach(x -> supers.add((ClassOrInterfaceType) qualify(x, imports, own, typeParams)));
-            c.getImplementedTypes().forEach(x -> supers.add((ClassOrInterfaceType) qualify(x, imports, own, typeParams)));
         }
         if (t instanceof RecordDeclaration r) {
             r.getTypeParameters().forEach(p -> typeParams.add(p.getNameAsString()));
-            r.getImplementedTypes().forEach(x -> supers.add((ClassOrInterfaceType) qualify(x, imports, own, typeParams)));
         }
+        supers(t).forEach(x -> supers.add((ClassOrInterfaceType) qualify(x, imports, own, typeParams)));
         Map<String, Type> bounds = new HashMap<>();
         if (t instanceof ClassOrInterfaceDeclaration c) {
             c.getTypeParameters().stream().filter(p -> !p.getTypeBound().isEmpty()).forEach(p -> bounds.put(
