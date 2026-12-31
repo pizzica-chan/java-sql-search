@@ -115,7 +115,7 @@ class HeldValuesTest {
         assertEquals("bat_a, bat_b", tables(r, "L.batch"));
         assertFalse(notes(r, "L.batch").contains("値の分からない"), notes(r, "L.batch"));
         assertEquals("arr_a, arr_b", tables(r, "L.toArray"));
-        assertEquals("ele_a, ele_b", tables(r, "L.element"));
+        assertEquals("ele_b", tables(r, "L.element"));
         assertEquals("base, jo_a, jo_b", tables(r, "L.joins"));
         assertEquals("select a from base join jo_a on 1 = 1 join jo_b on 1 = 1", sql(r, "L.joins"));
         assertEquals("select a from base join ix_a on 1 = 1 join ix_b on 1 = 1", sql(r, "L.indexed"));
@@ -220,6 +220,52 @@ class HeldValuesTest {
         assertEquals("many, t, third", tables(r, "P.third"));
         assertEquals("select a from t where x = ?", sql(r, "P.maybeEmpty"));
         assertEquals("none_t, t", tables(r, "P.maybeEmpty"));
+    }
+
+    @Test
+    void readsLibraryListsAndNestedLists() throws Exception {
+        write("a/G.java", IMPORTS + """
+                class G { JdbcTemplate j; static final List<String> L = ImmutableList.of("delete from im_a", "delete from im_b");
+                    static final String[][] T = {{"delete from aa_a", "delete from aa_b"}, {"delete from aa_c"}};
+                    static final List<List<String>> N = List.of(List.of("delete from nl_a"), List.of("delete from nl_b"));
+                    void guava() { for (String s : Lists.newArrayList("delete from gu_a")) j.update(s); Sets.newHashSet("delete from gu_b").forEach(j::update); ImmutableList.<String>builder().add("delete from gu_c").add("delete from gu_d").build().forEach(j::update); }
+                    void single() { Collections.singletonList("delete from si_a").forEach(j::update); for (String s : Collections.singleton("delete from si_b")) j.update(s); }
+                    void index() { j.update(L.get(1)); } void any(int i) { j.update(L.get(i)); }
+                    void local() { List<String> l = Arrays.asList("delete from lo_a", "delete from lo_b"); j.update(l.get(0)); }
+                    static String make(String t) { return "delete from " + t; }
+                    void mapped() { List.of("mp_a").stream().map(G::make).forEach(j::update); List.of(" delete from mp_b ").stream().map(String::trim).toList().forEach(j::update); }
+                    void collected() { Set<String> s = new LinkedHashSet<>(List.of("delete from co_a")); s.stream().map(x -> x + " where 1=1").collect(java.util.stream.Collectors.toList()).forEach(j::update); }
+                    void arrays() { j.update(T[0][1]); } void loops() { for (String[] r : T) for (String s : r) j.update(s); }
+                    void nested() { for (List<String> x : N) for (String y : x) j.update(y); } void flat() { N.stream().flatMap(List::stream).forEach(j::update); }
+                    void inMap() { Map<String, List<String>> q = Map.of("a", List.of("delete from in_a"), "b", List.of("delete from in_b")); q.get("a").forEach(j::update); }
+                    void set() { List<String> l = new ArrayList<>(List.of("delete from st_a", "delete from st_b")); l.set(0, "delete from st_c"); j.update(l.get(0)); }
+                    void clear() { List<String> l = new ArrayList<>(List.of("delete from cl_a")); l.clear(); l.add("delete from cl_b"); j.update(l.get(0)); }
+                    void put() { Map<String, String> m = new HashMap<>(Map.of("a", "delete from pu_a")); m.put("a", "delete from pu_b"); j.update(m.get("a")); m.put("a", "delete from pu_c"); }
+                    void maybePut(boolean f) { Map<String, String> m = new HashMap<>(Map.of("a", "delete from my_a")); if (f) m.put("a", "delete from my_b"); j.update(m.get("a")); }
+                    void removed() { List<String> l = new ArrayList<>(List.of("delete from rm_a", "delete from rm_b")); l.remove(0); j.update(l.get(0)); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(root, null, true);
+        assertEquals("gu_a, gu_b, gu_c, gu_d", tables(r, "G.guava"));
+        assertEquals("si_a, si_b", tables(r, "G.single"));
+        assertEquals("im_b", tables(r, "G.index"));
+        assertEquals("im_a, im_b", tables(r, "G.any"));
+        assertEquals("lo_a", tables(r, "G.local"));
+        assertEquals("mp_a, mp_b", tables(r, "G.mapped"));
+        assertEquals("co_a", tables(r, "G.collected"));
+        assertEquals("aa_b", tables(r, "G.arrays"));
+        assertEquals("aa_a, aa_b, aa_c", tables(r, "G.loops"));
+        assertEquals("nl_a, nl_b", tables(r, "G.nested"));
+        assertEquals("nl_a, nl_b", tables(r, "G.flat"));
+        assertEquals("in_a", tables(r, "G.inMap"));
+        // 入れ直した要素の、前の値は残さない
+        assertEquals("st_c", tables(r, "G.set"));
+        assertEquals("cl_b", tables(r, "G.clear"));
+        assertEquals("pu_b", tables(r, "G.put"));
+        // 入れ直さないこともあれば、どちらの値も読む
+        assertEquals("my_a, my_b", tables(r, "G.maybePut"));
+        // 番号のずれる書き方では、すべての要素を残す
+        assertEquals("rm_a, rm_b", tables(r, "G.removed"));
     }
 
     private static String tables(LoadResult r, String method) {

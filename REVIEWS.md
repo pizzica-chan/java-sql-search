@@ -1719,3 +1719,22 @@
   - ThingsBoard では、テーブルの分からない文が 111 件から 105 件に減った。芋道、Openfire、JForum、Spring Batch、Broadleaf、y3、petclinic、shopizer のテーブルは変わらなかった
   - 読む分かれ道が増えたので、大きいプロジェクトの読み込みは長くなった（同時に動かして比べると、ThingsBoard で 76 秒から 95 秒、Fineract で 66 秒から 90 秒）
   - 直さないもの: SQL を書いたファイルを読んで実行するもの、2 次元の配列の要素、変えられるリストのフィールドに入れた SQL、`Pair` の値。値の分からない SQL として警告か注意に出る
+
+## 2027-01-01 オーバーライドの呼び出し元と、オブジェクトに入れ直す SQL の検証への対応（54115fe のあと）
+
+- 観点: 外部の検証で見つかった残り 6 項目（呼び出し元の漏れ、注意なしの古い値、自分のクラスのメソッドを JDBC とする誤り、何も出ない `execute`、警告にだけ出る書き方）
+- 範囲: `ExprEvaluator`、`FieldValues`、`HeldValues`、`PassedSql`、`JdbcQueryReader`、`Elements`、画面の印の説明（`app.js`）。ThingsBoard、Fineract、芋道、OpenMRS、Roller、Openfire、JForum、Spring Batch、Broadleaf、y3、petclinic、shopizer で、直す前と結果を比べた。画面の表示はブラウザーでは確かめていない
+- モデル: Claude（エフォート: 不明）
+- 結果: 6 項目とも再現し、次のものを直した（`ObjectValuesTest`、`HeldValuesTest`）
+  - 渡した SQL を使わないメソッドでオーバーライドしていると、`sub.find("...")` を呼ぶ所が、実際に動く文の呼び出し元に出なかった。どのクラスのメソッドが動くか決まらない呼び出しには「実装不明」の印を付ける
+  - `holder.sql = "..."` と `holder.setSql("...")` で入れ直しても、初期値の SQL を注意なしで出していた。`new Query().from("a").where("b")`、オブジェクトを渡したメソッドの中の代入、同じオブジェクトを入れた別の変数、`if` とループの中の入れ直しも、動く順に読む
+  - `new Task("delete ...").go()` のように、使うクラスの外で `new` に渡す SQL と、レコードの中の `sql()` と `this.sql()` を読めなかった（警告には出ていた）
+  - 自分のクラスのメソッドの参照（`sqls.forEach(own::executeQuery)`）を、JDBC の呼び出しにしていた。メソッド参照では、変数の名前が型の名前として読まれるため
+  - 型の分からないものの `s.execute(q)` と `sqls.forEach(s::execute)` は、値が分からないと警告にも出なかった。型か変数の名前から SQL を渡していると分かるものを警告に出し、引数で受け取るものは呼ぶ所で読む
+  - `ImmutableList.of`、`Lists.newArrayList`、`Sets.newHashSet`、`ImmutableList.builder()`、`Collections.singletonList`、ローカル変数のリストの `get(0)`、`map(Sqls::wrap)`、`map(String::trim)`、`flatMap`、入れ子のリスト、2 次元の配列、`sqls.forEach(this::run)`、`Consumer<String> run = this::run`、`q.toUpperCase()` や `Optional`、`Supplier`、`Map` で受け取る SQL を読む
+  - `list.set(0, "...")`、`map.put("a", "...")`、`map.clear()` のあとに、入れ直す前の SQL も出していた
+  - 右側を括弧でつないだ長い文字列（`"a" + ("b" + ("c" + ...))`）が、途中から `${式}` になっていた
+  - フィールドの文字列に自分のメソッドで足してから使うと、足した分を 2 回つないでいた。`m_tselect` のような実在しないテーブルが出ることがあった
+  - ThingsBoard では、検索の中心になる文を含む 10 件の文が増えた。ほかのプロジェクトで減ったテーブルは無い
+  - 同じ構文木を何度も調べ直していた所を覚えるようにした。54115fe と同時に動かして比べると、Fineract の読み込みは 71 秒から 61 秒になり、ThingsBoard は増えた文の分だけ長くなって 87 秒から 97 秒になった
+  - 直さないもの: 動くメソッドが決まらない呼び出しにオブジェクトを渡すときの、その中の代入（値の分からない文字列を渡すこともあるという注意を付ける）。`Pair` の値、変えられるリストのフィールドに入れた SQL

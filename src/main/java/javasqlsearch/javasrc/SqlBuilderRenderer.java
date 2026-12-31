@@ -41,12 +41,35 @@ final class SqlBuilderRenderer {
     private record Step(MethodCallExpr call, ExprEvaluator.Ctx ctx, Map<String, String> bound) {
     }
 
+    /**
+     * ノードの中を調べた結果
+     *
+     * @param main    SELECT などの呼び出しがあるか
+     * @param guessed ビルダーに足す句を読みきれなかったか
+     */
+    private record Found(boolean main, boolean guessed) {
+    }
+
     /** ノードの中の SQL ビルダーの呼び出しを SQL にする。SELECT などの呼び出しが無ければ空を返す。 */
     static Optional<String> render(Node scope, ExprEvaluator evaluator, ExprEvaluator.Ctx ctx) {
-        List<Step> steps = steps(scope, ctx, null, evaluator, 0);
-        if (steps.stream().noneMatch(s -> MAIN.contains(s.call().getNameAsString()))) {
+        // ビルダーを使わないメソッドがほとんどなので、使わないことを覚えておく
+        String self = ctx.receiver() == null ? "" : ctx.receiver().type().getFullyQualifiedName().orElse("");
+        Found found = evaluator.remember(scope, "builder " + self, () -> {
+            boolean before = evaluator.takeGuessed();
+            boolean main = steps(scope, ctx, null, evaluator, 0).stream().anyMatch(s -> MAIN.contains(s.call().getNameAsString()));
+            Found f = new Found(main, evaluator.takeGuessed());
+            if (before) {
+                evaluator.markGuessed();
+            }
+            return f;
+        });
+        if (!found.main()) {
+            if (found.guessed()) {
+                evaluator.markGuessed();
+            }
             return Optional.empty();
         }
+        List<Step> steps = steps(scope, ctx, null, evaluator, 0);
         Builder b = new Builder();
         for (Step step : steps) {
             List<String> args = new ArrayList<>();

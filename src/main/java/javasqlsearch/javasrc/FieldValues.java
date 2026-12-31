@@ -12,9 +12,12 @@ import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NullLiteralExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.SuperExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
@@ -44,12 +47,57 @@ final class FieldValues {
      * @param arguments {@code new Mapper("users")} で渡した値。どこで作ったか分からなければ null
      * @param written   渡した値を書いた式。引数の数の同じコンストラクターから選ぶのに使う
      * @param constant  enum の定数なら、その宣言。違えば null
+     * @param done      作ったあとに動いた、そのオブジェクトのメソッドの呼び出しと、フィールドに値を入れる式
+     * @param traced    作ってから使うまでに値を変える式が、done のほかには無いと分かっているか
+     * @param others    オブジェクトを入れたフィールドを使う、ほかのメソッドで、値を変える式。メソッドごとにまとめる
      */
     record Instance(JavaSources.TypeLocation type, Supplier<List<String>> arguments, List<Expression> written,
-                    EnumConstantDeclaration constant) {
+                    EnumConstantDeclaration constant, List<Done> done, boolean traced, List<List<Done>> others) {
         /** どこで作ったか分からないオブジェクト */
         Instance(JavaSources.TypeLocation type) {
-            this(type, null, List.of(), null);
+            this(type, null, List.of(), null, List.of(), false, List.of());
+        }
+
+        Instance after(List<Done> more) {
+            List<Done> all = new ArrayList<>(done);
+            all.addAll(more);
+            return new Instance(type, arguments, written, constant, all, traced, others);
+        }
+
+        Instance untraced() {
+            return new Instance(type, arguments, written, constant, done, false, others);
+        }
+
+        Instance changedBy(List<List<Done>> changes) {
+            return new Instance(type, arguments, written, constant, done, traced, changes);
+        }
+
+        /** d が動く前のオブジェクト */
+        Instance until(Done d) {
+            return new Instance(type, arguments, written, constant, done.contains(d) ? done.subList(0, done.indexOf(d)) : List.of(),
+                    traced, others);
+        }
+    }
+
+    /**
+     * オブジェクトのメソッドの呼び出しか、フィールドに値を入れる式（holder.setSql("...")、holder.sql = "..."）
+     *
+     * @param at     式
+     * @param ctx    式を評価する場所
+     * @param values 式を書いたメソッドの引数の値。オブジェクトを渡した先のメソッドが決まらない呼び出しなら null
+     * @param self   式を書いたメソッドを持つオブジェクト
+     * @param use    そのあとにオブジェクトを使う所。メソッドの終わりまでを読むときは null
+     * @param outer  オブジェクトを渡した先のメソッドに書いた式なら、渡した呼び出し。違えば null
+     */
+    record Done(Expression at, ExprEvaluator.Ctx ctx, Supplier<Map<String, String>> values, Instance self, Node use, Done outer) {
+        @Override
+        public boolean equals(Object o) {
+            return this == o;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(this);
         }
     }
 
@@ -195,16 +243,106 @@ final class FieldValues {
     /** フィールドを使うメソッドに入る前の値。作ったときの値と、ほかのメソッドが入れる値を、分かれ道の側にする */
     private Optional<String> elsewhere(VariableDeclarator v, String name, List<JavaSources.TypeLocation> chain,
                                        BodyDeclaration<?> except) {
+        List<Done> done = self == null || self.type().type() != chain.get(0).type() ? List.of()
+                : self.done().stream().filter(d -> changesField(d, v, name)).toList();
+        if (!done.isEmpty()) {
+            return Optional.of(afterAll(done, v, name, chain, except));
+        }
+        return start(v, name, chain, except);
+    }
+
+    /** 作ったオブジェクトのメソッドを、まだ呼んでいないときの値 */
+    private Optional<String> start(VariableDeclarator v, String name, List<JavaSources.TypeLocation> chain, BodyDeclaration<?> except) {
+        if (self == null || !self.traced() || self.type().type() != chain.get(0).type()) {
+            return before(v, name, chain, except);
+        }
+        return lombokArgument(v, chain).or(() -> constructed(v, name, chain, null));
+    }
+
+    /** 値を読み始める前の、どの文字とも違う目印 */
+    static final String START = "\u0002";
+
+    /** 式 d が、フィールド v の値を変えるか */
+    private boolean changesField(Done d, VariableDeclarator v, String name) {
+        if (d.values() == null) {
+            return !(v.getParentNode().orElse(null) instanceof FieldDeclaration f && f.isFinal());
+        }
+        return d.at() instanceof AssignExpr a
+                ? a.getTarget() instanceof FieldAccessExpr f && f.getNameAsString().equals(v.getNameAsString())
+                : d.at() instanceof MethodCallExpr m && called(m, name) != null;
+    }
+
+    /** オブジェクトのメソッドの呼び出し m が、フィールド name を変えるメソッドを呼ぶなら、そのメソッド。違えば null */
+    private Writer called(MethodCallExpr m, String name) {
+        return active.get(name).stream().filter(w -> w.member() instanceof MethodDeclaration d
+                && d.getNameAsString().equals(m.getNameAsString()) && MemberTypes.accepts(d, m.getArguments().size())).findFirst().orElse(null);
+    }
+
+    /** done を順に動かしたあとの、フィールドの値 */
+    private String afterAll(List<Done> done, VariableDeclarator v, String name, List<JavaSources.TypeLocation> chain,
+                            BodyDeclaration<?> except) {
+        // 入れ直すものがあれば、その前の値は読まない
+        String fromNothing = evaluator.quietly(() -> run(done, name, chain, START));
+        if (!fromNothing.contains(START)) {
+            return run(done, name, chain, START);
+        }
+        return run(done, name, chain, start(v, name, chain, except).orElse(""));
+    }
+
+    private String run(List<Done> done, String name, List<JavaSources.TypeLocation> chain, String start) {
+        String value = start;
+        Instance object = self;
+        for (Done d : done) {
+            String before = value;
+            if (d.values() == null) {
+                if (evaluator.side(d.at(), name + " unread", 2) == 1) {
+                    value = evaluator.unknown((Expression) d.at());
+                }
+                continue;
+            }
+            if (d.at() instanceof AssignExpr a) {
+                String right = inside(d.self(), () -> evaluator.withValues(d.values().get(), () -> evaluator.eval(a.getValue(), d.ctx())));
+                value = a.getOperator() == AssignExpr.Operator.PLUS ? value + right : right;
+            } else {
+                MethodCallExpr m = (MethodCallExpr) d.at();
+                Writer w = called(m, name);
+                Map<String, String> bound = new HashMap<>();
+                inside(d.self(), () -> {
+                    evaluator.bind(((MethodDeclaration) w.member()).getParameters(), m.getArguments(), d.ctx(), d.values().get(), bound);
+                    return null;
+                });
+                value = inside(object.until(d), () -> after(name, chain.get(0), w, before, bound));
+            }
+            value = evaluator.unlessSkipped(d, name, before, value);
+        }
+        return value;
+    }
+
+    /** ほかの値を入れる式を見ずに読む、フィールドの値 */
+    private Optional<String> before(VariableDeclarator v, String name, List<JavaSources.TypeLocation> chain,
+                                    BodyDeclaration<?> except) {
         List<Writer> found = active.get(name);
         List<Writer> methods = new ArrayList<>();
         for (Writer w : found) {
-            if (w.member() instanceof MethodDeclaration m && m != except && !inner(m, found) && !repeats(m, name)) {
+            // except の中で呼ぶメソッドが足す値は、except の中で読む
+            if (w.member() instanceof MethodDeclaration m && m != except && !(except != null && calls(except, m)) && !inner(m, found)
+                    && !repeats(m, name)) {
                 methods.add(w);
             }
         }
         boolean built = found.stream().anyMatch(w -> !(w.member() instanceof MethodDeclaration));
         boolean first = built || v.getInitializer().filter(i -> methods.isEmpty() || !blank(i)).isPresent();
-        int count = methods.size() + (first ? 1 : 0);
+        // 使うメソッドが、足すメソッドを自分で呼んで組み立てるときは、何も足していない値を先に読む
+        first |= except != null && v.getInitializer().isPresent() && found.stream()
+                .anyMatch(w -> w.member() instanceof MethodDeclaration m && calls(except, m));
+        // ほかのクラスで holder.sql = "..." と入れる値
+        List<AssignExpr> outside = self == null || self.arguments() == null
+                ? sources.assignsOf(chain.get(chain.size() - 1).type(), v) : List.of();
+        first |= (!outside.isEmpty() || self != null && !self.others().isEmpty()) && v.getInitializer().filter(i -> !blank(i)).isPresent();
+        // オブジェクトを入れたフィールドを使う、ほかのメソッドで変える値
+        List<List<Done>> others = self == null || self.type().type() != chain.get(0).type() ? List.of() : self.others().stream()
+                .map(o -> o.stream().filter(d -> changesField(d, v, name)).toList()).filter(o -> !o.isEmpty()).toList();
+        int count = methods.size() + (first ? 1 : 0) + outside.size() + others.size();
         if (count == 0) {
             Optional<String> passed = lombokArgument(v, chain);
             if (passed.isPresent()) {
@@ -219,7 +357,20 @@ final class FieldValues {
         if (first && side == 0) {
             return constructed(v, name, chain, null);
         }
-        Writer w = methods.get(side - (first ? 1 : 0));
+        int at = side - (first ? 1 : 0);
+        if (at >= methods.size() + outside.size()) {
+            return Optional.of(run(others.get(at - methods.size() - outside.size()), name, chain,
+                    constructed(v, name, chain, null).orElse("")));
+        }
+        if (at >= methods.size()) {
+            AssignExpr a = outside.get(at - methods.size());
+            String right = inside(null, () -> evaluator.withValues(Map.of(), () -> evaluator.eval(a.getValue(),
+                    new ExprEvaluator.Ctx(a.findCompilationUnit().orElseThrow(), a.findAncestor(TypeDeclaration.class).orElseThrow(),
+                            ExprEvaluator.callableOf(a)))));
+            return Optional.of(a.getOperator() == AssignExpr.Operator.PLUS
+                    ? constructed(v, name, chain, null).orElse("") + right : right);
+        }
+        Writer w = methods.get(at);
         return Optional.of(after(name, chain.get(0), w, constructed(v, name, chain, null).orElse(""), Map.of()));
     }
 
@@ -236,9 +387,13 @@ final class FieldValues {
 
     /** 変えるメソッドのうち、同じクラスの変えるメソッドから呼ぶ private のもの。呼ぶ側で、引数の値を入れて読む */
     private static boolean inner(MethodDeclaration m, List<Writer> found) {
-        return m.isPrivate() && found.stream().anyMatch(w -> w.member() != m && !w.member().findAll(MethodCallExpr.class,
-                c -> own(c) && c.getNameAsString().equals(m.getNameAsString())
-                        && c.getArguments().size() == m.getParameters().size()).isEmpty());
+        return m.isPrivate() && found.stream().anyMatch(w -> w.member() != m && calls(w.member(), m));
+    }
+
+    /** from の中で、自分のメソッド m を呼ぶか */
+    static boolean calls(BodyDeclaration<?> from, MethodDeclaration m) {
+        return from.findFirst(MethodCallExpr.class, c -> own(c) && c.getNameAsString().equals(m.getNameAsString())
+                && c.getArguments().size() == m.getParameters().size()).isPresent();
     }
 
     /** 自分では変えずに、引数の無いメソッドを呼んで変えるだけのメソッドか。呼ばれるメソッドの値と同じになる */
@@ -455,6 +610,18 @@ final class FieldValues {
         List<ConstructorDeclaration> possible = passed != null
                 ? matching(first, self.written())
                 : all.stream().filter(c -> !c.isPrivate() || all.size() == 1 || !delegated(c, all)).toList();
+        if (passed == null && self == null && possible.stream().anyMatch(FieldValues::receivesText)) {
+            // どこで作ったか分からなければ、読み込んだフォルダの new Task("select ...") で渡す値を使う
+            List<ObjectCreationExpr> made = sources.creationsOf(first.type());
+            if (!made.isEmpty() && made.size() <= MAX_CREATIONS) {
+                ObjectCreationExpr o = made.get(evaluator.side(first.type(), "created", made.size()));
+                if (made.size() > 1) {
+                    evaluator.markSkipped();
+                }
+                possible = matching(first, o.getArguments());
+                passed = created(o);
+            }
+        }
         ConstructorDeclaration chosen = possible.isEmpty() ? null
                 : possible.get(evaluator.side(first.type(), "constructor", possible.size()));
         if (possible.size() > 1) {
@@ -485,6 +652,59 @@ final class FieldValues {
             out.add(step);
         }
         return out;
+    }
+
+    /** 読む new の数の上限。これより多ければ、引数の値は分からないものとする */
+    private static final int MAX_CREATIONS = 30;
+
+    private static boolean receivesText(ConstructorDeclaration c) {
+        return c.getParameters().stream().anyMatch(p -> TYPES.matcher(p.getTypeAsString()).matches());
+    }
+
+    /** o に渡した引数の値 */
+    private List<String> created(ObjectCreationExpr o) {
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(o.findCompilationUnit().orElseThrow(), o.findAncestor(TypeDeclaration.class)
+                .orElse(null), ExprEvaluator.callableOf(o));
+        return inside(null, () -> evaluator.quietly(() -> evaluator.withValues(Map.of(), () -> o.getArguments().stream()
+                .map(a -> evaluator.eval(a, ctx)).toList())));
+    }
+
+    /**
+     * レコード type の中で書いた、成分 name の値。作った所が分からなければ、this(...) と、読み込んだフォルダの new で渡す値を
+     * 分かれ道の側にする。レコードの成分でなければ空
+     */
+    Optional<String> ownComponent(String name, TypeDeclaration<?> type, CompilationUnit unit) {
+        int index = type instanceof RecordDeclaration r ? r.getParameters().stream().map(p -> p.getNameAsString()).toList().indexOf(name) : -1;
+        if (index < 0) {
+            return Optional.empty();
+        }
+        Optional<String> passed = component(name, type);
+        if (passed.isPresent()) {
+            return passed;
+        }
+        int size = ((RecordDeclaration) type).getParameters().size();
+        List<Supplier<String>> values = new ArrayList<>();
+        for (ConstructorDeclaration c : type.getConstructors()) {
+            ExplicitConstructorInvocationStmt call = invocation(c);
+            if (call != null && call.isThis() && call.getArguments().size() == size) {
+                values.add(() -> evaluator.eval(call.getArgument(index), new ExprEvaluator.Ctx(unit, type, c)));
+            }
+        }
+        List<ObjectCreationExpr> made = sources.creationsOf(type).stream().filter(o -> o.getArguments().size() == size).toList();
+        for (ObjectCreationExpr o : made.size() > MAX_CREATIONS ? List.<ObjectCreationExpr>of() : made) {
+            values.add(() -> created(o).get(index));
+        }
+        if (values.isEmpty() || !evaluator.enter(type)) {
+            return Optional.empty();
+        }
+        try {
+            if (values.size() > 1) {
+                evaluator.markSkipped();
+            }
+            return Optional.of(values.get(evaluator.side(type, name + " component", values.size())).get());
+        } finally {
+            evaluator.leave(type);
+        }
     }
 
     /** ほかのコンストラクターが this(...) で呼ぶものか */

@@ -293,11 +293,11 @@ class JdbcQueryTest {
         SearchQuery query = SearchQuery.compile("source:jdbc table:items", new SearchQuery.Options(SearchQuery.Mode.ALL,
                 false, false, false, Set.of("SELECT", "INSERT", "UPDATE", "DELETE")));
         assertEquals(4, result.statements().stream().filter(query::matches).count());
-        // 引数で受け取った SQL を渡す jdbc.execute(sql) と、引数で受け取ったテーブルの SimpleJdbcInsert は警告に出す。
-        // Executor の execute は数えない
+        // 引数で受け取った SQL を渡す jdbc.execute(sql) と、コールバックの中の stmt.execute(sql)、引数で受け取ったテーブルの
+        // SimpleJdbcInsert は警告に出す（場所を書くのは 3 つまで。残りの 1 つは UserDao.java:40）。Executor の execute は数えない
         List<String> jdbc = result.warnings().stream().filter(w -> w.startsWith("JDBC、JdbcTemplate、R2DBC の DatabaseClient などに")).toList();
         assertEquals(1, jdbc.size(), result.warnings()::toString);
-        assertTrue(jdbc.get(0).contains("合わせて 3 か所") && jdbc.get(0).contains("UserDao.java:40")
+        assertTrue(jdbc.get(0).contains("合わせて 4 か所") && jdbc.get(0).contains("AttrDao.java:23")
                 && jdbc.get(0).contains("VisitDao.java:29"), jdbc.get(0));
         // 引数を代入したフィールドの SQL は読まない。StatementCallback と ConnectionCallback、テーブルを使わない SET 文と
         // SHUTDOWN、テストで Mockito の anyString() や capture() を渡す式は、SQL を実行しないので数えない

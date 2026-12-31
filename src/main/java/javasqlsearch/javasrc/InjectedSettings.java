@@ -306,7 +306,7 @@ final class InjectedSettings {
 
     /** props.getSql().getFind() や props.sql.find のように、@ConfigurationProperties のクラスの変数から読む値 */
     List<String> ofAccess(Expression e, ExprEvaluator.Ctx ctx) {
-        Property p = property(e, ctx, 0);
+        Property p = evaluator.remember(e, "property", () -> Optional.ofNullable(property(e, ctx, 0))).orElse(null);
         return p == null ? List.of() : sources.settings("${" + p.key() + "}");
     }
 

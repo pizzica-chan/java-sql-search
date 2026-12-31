@@ -6,10 +6,14 @@ import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.DataKey;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
@@ -385,6 +389,56 @@ public final class JavaSources {
             return out;
         });
     }
+
+    /** 型 type の変数を通して、フィールド v に値を入れる式（holder.sql = "..."）。フィールドごとに覚える */
+    List<AssignExpr> assignsOf(TypeDeclaration<?> type, VariableDeclarator v) {
+        String name = v.getNameAsString();
+        String full = type.getFullyQualifiedName().orElse(null);
+        if (full == null || v.getParentNode().orElse(null) instanceof FieldDeclaration f && f.isFinal()) {
+            return List.of();
+        }
+        return assigns.computeIfAbsent(full + "#" + name, k -> {
+            List<AssignExpr> out = new ArrayList<>();
+            CompilationUnit own = type.findCompilationUnit().orElse(null);
+            boolean hidden = v.getParentNode().orElse(null) instanceof FieldDeclaration f && f.isPrivate();
+            java.util.regex.Pattern written = java.util.regex.Pattern.compile("\\.\\s*" + java.util.regex.Pattern.quote(name) + "\\s*\\+?=[^=]");
+            for (CompilationUnit unit : hidden ? java.util.Collections.singletonList(own) : writing(written, false)) {
+                for (AssignExpr a : unit == null ? List.<AssignExpr>of() : unit.findAll(AssignExpr.class,
+                        x -> x.getTarget() instanceof FieldAccessExpr t && t.getNameAsString().equals(name) && !t.getScope().isThisExpr())) {
+                    Declarations declarations = new Declarations();
+                    declarations.withInheritedFields(members);
+                    String holder = declarations.expressionTypeName(((FieldAccessExpr) a.getTarget()).getScope());
+                    String found = holder == null || holder.isEmpty() ? null : members.projectType(a, holder.replaceAll("<.*", ""));
+                    if (found != null && members.lineage(found).contains(full)) {
+                        out.add(a);
+                    }
+                }
+            }
+            return out;
+        });
+    }
+
+    /** 型 type を作る new（子クラスの無名クラスを含む）。テストのコードだけで渡す値は、テストのクラスでなければ除く。型ごとに覚える */
+    List<ObjectCreationExpr> creationsOf(TypeDeclaration<?> type) {
+        String full = type.getFullyQualifiedName().orElse(null);
+        return full == null ? List.of() : creations.computeIfAbsent(full, k -> writing(java.util.regex.Pattern.compile("\\bnew\\s+(?:[\\w.]+\\.)?"
+                + type.getNameAsString() + "\\b"), type.findCompilationUnit().flatMap(u -> locate(u, type)).filter(t -> t.file() != null && !test(t.file())).isPresent()).stream().filter(java.util.Objects::nonNull).flatMap(u -> u.findAll(ObjectCreationExpr.class,
+                o -> o.getType().getNameAsString().equals(type.getNameAsString())
+                        && full.equals(members.projectType(o, o.getType().getNameWithScope()))).stream()).toList());
+    }
+
+    private final Map<String, List<ObjectCreationExpr>> creations = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static boolean test(Path file) {
+        return file.toString().replace('\\', '/').contains("/src/test/");
+    }
+
+    /** written に合うものを書いたファイル。production なら、テストのコードを除く */
+    private List<CompilationUnit> writing(java.util.regex.Pattern written, boolean production) {
+        return allFiles.stream().filter(f -> !(production && test(f)) && written.matcher(textOnce(f)).find()).map(f -> parseOnce(f).orElse(null)).toList();
+    }
+
+    private final Map<String, List<AssignExpr>> assigns = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final Map<String, List<Expression>> uses = new java.util.concurrent.ConcurrentHashMap<>();
 

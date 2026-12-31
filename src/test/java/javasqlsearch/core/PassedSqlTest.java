@@ -142,9 +142,9 @@ class PassedSqlTest {
                 """);
         LoadResult r = MapperScanner.load(root, null, true);
         assertEquals("known(D)", tables(r, "BaseDao.calls"));
-        // 呼ぶ所が無い、呼ぶ相手の型が分からない、メソッド参照で渡す
+        // 呼ぶ所が無い、呼ぶ相手の型が分からない、メソッド参照に要素の分からないリストを渡す
         assertTrue(r.warnings().stream().anyMatch(w -> w.contains("3 か所") && w.contains("BaseDao.java:4")
-                && w.contains("BaseDao.java:5") && w.contains("BaseDao.java:6")), r.warnings()::toString);
+                && w.contains("BaseDao.java:5") && w.contains("BaseDao.java:10")), r.warnings()::toString);
     }
 
     @Test

@@ -75,6 +75,11 @@ final class Elements {
                 || parent instanceof ArrayInitializerExpr;
     }
 
+    /** リストの要素を並べ替えるか減らす呼び出しか */
+    static boolean reduces(MethodCallExpr m) {
+        return REDUCERS.contains(m.getNameAsString()) && !Set.of("clear", "ensureCapacity", "trimToSize").contains(m.getNameAsString());
+    }
+
     private static boolean known(String method) {
         return READERS.contains(method) || VIEWERS.contains(method) || REDUCERS.contains(method);
     }
@@ -110,16 +115,38 @@ final class Elements {
         });
     }
 
-    /** 初期値が、変えられないリスト（List.of("a")、Collections.unmodifiableList(...)）か */
+    /** 初期値が、変えられないリスト（List.of("a")、Collections.unmodifiableList(...)、ImmutableList.builder().add("a").build()）か */
     private static boolean unmodifiable(VariableDeclarator v) {
         return v.getInitializer().orElse(null) instanceof MethodCallExpr m
-                && (m.getNameAsString().equals("of") || m.getNameAsString().equals("copyOf")
+                && (Set.of("of", "copyOf", "singletonList", "singleton").contains(m.getNameAsString()) || built(m) != null
                 || m.getNameAsString().startsWith("unmodifiable"));
+    }
+
+    /** 渡した値を要素にするメソッド */
+    private static final Set<String> FACTORIES = Set.of("List.of", "Set.of", "Stream.of", "Arrays.asList", "Collections.singletonList",
+            "Collections.singleton", "ImmutableList.of", "ImmutableSet.of", "ImmutableSortedSet.of", "Lists.newArrayList",
+            "Lists.newLinkedList", "Sets.newHashSet", "Sets.newLinkedHashSet", "Sets.newTreeSet");
+
+    /** ImmutableList.builder().add("a").add("b").build() と Stream.builder().add("a").build() の要素。違う式か、add のほかで足していれば null */
+    private static List<Expression> built(MethodCallExpr m) {
+        if (!m.getNameAsString().equals("build") || m.getScope().isEmpty()) {
+            return null;
+        }
+        java.util.LinkedList<Expression> out = new java.util.LinkedList<>();
+        Expression e = m.getScope().get();
+        while (e instanceof MethodCallExpr add && add.getNameAsString().equals("add") && add.getScope().isPresent()) {
+            out.addAll(0, add.getArguments());
+            e = add.getScope().get();
+        }
+        boolean builder = e instanceof MethodCallExpr b && Set.of("builder", "builderWithExpectedSize").contains(b.getNameAsString())
+                && b.getScope().map(Node::toString).orElse("").matches("(?:.*\\.)?(?:Immutable\\w*(?:List|Set)|Stream)")
+                || e instanceof ObjectCreationExpr o && o.getType().getNameWithScope().matches("(?:.*\\.)?Immutable\\w*(?:List|Set)\\.Builder");
+        return builder ? out : null;
     }
 
     /**
      * 要素を書いた式。List.of("a", "b")、Arrays.asList(...)、Set.of(...)、Stream.of(...)、{"a", "b"}、new String[] {...}、
-     * new ArrayList<>(List.of(...)) を読む。ほかの式なら null
+     * new ArrayList<>(List.of(...))、Collections.singletonList("a") と、Guava の ImmutableList.of(...) などを読む。ほかの式なら null
      */
     static List<Expression> of(Expression e) {
         if (e instanceof ArrayInitializerExpr a) {
@@ -129,9 +156,11 @@ final class Elements {
             return ac.getInitializer().get().getValues();
         }
         if (e instanceof MethodCallExpr m && m.getScope().isPresent()) {
-            String scope = m.getScope().get().toString().replaceFirst("^java\\.util\\.(?:stream\\.)?", "");
-            boolean factory = m.getNameAsString().equals("of") && Set.of("List", "Set", "Stream").contains(scope)
-                    || m.getNameAsString().equals("asList") && scope.equals("Arrays");
+            String scope = m.getScope().get().toString().replaceFirst("^(?:java\\.util\\.(?:stream\\.)?|com\\.google\\.common\\.collect\\.)", "");
+            boolean factory = FACTORIES.contains(scope + "." + m.getNameAsString());
+            if (built(m) != null) {
+                return built(m);
+            }
             if (m.getNameAsString().equals("nCopies") && scope.equals("Collections") && m.getArguments().size() == 2) {
                 // Collections.nCopies(3, "?")。数が分からなければ 1 つにする
                 String count = m.getArgument(0).toString();

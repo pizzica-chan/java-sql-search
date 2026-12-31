@@ -285,6 +285,7 @@ public final class JpaQueryReader {
         passed.find(javaFiles, (file, lines, unit, call, query, runner) -> readQuery(file, lines, unit, call,
                 (com.github.javaparser.ast.expr.MethodCallExpr) runner.by(), query, runner, out, files, unreadable, unknownNames))
                 .stream().filter(place -> !unreadable.contains(place)).forEach(unreadable::add);
+        passed.linkOthers((key, caller) -> callers.get(key).add(caller));
         if (!unreadable.isEmpty()) {
             warn.accept("EntityManager の createQuery などに、文字列ではないクエリ（Criteria API の CriteriaQuery など）か、"
                     + "値の分からない文字列を渡している所が " + unreadable.size() + " か所あります（" + places(unreadable)
@@ -581,6 +582,7 @@ public final class JpaQueryReader {
         }
         files.add(file);
         callers.computeIfAbsent(namespace + "." + id, k -> new ArrayList<>()).add(caller);
+        passed.made(at, namespace + "." + id);
     }
 
     private static ResolvedStatement withVariants(ResolvedStatement s, List<String> variants, List<String> notes) {
