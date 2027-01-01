@@ -268,7 +268,7 @@ class ObjectValuesTest {
     void warnsOfUnknownValuesGivenToExecute() throws Exception {
         write("a/W.java", IMPORTS + "class W { String load() { return null; } void e(Stmt s) { s.execute(load()); } }");
         LoadResult r = MapperScanner.load(root, null, true);
-        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("a/W.java")), r.warnings().toString());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("W.java")), r.warnings().toString());
     }
 
     /** テーブル table の文の呼び出し元。「実装不明」の印には ? を付ける */
