@@ -322,6 +322,100 @@ class HeldValuesTest {
         assertEquals("bu_a, bu_b", tables(r, "P.builder"));
     }
 
+    /** ループの 1 回めには、使ったあとに足す値は入っていない */
+    @Test
+    void keepsTheNameBeforeLoopsExtendIt() throws Exception {
+        write("a/E.java", IMPORTS + """
+                class E { JdbcTemplate j; boolean x;
+                    void plus(List<String> c) { String t = "pl_a"; for (String s : c) { j.update("delete from " + t); t += "x"; } }
+                    void sum(List<String> c) { String t = "su_a"; for (String s : c) { j.update("delete from " + t); t = t + "x"; } }
+                    void append(List<String> c) { StringBuilder t = new StringBuilder("delete from ap_a"); for (String s : c) { j.update(t.toString()); t.append("x"); } }
+                    void update(int n) { String t = "up_a"; for (int i = 0; i < n; i++, t += "x") { j.update("delete from " + t); } }
+                    void after(List<String> c) { String t = "af_a"; for (String s : c) { t += "x"; } j.update("delete from " + t); }
+                    void maybe() { String t = "mb_a"; if (x) t += "_h"; j.update("delete from " + t); }
+                    void both() { String t = "bt_a"; if (x) { t += "_h"; } else { t += "_i"; } j.update("delete from " + t); }
+                    void always() { String t = "al_a"; t += "_h"; j.update("delete from " + t); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(root, null, true);
+        assertEquals("pl_a, pl_ax", tables(r, "E.plus"));
+        assertEquals("su_a, su_ax", tables(r, "E.sum"));
+        assertEquals("ap_a, ap_ax", tables(r, "E.append"));
+        assertEquals("up_a, up_ax", tables(r, "E.update"));
+        assertEquals("af_a, af_ax", tables(r, "E.after"));
+        assertEquals("mb_a, mb_a_h", tables(r, "E.maybe"));
+        assertEquals("bt_a_h, bt_a_i", tables(r, "E.both"));
+        assertEquals("al_a_h", tables(r, "E.always"));
+    }
+
+    @Test
+    void readsChangesInsideNestedLists() throws Exception {
+        write("a/I.java", IMPORTS + """
+                class I { JdbcTemplate j;
+                    void set() { List<List<String>> l = new ArrayList<>(); l.add(new ArrayList<>(List.of("delete from se_a"))); l.get(0).set(0, "delete from se_b"); j.update(l.get(0).get(0)); }
+                    void each() { List<List<String>> l = new ArrayList<>(); l.add(new ArrayList<>(List.of("delete from ea_a"))); for (List<String> x : l) x.add("delete from ea_b"); l.stream().forEach(x -> x.add("delete from ea_c")); for (String s : l.get(0)) j.update(s); }
+                    void alias() { List<List<String>> l = new ArrayList<>(); l.add(new ArrayList<>(List.of("delete from al_a"))); List<String> x = l.get(0); x.set(0, "delete from al_b"); j.update(l.get(0).get(0)); }
+                    void variable() { List<List<String>> l = new ArrayList<>(); List<String> c = new ArrayList<>(); l.add(c); c.add("delete from va_a"); c = new ArrayList<>(); l.add(c); c.add("delete from va_b"); for (List<String> x : l) x.forEach(j::update); }
+                    void array() { String[][] a = {{"delete from ar_a"}}; a[0][0] = "delete from ar_b"; j.update(a[0][0]); }
+                    void map() { Map<String, List<String>> m = new HashMap<>(); m.put("k", new ArrayList<>()); m.get("k").add("delete from ma_a"); m.get("k").forEach(j::update); }
+                    void method() { List<List<String>> l = List.of(new ArrayList<>(List.of("delete from me_a"))); edit(l); j.update(l.get(0).get(0)); } void edit(List<List<String>> x) { x.get(0).set(0, "delete from me_b"); }
+                    void unknown() { List<List<String>> l = List.of(new ArrayList<>(List.of("delete from un_a"))); fill(l.get(0)); j.update(l.get(0).get(0)); } native void fill(List<String> x);
+                    void later() { List<List<String>> l = new ArrayList<>(); l.add(new ArrayList<>(List.of("delete from la_a"))); j.update(l.get(0).get(0)); l.get(0).set(0, "delete from la_b"); }
+                    void reversed() { List<List<String>> l = new ArrayList<>(List.of(List.of("delete from re_a"), List.of("delete from re_b"))); Collections.reverse(l); l.get(0).forEach(j::update); }
+                    void part() { List<List<String>> l = new ArrayList<>(List.of(List.of("delete from pa_a"), List.of("delete from pa_b"))); l = l.subList(1, 2); l.get(0).forEach(j::update); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(root, null, true);
+        assertEquals("se_a, se_b", tables(r, "I.set"));
+        assertEquals("ea_a, ea_b, ea_c", tables(r, "I.each"));
+        assertEquals("al_a, al_b", tables(r, "I.alias"));
+        assertEquals("va_a, va_b", tables(r, "I.variable"));
+        assertEquals("ar_a, ar_b", tables(r, "I.array"));
+        assertEquals("ma_a", tables(r, "I.map"));
+        assertEquals("me_a, me_b", tables(r, "I.method"));
+        assertEquals("un_a", tables(r, "I.unknown"));
+        assertTrue(notes(r, "I.unknown").contains("値の分からない文字列を渡すこともあります"), notes(r, "I.unknown"));
+        assertEquals("la_a", tables(r, "I.later"));
+        assertEquals("re_a, re_b", tables(r, "I.reversed"));
+        assertEquals("pa_a, pa_b", tables(r, "I.part"));
+    }
+
+    @Test
+    void readsValuesGivenToFunctions() throws Exception {
+        write("a/F.java", IMPORTS + """
+                class Util { static void each(Consumer<String> c, String t) { c.accept("delete from " + t); } static List<String> all(boolean f) { if (f) return List.of("delete from ut_a"); return List.of("delete from ut_b", "delete from ut_c"); } }
+                class F { JdbcTemplate j; boolean f;
+                    void reference() { Consumer<String> c = j::update; c.accept("delete from rf_a"); List.of("delete from rf_b").forEach(c::accept); }
+                    void copied() { Consumer<String> c = x -> j.update(x); c.accept("delete from co_a"); Consumer<String> d = c::accept; d.accept("delete from co_b"); }
+                    void chained() { Consumer<String> c = x -> j.update(x); Consumer<String> n = x -> { }; n.andThen(c).accept("delete from ch_a"); }
+                    void passed() { Util.each(j::update, "ps_a"); Util.each(x -> j.update(x), "ps_b"); }
+                    void optional() { Optional.of("delete from op_a").ifPresent(j::update); }
+                    void multi() { Stream.of("mu_a", "mu_b").<String>mapMulti((x, out) -> { out.accept("delete from " + x); out.accept("delete from z" + x); }).forEach(j::update); }
+                    void flat() { Stream.of("fl_a", "fl_b").flatMap(x -> f ? Stream.of("delete from " + x, "delete from y" + x) : Stream.of("delete from fl_c", "delete from fl_d")).forEach(j::update); }
+                    void block() { Stream.of("bl_a").flatMap(x -> { if (f) return Stream.of("delete from " + x); return Stream.of("delete from bl_b"); }).forEach(j::update); }
+                    void either() { List<String> l = f ? List.of("delete from ei_a", "delete from ei_b") : List.of("delete from ei_c", "delete from ei_d"); l.forEach(j::update); }
+                    void joined() { j.update(String.join(" ", f ? List.of("delete", "from", "jo_a") : List.of("delete", "from", "jo_b"))); }
+                    void returned() { Util.all(f).forEach(j::update); Stream.concat(Stream.of("delete from cc_a"), Stream.of("delete from cc_b")).forEach(j::update); }
+                    static String w(int n) { return "delete from i" + n; } static String w(long n) { return "delete from l" + n; } static String w(String n) { return "delete from s" + n; } static String w(boolean n) { return "delete from b" + n; }
+                    void numbers() { Stream.of(1, 2).map(F::w).forEach(j::update); List.of(3).forEach(x -> j.update(w(x))); Stream.of(4L).map(x -> w(x)).forEach(j::update); Stream.of(true).map(F::w).forEach(j::update); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(root, null, true);
+        assertEquals("rf_a, rf_b", tables(r, "F.reference"));
+        assertEquals("co_a, co_b", tables(r, "F.copied"));
+        assertEquals("ch_a", tables(r, "F.chained"));
+        assertEquals("ps_a, ps_b", tables(r, "F.passed"));
+        assertEquals("op_a", tables(r, "F.optional"));
+        assertEquals("mu_a, mu_b, zmu_a, zmu_b", tables(r, "F.multi"));
+        assertEquals("fl_a, fl_b, fl_c, fl_d, yfl_a, yfl_b", tables(r, "F.flat"));
+        assertEquals("bl_a, bl_b", tables(r, "F.block"));
+        assertEquals("ei_a, ei_b, ei_c, ei_d", tables(r, "F.either"));
+        assertEquals("jo_a, jo_b", tables(r, "F.joined"));
+        assertEquals("cc_a, cc_b, ut_a, ut_b, ut_c", tables(r, "F.returned"));
+        // 呼ばないオーバーロードの SQL は混ぜない
+        assertEquals("btrue, i1, i2, i3, l4", tables(r, "F.numbers"));
+    }
+
     private static String tables(LoadResult r, String method) {
         List<String> found = r.statements().stream().filter(s -> s.fullId().contains("." + method + "@"))
                 .flatMap(s -> s.analysis().tables().keySet().stream()).distinct().sorted().toList();

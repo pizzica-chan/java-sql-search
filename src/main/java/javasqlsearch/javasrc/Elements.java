@@ -125,7 +125,7 @@ final class Elements {
     /** 渡した値を要素にするメソッド */
     private static final Set<String> FACTORIES = Set.of("List.of", "Set.of", "Stream.of", "Arrays.asList", "Collections.singletonList",
             "Collections.singleton", "ImmutableList.of", "ImmutableSet.of", "ImmutableSortedSet.of", "Lists.newArrayList",
-            "Lists.newLinkedList", "Sets.newHashSet", "Sets.newLinkedHashSet", "Sets.newTreeSet");
+            "Lists.newLinkedList", "Optional.of", "Optional.ofNullable", "Sets.newHashSet", "Sets.newLinkedHashSet", "Sets.newTreeSet");
 
     /** ImmutableList.builder().add("a").add("b").build() と Stream.builder().add("a").build() の要素。違う式か、add のほかで足していれば null */
     private static List<Expression> built(MethodCallExpr m) {

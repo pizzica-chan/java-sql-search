@@ -25,7 +25,10 @@
 | 要素を並べて書いたリストと配列（`List.of(...)`、`new String[] {...}`、フィールドに入れたもの）の要素と、あとから要素を変えるかの判定 | `javasrc.Elements`。`${...}` の値と Provider の SQL の両方から使う |
 | Map、リスト、キュー、`Optional`、`Supplier` から取り出す文字列の値（`SQLS.get(key)`、`sqls.forEach(sql -> ...)` のラムダの引数、`orElse`） | `javasrc.HeldValues`。どれを取り出すか決まらなければ、入れた値のすべてを分かれ道の側にする。番号で 1 つに決めてよいのは並び順の変わらない `HeldValues.Ordered` のリストだけ |
 | メソッド参照（`sqls.forEach(dao::run)`、`map(Sqls::wrap)`、`Consumer<String> run = dao::run`）に渡る値 | `javasrc.HeldValues.asCall` で、同じ所に書いたラムダの中の呼び出しにしてから読む。JDBC の呼び出し、引数で渡す SQL、`map` のどれからも使う |
-| ループの何回めかと、変数が空かで決まる条件（`if (i > 0)`、`if (!first)`、`if (it.hasNext())`、`if (sb.length() > 0)`）、使ったあとに入れ直す変数（`sb.append(sep); sep = " AND ";`）の 1 回めの値 | `javasrc.Loops`。要素の数だけ繰り返すのは `ExprEvaluator.eachTime`。決まらない条件は通るものとして読む |
+| ラムダかメソッド参照を、変数、メソッドの引数、`run::accept`、`andThen` に渡してから呼ぶときの値 | `javasrc.GivenValues`。読まない渡し方を見つけたら `open` にして、値の分からないものも渡ることにする |
+| 入れ子のリスト、Map の値のリスト、2 次元の配列の、内側のリストをあとから変える所（`all.get(0).set(0, "...")`、`for (List<String> x : all) x.add("...")`） | `javasrc.InnerLists`。外側のリストの要素の式は `HeldValues.items` |
+| リストを返す式の分かれ道（条件演算子、ラムダとメソッドの `return`） | `javasrc.ExprEvaluator.oneList`。要素を選ぶ分かれ道の名前には `chosenLists()` を足す。足さないと、片方のリストで読んだ番号を、もう片方のリストでは読まない |
+| ループの何回めかと、変数が空かで決まる条件（`if (i > 0)`、`if (!first)`、`if (it.hasNext())`、`if (sb.length() > 0)`）、使ったあとに入れ直すか足す変数（`sb.append(sep); sep = " AND ";`、`exec(t); t += "x";`）の 1 回めの値 | `javasrc.Loops`。要素の数だけ繰り返すのは `ExprEvaluator.eachTime`。決まらない条件は通るものとして読む |
 | メソッドの引数に渡した値（可変長の引数、リストと配列の要素を含む） | `javasrc.ExprEvaluator.bind`。引数の番号と渡した値の番号は、可変長の引数があると一致しないので、`getParameter(i)` を直接使わない |
 | `String.format` と `formatted` の書式（`%1$s`、`%-5s`、はじめの引数の `Locale`） | `javasrc.Formats`。`${...}` の値、Provider の SQL、文の id のどれからも使う |
 | enum の定数のフィールドに入る値を書いた式（`Sort.NAME.column`、`Sort.NAME.getColumn()`） | `javasrc.EnumFields`。`${...}` の値と Provider の SQL の両方から使う |

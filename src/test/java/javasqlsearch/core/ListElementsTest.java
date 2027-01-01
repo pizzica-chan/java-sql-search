@@ -141,7 +141,7 @@ class ListElementsTest {
         String imports = "package p;\nimport java.util.*;\nimport java.util.stream.*;\n";
         Files.writeString(dir.resolve("M.java"), imports + "import org.apache.ibatis.annotations.*;\npublic interface M {\n" + mapper + "}\n");
         Files.writeString(dir.resolve("PP.java"), imports + "public class PP {\n"
-                + "  private static final String[] COLS = {\"c_1\", \"c_2\"};\n  static List<String> names(int k) { return new ArrayList<>(); }\n"
+                + "  private static final String[] COLS = {\"c_1\", \"c_2\"};\n  static List<String> names(int k) { return new ArrayList<>(System.getenv().keySet()); }\n"
                 + "  static void fill(List<String> l) { l.add(\"c_f\"); }\n" + provider + "}\n");
         return MapperScanner.load(dir, null, true);
     }

@@ -877,7 +877,7 @@ final class Declarations {
 
     /** 要素を 1 つずつ受け取るラムダを渡すメソッド */
     private static final Set<String> ELEMENT_METHODS = Set.of("forEach", "forEachOrdered", "removeIf", "filter",
-            "map", "flatMap", "peek", "anyMatch", "allMatch", "noneMatch", "ifPresent", "ifPresentOrElse", "sorted",
+            "map", "mapToObj", "flatMap", "peek", "anyMatch", "allMatch", "noneMatch", "ifPresent", "ifPresentOrElse", "sorted",
             "max", "min", "takeWhile", "dropWhile", "mapToInt", "mapToLong", "mapToDouble", "reduce", "forEachRemaining",
             "ifAvailable", "ifUnique");
     /** CompletableFuture の、結果を最初の引数で受け取るラムダを渡すメソッド（Async を付けた名前も同じ） */
@@ -1003,6 +1003,14 @@ final class Declarations {
         if (e instanceof com.github.javaparser.ast.expr.StringLiteralExpr || e instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr) {
             // Stream.of("a").map(x -> wrap(x)) の x は String
             return new ClassOrInterfaceType(null, "String");
+        }
+        if (e instanceof com.github.javaparser.ast.expr.UnaryExpr u && Set.of(com.github.javaparser.ast.expr.UnaryExpr.Operator.MINUS,
+                com.github.javaparser.ast.expr.UnaryExpr.Operator.PLUS).contains(u.getOperator())) {
+            return exprType(u.getExpression());
+        }
+        if (literalType(e) != null) {
+            return new com.github.javaparser.ast.type.PrimitiveType(com.github.javaparser.ast.type.PrimitiveType.Primitive
+                    .byTypeName(literalType(e)).orElseThrow());
         }
         if (e instanceof ObjectCreationExpr o) {
             return o.getScope().isPresent() ? null : createdTypeNode(o);
@@ -1613,6 +1621,10 @@ final class Declarations {
     private String argumentType(Expression e) {
         String name = MemberTypes.simpleName(exprType(e));
         if (name == null && e instanceof MethodCallExpr m && m.getArguments().isEmpty() && m.getScope().isPresent()
+                && Set.of("length", "size").contains(m.getNameAsString())) {
+            return "int";
+        }
+        if (name == null && e instanceof MethodCallExpr m && m.getArguments().isEmpty() && m.getScope().isPresent()
                 && m.getNameAsString().equals("of")) {
             // 要素の無い Map.of() と List.of()
             String owner = staticOwner(m.getScope().get());
@@ -1626,18 +1638,23 @@ final class Declarations {
         return argumentTypes(m.getArguments());
     }
 
+    /** 数、文字、真偽値のリテラルの型。違えば null */
+    private static String literalType(Expression a) {
+        return a instanceof com.github.javaparser.ast.expr.IntegerLiteralExpr ? "int"
+                : a instanceof com.github.javaparser.ast.expr.LongLiteralExpr ? "long"
+                : a instanceof com.github.javaparser.ast.expr.DoubleLiteralExpr d
+                        ? d.getValue().toLowerCase(java.util.Locale.ROOT).endsWith("f") ? "float" : "double"
+                : a instanceof com.github.javaparser.ast.expr.BooleanLiteralExpr ? "boolean"
+                : a instanceof com.github.javaparser.ast.expr.CharLiteralExpr ? "char" : null;
+    }
+
     /** 引数に渡した式の型の単純名。分からなければ null */
     List<String> argumentTypes(List<Expression> args) {
         List<String> out = new ArrayList<>();
         for (Expression a : args) {
             out.add(a instanceof com.github.javaparser.ast.expr.StringLiteralExpr
                     || a instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr ? "String"
-                    : a instanceof com.github.javaparser.ast.expr.IntegerLiteralExpr ? "int"
-                    : a instanceof com.github.javaparser.ast.expr.LongLiteralExpr ? "long"
-                    : a instanceof com.github.javaparser.ast.expr.DoubleLiteralExpr d
-                            ? d.getValue().toLowerCase(java.util.Locale.ROOT).endsWith("f") ? "float" : "double"
-                    : a instanceof com.github.javaparser.ast.expr.BooleanLiteralExpr ? "boolean"
-                    : a instanceof com.github.javaparser.ast.expr.CharLiteralExpr ? "char"
+                    : literalType(a) != null ? literalType(a)
                     : a instanceof ObjectCreationExpr o ? MemberTypes.simpleName(o.getType()) : argumentType(a));
         }
         return out;
@@ -1796,7 +1813,9 @@ final class Declarations {
             String holder = staticOwner(scope);
             if (holder != null && first != null) {
                 if (FACTORY_HOLDERS.contains(holder) && FACTORY_METHODS.contains(name) && !ownClass(scope, holder)) {
-                    Type t = argumentTypeNode(first);
+                    // List.of(1) の要素は Integer
+                    Type t = argumentTypeNode(first) instanceof com.github.javaparser.ast.type.PrimitiveType p ? p.toBoxedType()
+                            : argumentTypeNode(first);
                     return t instanceof ArrayType a && m.getArguments().size() == 1 ? a.getComponentType() : t;
                 }
                 if (holder.equals("Arrays") && name.equals("stream")) {

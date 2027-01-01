@@ -1757,3 +1757,18 @@
     - `sep = " where "; for (...) { sb.append(sep); sep = " and "; }` は、1 回めも `and` になり、構文解析できない SQL になっていた
     - `Stream.of("a").map(x -> wrap(x))` の `x` の型が分からず、`wrap(int)` の SQL も混ざっていた
   - 直さないもの: コンストラクターの参照に渡る値と、中で書き換えるコンパクトコンストラクターの成分（どちらも注意か警告に出る）。フィールドに入れる文字列の、ループの回ごとの区切り（構文解析できないと表示に出る）
+
+## 2027-01-02 74b9d89 の検証への対応
+
+- 観点: 外部の検証で見つかった残り 7 項目（ループの 1 回めの値、入れ子のリストの内側の変更、`Consumer` の渡し方、`mapMulti` と `flatMap`、呼ばれないオーバーロード、警告にだけ出る書き方）と、その形を少し変えたもの
+- 範囲: `ExprEvaluator`、`HeldValues`、`FieldValues`、`Declarations`。関数に渡す値を `GivenValues` に、内側のリストの変更を `InnerLists` に分けた。約 110 個の小さなコードで、74b9d89 と結果を比べた。実際のプロジェクトは前回と同じもの。画面の表示はブラウザーでは確かめていない
+- モデル: Claude（エフォート: 不明）
+- 結果: 7 項目とも再現し、次のものを直した（`HeldValuesTest`）
+  - ループの中で使ったあとに `t += "x"`、`t = t + "x"`、`sb.append("x")` で足すと、足す前の値が漏れていた。`for` 文の更新の式（`i++, t += "x"`）も同じ
+  - `if` かループの中だけで `t += "_h"` と足すテーブル名は、足さないときの名前が漏れていた。名前のすぐ後ろに文字を足すときだけ、足さない側も読む
+  - `all.get(0).set(0, "...")`、`for` 文の変数、別の変数、渡した先のメソッドで内側のリストを変えると、変える前の SQL だけを出していた
+  - `sqls.forEach(run::accept)` で渡す値が漏れていた。別の変数に入れたもの、`andThen` でつないだもの、メソッドの引数に渡したものも読む
+  - `mapMulti`、条件演算子か `return` で分かれる `flatMap`、リストを返すメソッド、`Stream.concat`、`Optional.ifPresent`、`map.keySet()` を読む（警告には出ていた）
+  - `Stream.of(1).map(Sqls::wrap)` の要素の型が分からず、`wrap(long)` や `wrap(String)` の SQL も混ざっていた
+  - 外側のリストの `Collections.reverse(all)` と `all = all.subList(1, 2)` はすべての要素を残して読む（警告には出ていた）
+  - 直さないもの（どれも警告か注意に出る）: 3 重に入れ子にしたリスト、`new String[2][]` にあとから入れる配列、Map に入れた `Consumer`、自分で作った関数型のインターフェース、`Stream.iterate` と `Stream.generate`

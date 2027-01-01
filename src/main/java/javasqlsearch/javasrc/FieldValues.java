@@ -310,7 +310,7 @@ final class FieldValues {
         }
         String from = before.get();
         String to = changed(d, name, chain, from);
-        return ExprEvaluator.loses(from, to) && evaluator.skips(open, name) ? from : to;
+        return (ExprEvaluator.loses(from, to) || ExprEvaluator.joinsName(from, to)) && evaluator.skips(open, name) ? from : to;
     }
 
     /** 値が before のフィールドを、d で変えた値 */
