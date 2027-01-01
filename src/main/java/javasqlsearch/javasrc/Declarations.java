@@ -732,6 +732,9 @@ final class Declarations {
      * ラムダはその型引数から決める。分からなければ null
      */
     private Type lambdaParameterType(LambdaExpr lambda, int index) {
+        if (lambda instanceof HeldValues.ReferenceLambda written) {
+            return referenceArgument(written.reference());
+        }
         Node parent = lambda.getParentNode().orElse(null);
         if (parent instanceof VariableDeclarator v && v.getInitializer().orElse(null) == lambda) {
             return functionalParameter(v.getType(), index);
@@ -786,11 +789,15 @@ final class Declarations {
      * 分からなければ null
      */
     String referenceArgumentType(com.github.javaparser.ast.expr.MethodReferenceExpr ref) {
+        Type t = referenceArgument(ref);
+        return t == null ? null : typeName(t);
+    }
+
+    private Type referenceArgument(com.github.javaparser.ast.expr.MethodReferenceExpr ref) {
         Node parent = ref.getParentNode().orElse(null);
-        Type t = parent instanceof VariableDeclarator v ? functionalParameter(v.getType(), 0)
+        return parent instanceof VariableDeclarator v ? functionalParameter(v.getType(), 0)
                 : parent instanceof MethodCallExpr call && call.getScope().isPresent() && call.getArguments().contains(ref)
                 && ELEMENT_METHODS.contains(call.getNameAsString()) ? elementType(call.getScope().get()) : null;
-        return t == null ? null : typeName(t);
     }
 
     /**
@@ -992,6 +999,10 @@ final class Declarations {
         }
         if (e instanceof CastExpr c) {
             return c.getType();
+        }
+        if (e instanceof com.github.javaparser.ast.expr.StringLiteralExpr || e instanceof com.github.javaparser.ast.expr.TextBlockLiteralExpr) {
+            // Stream.of("a").map(x -> wrap(x)) の x は String
+            return new ClassOrInterfaceType(null, "String");
         }
         if (e instanceof ObjectCreationExpr o) {
             return o.getScope().isPresent() ? null : createdTypeNode(o);

@@ -66,6 +66,32 @@ final class Loops {
                 .map(Active::count).findFirst().orElse(-1) : -1;
     }
 
+    /** 使う所 use より後ろに書いた式 n が、まだ動いていないか。どちらも囲むループのすべてが 1 回めのときだけ true */
+    boolean notYet(Node n, Node use) {
+        boolean found = false;
+        for (Node p = n.getParentNode().orElse(null); p != null && !(p instanceof CallableDeclaration<?>); p = p.getParentNode().orElse(null)) {
+            if (repeats(p) && Declarations.contains(p, use)) {
+                Node loop = p;
+                if (active.stream().noneMatch(a -> a.node() == loop && a.count() == 0)) {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    /** n と use を囲むループを読んでいて、2 回めから先か */
+    boolean again(Node n, Node use) {
+        return active.stream().anyMatch(a -> a.count() > 0 && Declarations.contains(a.node(), n) && Declarations.contains(a.node(), use));
+    }
+
+    private static boolean repeats(Node n) {
+        return n instanceof com.github.javaparser.ast.stmt.ForStmt || n instanceof com.github.javaparser.ast.stmt.ForEachStmt
+                || n instanceof com.github.javaparser.ast.stmt.WhileStmt || n instanceof com.github.javaparser.ast.stmt.DoStmt
+                || n instanceof com.github.javaparser.ast.expr.LambdaExpr;
+    }
+
     /** n を囲む、いま繰り返しているループの、それぞれ何回めか */
     String countOf(Node n) {
         return active.stream().filter(a -> Declarations.contains(a.node(), n)).map(a -> String.valueOf(a.count()))

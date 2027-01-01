@@ -246,7 +246,7 @@ final class FieldValues {
         List<Done> done = self == null || self.type().type() != chain.get(0).type() ? List.of()
                 : self.done().stream().filter(d -> changesField(d, v, name)).toList();
         if (!done.isEmpty()) {
-            return Optional.of(afterAll(done, v, name, chain, except));
+            return Optional.of(run(done, name, chain, () -> start(v, name, chain, except).orElse("")));
         }
         return start(v, name, chain, except);
     }
@@ -269,53 +269,65 @@ final class FieldValues {
         }
         return d.at() instanceof AssignExpr a
                 ? a.getTarget() instanceof FieldAccessExpr f && f.getNameAsString().equals(v.getNameAsString())
-                : d.at() instanceof MethodCallExpr m && called(m, name) != null;
+                : d.at() instanceof MethodCallExpr m && !called(m, name).isEmpty();
     }
 
-    /** オブジェクトのメソッドの呼び出し m が、フィールド name を変えるメソッドを呼ぶなら、そのメソッド。違えば null */
-    private Writer called(MethodCallExpr m, String name) {
-        return active.get(name).stream().filter(w -> w.member() instanceof MethodDeclaration d
-                && d.getNameAsString().equals(m.getNameAsString()) && MemberTypes.accepts(d, m.getArguments().size())).findFirst().orElse(null);
-    }
-
-    /** done を順に動かしたあとの、フィールドの値 */
-    private String afterAll(List<Done> done, VariableDeclarator v, String name, List<JavaSources.TypeLocation> chain,
-                            BodyDeclaration<?> except) {
-        // 入れ直すものがあれば、その前の値は読まない
-        String fromNothing = evaluator.quietly(() -> run(done, name, chain, START));
-        if (!fromNothing.contains(START)) {
-            return run(done, name, chain, START);
+    /**
+     * オブジェクトのメソッドの呼び出し m が呼ぶ、フィールド name を変えるメソッド。無ければ空。渡す値の型で決まらなければ 2 つ以上になる
+     */
+    private List<Writer> called(MethodCallExpr m, String name) {
+        List<Writer> same = active.get(name).stream().filter(w -> w.member() instanceof MethodDeclaration d
+                && d.getNameAsString().equals(m.getNameAsString()) && MemberTypes.accepts(d, m.getArguments().size())).toList();
+        if (same.isEmpty() || self == null) {
+            return same;
         }
-        return run(done, name, chain, start(v, name, chain, except).orElse(""));
+        // フィールドを変えないオーバーロードと、上書きされた親クラスのメソッドは呼ばない
+        List<MethodDeclaration> possible = evaluator.methodsOf(self.type(), m);
+        return possible.isEmpty() ? same : same.stream().filter(w -> possible.contains(w.member())).toList();
     }
 
-    private String run(List<Done> done, String name, List<JavaSources.TypeLocation> chain, String start) {
-        String value = start;
-        Instance object = self;
-        for (Done d : done) {
-            String before = value;
-            if (d.values() == null) {
-                if (evaluator.side(d.at(), name + " unread", 2) == 1) {
-                    value = evaluator.unknown((Expression) d.at());
-                }
-                continue;
-            }
-            if (d.at() instanceof AssignExpr a) {
-                String right = inside(d.self(), () -> evaluator.withValues(d.values().get(), () -> evaluator.eval(a.getValue(), d.ctx())));
-                value = a.getOperator() == AssignExpr.Operator.PLUS ? value + right : right;
-            } else {
-                MethodCallExpr m = (MethodCallExpr) d.at();
-                Writer w = called(m, name);
-                Map<String, String> bound = new HashMap<>();
-                inside(d.self(), () -> {
-                    evaluator.bind(((MethodDeclaration) w.member()).getParameters(), m.getArguments(), d.ctx(), d.values().get(), bound);
-                    return null;
-                });
-                value = inside(object.until(d), () -> after(name, chain.get(0), w, before, bound));
-            }
-            value = evaluator.unlessSkipped(d, name, before, value);
+    /**
+     * done を順に動かしたあとの、フィールドの値。後ろの式から調べ、値を入れ直す式に着いたら、それより前は読まない。前から順に
+     * 当てはめると、後ろで入れ直す値に隠れた分かれ道の側も、もう読んだことになり、その値が漏れる
+     *
+     * @param start done を動かす前の値
+     */
+    private String run(List<Done> done, String name, List<JavaSources.TypeLocation> chain, Supplier<String> start) {
+        if (done.isEmpty()) {
+            return start.get();
         }
-        return value;
+        Done d = done.get(done.size() - 1);
+        Supplier<String> before = () -> run(done.subList(0, done.size() - 1), name, chain, start);
+        if (d.values() == null) {
+            return evaluator.side(d.at(), name + " unread", 2) == 1 ? evaluator.unknown((Expression) d.at()) : before.get();
+        }
+        List<Node> open = evaluator.skippable(d, name);
+        if (open == null) {
+            return before.get();
+        }
+        if (!evaluator.quietly(() -> changed(d, name, chain, START)).contains(START)) {
+            return evaluator.skips(open, name) ? before.get() : changed(d, name, chain, START);
+        }
+        String from = before.get();
+        String to = changed(d, name, chain, from);
+        return ExprEvaluator.loses(from, to) && evaluator.skips(open, name) ? from : to;
+    }
+
+    /** 値が before のフィールドを、d で変えた値 */
+    private String changed(Done d, String name, List<JavaSources.TypeLocation> chain, String before) {
+        if (d.at() instanceof AssignExpr a) {
+            String right = inside(d.self(), () -> evaluator.withValues(d.values().get(), () -> evaluator.eval(a.getValue(), d.ctx())));
+            return a.getOperator() == AssignExpr.Operator.PLUS ? before + right : right;
+        }
+        MethodCallExpr m = (MethodCallExpr) d.at();
+        List<Writer> possible = called(m, name);
+        Writer w = possible.get(evaluator.side(m, name + " overload", possible.size()));
+        Map<String, String> bound = new HashMap<>();
+        inside(d.self(), () -> {
+            evaluator.bind(((MethodDeclaration) w.member()).getParameters(), m.getArguments(), d.ctx(), d.values().get(), bound);
+            return null;
+        });
+        return inside(self.until(d), () -> after(name, chain.get(0), w, before, bound));
     }
 
     /** ほかの値を入れる式を見ずに読む、フィールドの値 */
@@ -360,7 +372,7 @@ final class FieldValues {
         int at = side - (first ? 1 : 0);
         if (at >= methods.size() + outside.size()) {
             return Optional.of(run(others.get(at - methods.size() - outside.size()), name, chain,
-                    constructed(v, name, chain, null).orElse("")));
+                    () -> constructed(v, name, chain, null).orElse("")));
         }
         if (at >= methods.size()) {
             AssignExpr a = outside.get(at - methods.size());
@@ -614,12 +626,16 @@ final class FieldValues {
             // どこで作ったか分からなければ、読み込んだフォルダの new Task("select ...") で渡す値を使う
             List<ObjectCreationExpr> made = sources.creationsOf(first.type());
             if (!made.isEmpty() && made.size() <= MAX_CREATIONS) {
-                ObjectCreationExpr o = made.get(evaluator.side(first.type(), "created", made.size()));
-                if (made.size() > 1) {
+                // map(Task::new) で渡す値は読まないので、値の分からないものにする
+                int sides = made.size() + (sources.referredNew(first.type()) ? 1 : 0);
+                int side = evaluator.side(first.type(), "created", sides);
+                if (sides > 1) {
                     evaluator.markSkipped();
                 }
-                possible = matching(first, o.getArguments());
-                passed = created(o);
+                if (side < made.size()) {
+                    possible = matching(first, made.get(side).getArguments());
+                    passed = created(made.get(side));
+                }
             }
         }
         ConstructorDeclaration chosen = possible.isEmpty() ? null
@@ -693,6 +709,9 @@ final class FieldValues {
         List<ObjectCreationExpr> made = sources.creationsOf(type).stream().filter(o -> o.getArguments().size() == size).toList();
         for (ObjectCreationExpr o : made.size() > MAX_CREATIONS ? List.<ObjectCreationExpr>of() : made) {
             values.add(() -> created(o).get(index));
+        }
+        if (!values.isEmpty() && sources.referredNew(type)) {
+            values.add(() -> evaluator.unknown(new com.github.javaparser.ast.expr.NameExpr(name)));
         }
         if (values.isEmpty() || !evaluator.enter(type)) {
             return Optional.empty();

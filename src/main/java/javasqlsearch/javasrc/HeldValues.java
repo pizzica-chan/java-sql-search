@@ -107,16 +107,29 @@ final class HeldValues {
         Expression scope = unbound ? item : variable != null ? new NameExpr(variable) : ref.getScope() instanceof TypeExpr t
                 ? named(t.getTypeAsString().replaceAll("<.*", "")) : ref.getScope().clone();
         MethodCallExpr call = new MethodCallExpr(scope, ref.getIdentifier(), unbound ? new NodeList<>() : new NodeList<>(item));
-        LambdaExpr lambda = new LambdaExpr(new NodeList<>(new Parameter(new com.github.javaparser.ast.type.UnknownType(), ITEM)),
-                new ExpressionStmt(call), false) {
-            @Override
-            public Optional<Node> getParentNode() {
-                return ref.getParentNode();
-            }
-        };
+        LambdaExpr lambda = new ReferenceLambda(ref, call);
         lambda.walk(n -> n.setRange(at));
         ref.setData(unbound ? UNBOUND_CALL : CALL, call);
         return call;
+    }
+
+    /** {@link #asCall} のラムダ。もとのメソッド参照と同じ所に書いたものとする */
+    static final class ReferenceLambda extends LambdaExpr {
+        private final MethodReferenceExpr ref;
+
+        private ReferenceLambda(MethodReferenceExpr ref, MethodCallExpr call) {
+            super(new NodeList<>(new Parameter(new com.github.javaparser.ast.type.UnknownType(), ITEM)), new ExpressionStmt(call), false);
+            this.ref = ref;
+        }
+
+        MethodReferenceExpr reference() {
+            return ref;
+        }
+
+        @Override
+        public Optional<Node> getParentNode() {
+            return ref == null ? Optional.empty() : ref.getParentNode();
+        }
     }
 
     private static final DataKey<MethodCallExpr> CALL = new DataKey<>() {
@@ -372,6 +385,10 @@ final class HeldValues {
     private record Item(Expression value, ExprEvaluator.Ctx ctx) {
     }
 
+    /** リストなどの要素と、書いた順に並んでいて番号で取り出せるか */
+    private record Items(List<Item> list, boolean ordered) {
+    }
+
     /**
      * リストを並べたリストや Map から取り出したリストの要素（for (List<String> sqls : all) の sqls、map.get("a")、
      * all.stream().flatMap(List::stream)、二次元配列の a[0]）。どれを取り出すか決まらないときは、すべての要素。読めない式なら空
@@ -379,13 +396,18 @@ final class HeldValues {
     Optional<List<String>> inner(Expression e, ExprEvaluator.Ctx ctx) {
         List<Item> lists = null;
         if (e instanceof NameExpr n) {
-            lists = eachOf(n, ctx);
+            Items all = eachOf(n, ctx);
+            lists = all == null ? null : all.list();
         } else if (e instanceof com.github.javaparser.ast.expr.ArrayAccessExpr a) {
             lists = pick(items(a.getName(), ctx, 0), a.getIndex());
         } else if (e instanceof MethodCallExpr m && m.getScope().isPresent() && m.getArguments().size() == 1) {
             Expression scope = m.getScope().get();
             if (m.getNameAsString().equals("flatMap")) {
-                lists = items(scope, ctx, 0);
+                if (m.getArgument(0) instanceof LambdaExpr l) {
+                    return l.getExpressionBody().flatMap(body -> evaluator.listValues(body, ctx));
+                }
+                Items all = m.getArgument(0) instanceof MethodReferenceExpr ref && ref.getIdentifier().equals("stream") ? items(scope, ctx, 0) : null;
+                lists = all == null ? null : all.list();
             } else if (m.getNameAsString().equals("get")) {
                 Entries map = entries(scope, ctx, 0);
                 String key = key(m.getArgument(0), ctx);
@@ -411,14 +433,14 @@ final class HeldValues {
         return Optional.of(out);
     }
 
-    private static List<Item> pick(List<Item> items, Expression index) {
+    private static List<Item> pick(Items items, Expression index) {
         String number = Numbers.text(index);
-        return items != null && number != null && number.matches("\\d{1,4}") && Integer.parseInt(number) < items.size()
-                ? List.of(items.get(Integer.parseInt(number))) : items;
+        return items == null ? null : items.ordered() && number != null && number.matches("\\d{1,4}")
+                && Integer.parseInt(number) < items.list().size() ? List.of(items.list().get(Integer.parseInt(number))) : items.list();
     }
 
     /** 拡張 for 文かラムダで、要素を 1 つずつ受け取る変数 n の、受け取るもののすべて。違う変数なら null */
-    private List<Item> eachOf(NameExpr n, ExprEvaluator.Ctx ctx) {
+    private Items eachOf(NameExpr n, ExprEvaluator.Ctx ctx) {
         String name = n.getNameAsString();
         for (Node p = n.getParentNode().orElse(null); p != null && p != ctx.method(); p = p.getParentNode().orElse(null)) {
             if (p instanceof ForEachStmt each && each.getVariableDeclarator().getNameAsString().equals(name)) {
@@ -433,20 +455,22 @@ final class HeldValues {
     }
 
     /** リスト、配列、ストリーム、Map の values() の、要素の式。分からないものが入るかもしれなければ null */
-    private List<Item> items(Expression e, ExprEvaluator.Ctx ctx, int depth) {
+    private Items items(Expression e, ExprEvaluator.Ctx ctx, int depth) {
         if (depth > 5) {
             return null;
         }
         List<Expression> written = Elements.of(e);
         if (written != null) {
-            return written.stream().map(x -> new Item(x, ctx)).toList();
+            return new Items(written.stream().map(x -> new Item(x, ctx)).toList(), !e.toString().contains("Set"));
         }
         if (e instanceof MethodCallExpr m && m.getScope().isPresent()) {
             if (m.getNameAsString().equals("values") && m.getArguments().isEmpty()) {
                 Entries map = entries(m.getScope().get(), ctx, 0);
-                return map == null || map.open() ? null : map.list().stream().map(x -> new Item(x.value(), x.ctx())).toList();
+                return map == null || map.open() ? null
+                        : new Items(map.list().stream().map(x -> new Item(x.value(), x.ctx())).toList(), false);
             }
-            return ExprEvaluator.SAME_ELEMENTS.contains(m.getNameAsString()) ? items(m.getScope().get(), ctx, depth + 1) : null;
+            Items same = ExprEvaluator.SAME_ELEMENTS.contains(m.getNameAsString()) ? items(m.getScope().get(), ctx, depth + 1) : null;
+            return same == null ? null : new Items(same.list(), same.ordered() && SAME_ORDER.contains(m.getNameAsString()));
         }
         VariableDeclarator v = e instanceof NameExpr || e instanceof FieldAccessExpr ? evaluator.variable(e, ctx) : null;
         if (v == null || v.getInitializer().isEmpty()) {
@@ -456,24 +480,41 @@ final class HeldValues {
         TypeDeclaration<?> type = v.findAncestor(TypeDeclaration.class).orElse(null);
         Node in = local ? ctx.method() : type;
         ExprEvaluator.Ctx at = local ? ctx : new ExprEvaluator.Ctx(v.findCompilationUnit().orElse(null), type, null);
-        List<Item> first = v.getInitializer().get() instanceof ObjectCreationExpr o && o.getArguments().isEmpty() ? List.of()
+        Items first = v.getInitializer().get() instanceof ObjectCreationExpr o && o.getArguments().isEmpty()
+                ? new Items(List.of(), !o.getType().getNameAsString().contains("Set"))
                 : items(v.getInitializer().get(), at, depth + 1);
         if (first == null || in == null || !Elements.changed(v, in)) {
             return first;
         }
-        // 変えるものが add だけなら、足したものも要素にする
-        List<Item> out = new ArrayList<>(first);
+        // 変えるものが add と set だけなら、入れたものも要素にする
+        List<Item> out = new ArrayList<>(first.list());
+        boolean ordered = first.ordered() && local;
         String name = local ? v.getNameAsString() : ExprEvaluator.FIELD + v.getNameAsString();
         for (Expression use : in.findAll(Expression.class, x -> ExprEvaluator.isVar(x, name))) {
             Node parent = use.getParentNode().orElse(null);
-            if (parent instanceof MethodCallExpr m && m.getScope().orElse(null) == use && m.getNameAsString().equals("add")) {
-                out.add(new Item(m.getArgument(m.getArguments().size() - 1), at.withMethod(ExprEvaluator.callableOf(use))));
-            } else if (!(parent instanceof ForEachStmt) && (!(parent instanceof MethodCallExpr m) || Elements.escapes(use, Set.of()))) {
+            if (use == e || parent instanceof ForEachStmt) {
+                continue;
+            }
+            if (!(parent instanceof MethodCallExpr m) || m.getScope().orElse(null) != use) {
+                // ほかの変数に入れるか、メソッドに渡した先で変えるものは読まない
                 return null;
             }
+            String call = m.getNameAsString();
+            if (Set.of("add", "addFirst", "addLast", "set").contains(call)) {
+                ordered &= (call.equals("add") || call.equals("addLast")) && m.getArguments().size() == 1
+                        && !ExprEvaluator.mayNotRun(use, e, in);
+                out.add(new Item(m.getArgument(m.getArguments().size() - 1), at.withMethod(ExprEvaluator.callableOf(use))));
+            } else if (Elements.escapes(use, Set.of())) {
+                return null;
+            } else {
+                ordered &= !Elements.reduces(m) && !call.equals("clear");
+            }
         }
-        return out;
+        return new Items(out, ordered);
     }
+
+    /** 要素の並び順を変えないメソッド */
+    private static final Set<String> SAME_ORDER = Set.of("stream", "toList", "toArray", "clone", "iterator", "listIterator");
 
     private static final Set<String> RUNS = Set.of("accept", "apply", "test", "applyAsInt", "applyAsLong", "execute", "run", "call");
 
@@ -482,9 +523,31 @@ final class HeldValues {
         boolean local = v.getParentNode().orElse(null) instanceof com.github.javaparser.ast.expr.VariableDeclarationExpr;
         Node in = local ? ctx.method() : v.findAncestor(TypeDeclaration.class).orElse(null);
         String name = local ? v.getNameAsString() : ExprEvaluator.FIELD + v.getNameAsString();
-        return in == null ? List.of() : in.findAll(MethodCallExpr.class, m -> ExprEvaluator.isVar(m.getScope().orElse(null), name)
-                && RUNS.contains(m.getNameAsString()) && m.getArguments().size() == count).stream()
-                .map(m -> evaluator.eval(m.getArgument(index), local ? ctx : ctx.withMethod(ExprEvaluator.callableOf(m)))).toList();
+        List<String> out = new ArrayList<>();
+        // ほかのクラスから呼べるフィールドと、読まない渡し方をした所があれば、値の分からないものも渡る
+        boolean open = !local && !(v.getParentNode().orElse(null) instanceof com.github.javaparser.ast.body.FieldDeclaration f && f.isPrivate());
+        for (Expression use : in == null ? List.<Expression>of() : in.findAll(Expression.class, x -> ExprEvaluator.isVar(x, name))) {
+            ExprEvaluator.Ctx at = local ? ctx : ctx.withMethod(ExprEvaluator.callableOf(use));
+            if (!(use.getParentNode().orElse(null) instanceof MethodCallExpr m)) {
+                open = true;
+            } else if (m.getScope().orElse(null) == use) {
+                if (RUNS.contains(m.getNameAsString()) && m.getArguments().size() == count) {
+                    out.add(evaluator.eval(m.getArgument(index), at));
+                } else {
+                    open = true;
+                }
+            } else if (EACH.contains(m.getNameAsString()) && m.getScope().isPresent() && count == 1) {
+                Optional<List<String>> items = evaluator.listValues(m.getScope().get(), at);
+                items.ifPresent(out::addAll);
+                open |= items.isEmpty();
+            } else {
+                open = true;
+            }
+        }
+        if (open && !out.isEmpty()) {
+            out.add(evaluator.unknown(v.getNameAsExpression()));
+        }
+        return out;
     }
 
     /** Map に入れた値のすべて。Map の中身が分からなければ空 */

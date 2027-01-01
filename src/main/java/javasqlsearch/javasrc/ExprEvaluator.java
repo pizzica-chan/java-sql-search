@@ -1042,6 +1042,10 @@ final class ExprEvaluator {
         String name = objectName(e, ctx);
         AssignExpr from = name == null || name.startsWith(FIELD) ? null : lastAssigned(name, e, ctx);
         FieldValues.Instance object = from == null ? created(e, ctx, depth) : depth < 5 ? instance(from.getValue(), ctx, depth + 1) : null;
+        if (object != null && from != null && position(from) > position(e)) {
+            // ループの前の回で入れたもの。そのあとに変える値は、どのメソッドで入れるものもありうるとして読む
+            return object.untraced();
+        }
         if (object == null || object.constant() != null || name == null) {
             return object;
         }
@@ -1083,7 +1087,7 @@ final class ExprEvaluator {
         return () -> now;
     }
 
-    /** 変数 name に new などで入れ直す式のうち、use で使うオブジェクトを入れるもの。if などで分かれるなら、分かれ道の側から選ぶ */
+    /** 変数 name に new などで入れ直す式のうち、use で使うオブジェクトを入れるもの。if などで分かれるなら、分かれ道の側から選ぶ。宣言で入れたものなら null */
     private AssignExpr lastAssigned(String name, Expression use, Ctx ctx) {
         List<AssignExpr> all = remember(ctx.method(), "objects of " + name, () -> ctx.method().findAll(AssignExpr.class,
                 a -> isVar(a.getTarget(), name) && !(a.getValue() instanceof MethodCallExpr c && isVar(rootOf(c), name))));
@@ -1091,16 +1095,22 @@ final class ExprEvaluator {
             return null;
         }
         List<AssignExpr> found = new ArrayList<>();
-        for (int i = all.size() - 1; i >= 0; i--) {
+        boolean replaced = false;
+        for (int i = all.size() - 1; i >= 0 && !replaced; i--) {
             AssignExpr a = all.get(i);
             if (position(a) < position(use) && !leavesBefore(a, use, ctx.method()) && !otherSide(a, use)) {
                 found.add(a);
-                if (!mayNotRun(a, use, ctx.method())) {
-                    break;
-                }
+                replaced = !mayNotRun(a, use, ctx.method());
             }
         }
-        return found.isEmpty() ? null : found.get(side(use, "object", found.size()));
+        // 必ず通る代入が無ければ、宣言で入れたものを使うこともある。宣言で何も入れていなければ、どれかの代入を通る
+        if (!replaced && !findLocal(name, ctx.method(), use).filter(v -> v.getInitializer().filter(i -> !(i instanceof NullLiteralExpr)).isEmpty())
+                .isPresent() || found.isEmpty()) {
+            found.add(null);
+        }
+        // ループの中で使ったあとに入れ直すものは、次の回で使う
+        all.stream().filter(a -> position(a) > position(use) && Declarations.loopCarried(a, use, ctx.method())).forEach(found::add);
+        return found.get(side(use, "object", found.size()));
     }
 
     /** フィールド name のオブジェクトを、いま読んでいるメソッドのほかで変える式。メソッドごとにまとめる */
@@ -1171,11 +1181,13 @@ final class ExprEvaluator {
             return found;
         });
         boolean all = true;
+        Node scope = name.startsWith(FIELD) || use == null ? ctx.method()
+                : findLocal(name, ctx.method(), use).map(Declarations::scopeOf).orElse(ctx.method());
         for (Expression x : names) {
             if (from != null && position(x) <= position(from)) {
                 continue;
             }
-            if (use != null && (x == use || position(x) >= position(use) && !Declarations.loopCarried(x, use, ctx.method())
+            if (use != null && (x == use || (position(x) >= position(use) || otherSide(x, use)) && !Declarations.loopCarried(x, use, scope)
                     || leavesBefore(x, use, ctx.method()))) {
                 continue;
             }
@@ -1241,14 +1253,19 @@ final class ExprEvaluator {
             return one(named, null, wanted);
         }
         Optional<JavaSources.TypeLocation> declared = typeOf(m.getScope().get(), ctx);
-        if (declared.isEmpty() || one(remember(m, "declared callees", () -> methodsOf(declared.get(), m)), null, wanted) == null) {
+        if (declared.isEmpty() || one(remember(m, "declared callees", () -> callees(declared.get(), m)), null, wanted) == null) {
             return null;
         }
         FieldValues.Instance object = instance(m.getScope().get(), ctx, depth + 1);
-        return object == null || object.constant() != null ? null : one(methodsOf(object.type(), m), object, wanted);
+        return object == null || object.constant() != null ? null : one(callees(object.type(), m), object, wanted);
     }
 
-    private List<Callee> methodsOf(JavaSources.TypeLocation type, MethodCallExpr m) {
+    /** オブジェクトの型 type で、m が呼ぶかもしれないメソッド。引数の型で決まらなければ 2 つ以上になる */
+    List<MethodDeclaration> methodsOf(JavaSources.TypeLocation type, MethodCallExpr m) {
+        return remember(m, "methods of " + type.type().getNameAsString(), () -> callees(type, m).stream().map(Callee::method).toList());
+    }
+
+    private List<Callee> callees(JavaSources.TypeLocation type, MethodCallExpr m) {
         List<JavaSources.TypeLocation> owners = new ArrayList<>();
         addWithParents(type, owners);
         return callees(m, owners, md -> true);
@@ -2073,7 +2090,11 @@ final class ExprEvaluator {
                 return true;
             }
         }
-        return n.findFirst(ConditionalExpr.class, c -> loops.mayDecide(c.getCondition(), name)).isPresent();
+        return n.findFirst(ConditionalExpr.class, c -> loops.mayDecide(c.getCondition(), name)).isPresent()
+                // 使ったあとに入れ直す区切り（sb.append(sep); sep = " AND ";）も、1 回めと 2 回めで違う
+                || loop != null && n.findFirst(NameExpr.class, x -> !x.getNameAsString().equals(name)
+                        && loop.findFirst(AssignExpr.class, a -> isVar(a.getTarget(), x.getNameAsString()) && position(a) > position(x))
+                                .isPresent()).isPresent();
     }
 
     /** 変数 name を変える式 n が、囲む if の条件から見て動くか。条件が決まらない if と else は、分かれ道の側から選ぶ */
@@ -2255,6 +2276,10 @@ final class ExprEvaluator {
     private Changes changesOf(String name, Node key, long declared, Node scope, Ctx ctx, Node use) {
         Node method = ctx.method();
         List<Node> mutations = new ArrayList<>(changesBefore(name, key, declared, scope, ctx, use));
+        if (use != null && loops.inside()) {
+            // String sep = " WHERE "; for (...) { sb.append(sep); sep = " AND "; } の、1 回めの sep は " WHERE "
+            mutations.removeIf(n -> position(n) > position(use) && loops.notYet(n, use));
+        }
         if (use == null && !name.startsWith(FIELD)) {
             dropAfterRebinding(mutations, name, key, method);
         }
@@ -2264,7 +2289,8 @@ final class ExprEvaluator {
         for (Node n : mutations) {
             if (n instanceof Expression a && resets(a, name)) {
                 Statement whole = alwaysRuns(a, name, use, method);
-                if (whole != null) {
+                // ループの中で使ったあとに入れ直す値は 2 回めからなので、1 回めに使う、その前の値も残す
+                if (whole != null && (use == null || position(n) <= position(use) || loops.again(n, use))) {
                     starts.removeIf(s -> !Declarations.contains(whole, s));
                     fromInitial = false;
                 }
@@ -2382,7 +2408,7 @@ final class ExprEvaluator {
             "(?i)(?:[^\\w$]|\\b(?:and|or|where|on|union|all|set)\\b)*");
 
     /** before を after に変えると、テーブルか列の名前が消えるかもしれないか。末尾の「,」や「AND」を削るだけなら false */
-    private static boolean loses(String before, String after) {
+    static boolean loses(String before, String after) {
         int start = 0;
         int max = Math.min(before.length(), after.length());
         while (start < max && before.charAt(start) == after.charAt(start)) {
@@ -2420,34 +2446,48 @@ final class ExprEvaluator {
                 || p instanceof com.github.javaparser.ast.expr.LambdaExpr;
     }
 
-    /** オブジェクトのフィールドの値を before から after に変える式 d を、通らないこともあれば、通るかを分かれ道にして選んだ値 */
-    String unlessSkipped(FieldValues.Done d, String name, String before, String after) {
+    /**
+     * オブジェクトのフィールドの値を変える式 d を通るかを、if と else の側から選ぶ。通らない側なら null、通る側なら、d を
+     * 囲んでいて通らないこともある所（else の無い if、ループ、try など）
+     */
+    List<Node> skippable(FieldValues.Done d, String name) {
+        List<Node> open = new ArrayList<>();
         for (FieldValues.Done x = d; x != null; x = x.outer()) {
-            if (x.use() != null && position(x.at()) > position(x.use())) {
+            if (x.use() != null && (position(x.at()) > position(x.use()) || otherSide(x.at(), x.use()))) {
                 // ループの中で、使ったあとに変える値は、次の回で使う
-                return side(d.at(), name + " loop", 2) == 0 ? before : after;
+                return side(d.at(), name + " loop", 2) == 0 ? null : open;
             }
         }
-        boolean loses = loses(before, after) || before.contains(FieldValues.START) && !after.contains(FieldValues.START);
         for (FieldValues.Done x = d; x != null; x = x.outer()) {
             Set<Node> aroundUse = ancestors(x.use());
-            boolean open = false;
+            boolean skipped = false;
             Node child = x.at();
             for (Node p = child.getParentNode().orElse(null); p != null && p != x.ctx().method() && !aroundUse.contains(p);
                     child = p, p = p.getParentNode().orElse(null)) {
                 if (p instanceof IfStmt i && i.getCondition() != child && i.getElseStmt().isPresent()) {
                     if (side(i, name + " object", 2) != (i.getThenStmt() == child ? 0 : 1)) {
-                        return before;
+                        return null;
                     }
                 } else {
-                    open |= mayBeSkipped(p, child);
+                    skipped |= mayBeSkipped(p, child);
                 }
             }
-            if (loses && open && side(x.at(), name + " skipped", 2) == 1) {
-                return before;
+            if (skipped) {
+                open.add(x.at());
             }
         }
-        return after;
+        return open;
+    }
+
+    /** {@link #skippable} の所のどれかを通らない側を、いまの回で読むか */
+    boolean skips(List<Node> open, String name) {
+        // 外側から順に選ぶ。外側を通らなければ、内側の分かれ道は読んだことにしない
+        for (int i = open.size() - 1; i >= 0; i--) {
+            if (side(open.get(i), name + " skipped", 2) == 1) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static final Map<String, Integer> REWRITERS = Map.of("replace", 3, "delete", 2, "deleteCharAt", 1,

@@ -421,11 +421,26 @@ public final class JavaSources {
     /** 型 type を作る new（子クラスの無名クラスを含む）。テストのコードだけで渡す値は、テストのクラスでなければ除く。型ごとに覚える */
     List<ObjectCreationExpr> creationsOf(TypeDeclaration<?> type) {
         String full = type.getFullyQualifiedName().orElse(null);
-        return full == null ? List.of() : creations.computeIfAbsent(full, k -> writing(java.util.regex.Pattern.compile("\\bnew\\s+(?:[\\w.]+\\.)?"
-                + type.getNameAsString() + "\\b"), type.findCompilationUnit().flatMap(u -> locate(u, type)).filter(t -> t.file() != null && !test(t.file())).isPresent()).stream().filter(java.util.Objects::nonNull).flatMap(u -> u.findAll(ObjectCreationExpr.class,
-                o -> o.getType().getNameAsString().equals(type.getNameAsString())
-                        && full.equals(members.projectType(o, o.getType().getNameWithScope()))).stream()).toList());
+        if (full == null) {
+            return List.of();
+        }
+        return creations.computeIfAbsent(full, k -> {
+            boolean production = type.findCompilationUnit().flatMap(u -> locate(u, type))
+                    .filter(t -> t.file() != null && !test(t.file())).isPresent();
+            return writing(java.util.regex.Pattern.compile("\\bnew\\s+(?:[\\w.]+\\.)?" + type.getNameAsString() + "\\b"), production).stream()
+                    .filter(java.util.Objects::nonNull).flatMap(u -> u.findAll(ObjectCreationExpr.class,
+                            o -> o.getType().getNameAsString().equals(type.getNameAsString())
+                                    && full.equals(members.projectType(o, o.getType().getNameWithScope()))).stream()).toList();
+        });
     }
+
+    /** 型 type を、map(Task::new) のようなコンストラクターの参照で作る所があるか。型ごとに覚える */
+    boolean referredNew(TypeDeclaration<?> type) {
+        return referred.computeIfAbsent(type.getNameAsString(), k -> !writing(java.util.regex.Pattern.compile("\\b" + k
+                + "\\s*(?:<[^;(){}]*>)?\\s*::\\s*new\\b"), true).isEmpty());
+    }
+
+    private final Map<String, Boolean> referred = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final Map<String, List<ObjectCreationExpr>> creations = new java.util.concurrent.ConcurrentHashMap<>();
 

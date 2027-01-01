@@ -25,7 +25,7 @@
 | 要素を並べて書いたリストと配列（`List.of(...)`、`new String[] {...}`、フィールドに入れたもの）の要素と、あとから要素を変えるかの判定 | `javasrc.Elements`。`${...}` の値と Provider の SQL の両方から使う |
 | Map、リスト、キュー、`Optional`、`Supplier` から取り出す文字列の値（`SQLS.get(key)`、`sqls.forEach(sql -> ...)` のラムダの引数、`orElse`） | `javasrc.HeldValues`。どれを取り出すか決まらなければ、入れた値のすべてを分かれ道の側にする。番号で 1 つに決めてよいのは並び順の変わらない `HeldValues.Ordered` のリストだけ |
 | メソッド参照（`sqls.forEach(dao::run)`、`map(Sqls::wrap)`、`Consumer<String> run = dao::run`）に渡る値 | `javasrc.HeldValues.asCall` で、同じ所に書いたラムダの中の呼び出しにしてから読む。JDBC の呼び出し、引数で渡す SQL、`map` のどれからも使う |
-| ループの何回めかと、変数が空かで決まる条件（`if (i > 0)`、`if (!first)`、`if (it.hasNext())`、`if (sb.length() > 0)`） | `javasrc.Loops`。要素の数だけ繰り返すのは `ExprEvaluator.eachTime`。決まらない条件は通るものとして読む |
+| ループの何回めかと、変数が空かで決まる条件（`if (i > 0)`、`if (!first)`、`if (it.hasNext())`、`if (sb.length() > 0)`）、使ったあとに入れ直す変数（`sb.append(sep); sep = " AND ";`）の 1 回めの値 | `javasrc.Loops`。要素の数だけ繰り返すのは `ExprEvaluator.eachTime`。決まらない条件は通るものとして読む |
 | メソッドの引数に渡した値（可変長の引数、リストと配列の要素を含む） | `javasrc.ExprEvaluator.bind`。引数の番号と渡した値の番号は、可変長の引数があると一致しないので、`getParameter(i)` を直接使わない |
 | `String.format` と `formatted` の書式（`%1$s`、`%-5s`、はじめの引数の `Locale`） | `javasrc.Formats`。`${...}` の値、Provider の SQL、文の id のどれからも使う |
 | enum の定数のフィールドに入る値を書いた式（`Sort.NAME.column`、`Sort.NAME.getColumn()`） | `javasrc.EnumFields`。`${...}` の値と Provider の SQL の両方から使う |
@@ -46,7 +46,7 @@
 | 自分のクラスのメソッドの呼び出しで、子クラスがオーバーライドしたメソッドのうち実行時に動くかもしれないもの | SQL の文字列を返すメソッドと、SQL を足すメソッドは `javasrc.ExprEvaluator.withOverriders`（this のクラスが決まっている Provider では使わない）。`SqlUpdate` などを返すメソッドは `javasrc.SqlObjectCalls.makersOf`。どちらも、メソッドがオーバーライドかどうか（引数の型、package-private、ローカルクラス、無名クラス、enum の定数）は `javasrc.Overrides` で判定し、子クラスのファイルは `javasrc.Inheritors.subclassFiles` で探す |
 | 宣言のあとで値の変わる、String と StringBuilder のフィールドの値（ほかのメソッドとコンストラクターで入れる値、`super(...)` と `this(...)` と `new` で渡す引数） | `javasrc.FieldValues`。同じ引数の数のコンストラクターは `Overloads` で絞る。値を変える式かどうかは `ExprEvaluator.changes` で決め、フィールドは `this.x` の形の名前で、同じ名前のローカル変数と分ける。ほかのオブジェクトのメソッドの呼び出しは `ExprEvaluator.ofInstance` で読む。時間がかかるので、`readInstances` を呼んだ読み取り（JDBC、JPA、Provider）だけで使う |
 | `StringBuilder` の途中を書き換える位置（`sb.insert(sb.indexOf("where"), ...)` など）と、中身を読めない書き方で変えている所 | `javasrc.ExprEvaluator` の `index` と `unread`。ほかの変数やメソッドに渡して中身を変えるかは `leaks`、フィールドは `noteUnreadField` で調べる。消す書き換えを足すときは、消さない側も読むように `loses` と `mayNotRun` の判定を通す。読めなかった所は `takeUnread` で受け取って文の注意に足す。注意の始まりの文は `model.SqlStatement.UNREAD_BUILDER_NOTE` で、`search.Unread` もこれを使う |
-| 作ってから使うまでに、ほかのオブジェクトのフィールドを変える式（`q.setSql("...")`、`q.sql = "..."`、`new Q().from("a").where("b")`、オブジェクトを渡したメソッドの中の式） | 集めるのは `javasrc.ExprEvaluator.uses`、動く順に当てはめるのは `javasrc.FieldValues.afterAll`。すべて読めたと分かるとき（`Instance.traced`）だけ、ほかのメソッドが入れる値を候補から外す |
+| 作ってから使うまでに、ほかのオブジェクトのフィールドを変える式（`q.setSql("...")`、`q.sql = "..."`、`new Q().from("a").where("b")`、オブジェクトを渡したメソッドの中の式） | 集めるのは `javasrc.ExprEvaluator.uses`、動く順に当てはめるのは `javasrc.FieldValues.run`。後ろの式から読み、値を入れ直す式に着いたら前は読まない（前から読むと、後ろの値に隠れた分かれ道の側も読んだことになり、その値が漏れる）。すべて読めたと分かるとき（`Instance.traced`）だけ、ほかのメソッドが入れる値を候補から外す |
 | 引数で受け取った SQL を `super(ds, sql)` で親クラスに渡すコンストラクターの、SQL の引数の番号（引数の数の同じコンストラクターが 2 つ以上あれば、2 つ以上になる） | `javasrc.MemberTypes.sqlParameters` |
 | データベースを使うが、SQL を読まないライブラリ（jOOQ、Doma など） | `javasrc.UnreadLibrary`。ライブラリを足すときは 1 行足し、読めるようにしたら消す |
 | SQL の全体か一部を引数で受け取って実行するメソッドと、それを呼ぶ所で渡す値 | `javasrc.PassedSql`。`JdbcQueryReader` と `JpaQueryReader` の両方から使う。オーバーライドしたメソッドが渡した SQL を使わないときの呼び出し元は `linkOthers` で足す |

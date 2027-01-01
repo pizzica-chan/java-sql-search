@@ -81,6 +81,38 @@ class ObjectValuesTest {
         assertEquals("ini_a, old1", tables(r, "V.run"));
     }
 
+    /** 後ろで入れ直す値に隠れる分かれ道の側も、どれかの回で読む */
+    @Test
+    void readsValuesHiddenByLaterChanges() throws Exception {
+        write("a/H.java", HOLDER.replace("String getSql()", "H set(int n) { this.sql = \"select a from n\" + n; return this; } String getSql()"));
+        write("a/W.java", IMPORTS + """
+                class W { JdbcTemplate j; boolean x, y;
+                    void both() { H h = new H("select a from bo_a"); if (x) h.set("select a from bo_b"); else h.set("select a from bo_c"); if (y) h.set("select a from bo_d"); j.queryForList(h.getSql()); }
+                    void caught() { H h = new H("select a from ca_a"); try { h.set("select a from ca_b"); } catch (Exception e) { h.set("select a from ca_c"); } j.queryForList(h.getSql()); }
+                    void otherSide() { H h = new H("select a from os_a"); if (x) { h.set("select a from os_b"); } else { j.queryForList(h.getSql()); } }
+                    void filled() { H h = new H("select a from fi_a"); if (x) fill(h); j.queryForList(h.getSql()); } void fill(H q) { q.set("select a from fi_b"); if (y) q.set("select a from fi_c"); }
+                    void replaced() { H h = new H("select a from re_a"); if (x) h = new H("select a from re_b"); j.queryForList(h.getSql()); }
+                    void nextTime(List<String> l) { H h = new H("select a from nt_a"); for (String s : l) { j.queryForList(h.getSql()); h = new H("select a from nt_b"); } }
+                    void eachTime(List<String> l) { for (String s : l) { H h = new H("select a from et_a"); if (x) { h.set("select a from et_b"); } else { j.queryForList(h.getSql()); } } }
+                    void overload() { H h = new H(); h.set("select a from ol_a"); j.queryForList(h.getSql()); }
+                }
+                class Made { JdbcTemplate j; final String sql; Made(String s) { sql = s; } void run() { j.update(sql); }
+                    static void all() { new Made("delete from md_a").run(); List.of("delete from md_b").stream().map(Made::new).forEach(Made::run); } }
+                """);
+        LoadResult r = MapperScanner.load(root, null, true);
+        assertEquals("bo_b, bo_c, bo_d", tables(r, "W.both"));
+        assertEquals("ca_a, ca_b, ca_c", tables(r, "W.caught"));
+        assertEquals("os_a", tables(r, "W.otherSide"));
+        assertEquals("fi_a, fi_b, fi_c", tables(r, "W.filled"));
+        assertEquals("re_a, re_b", tables(r, "W.replaced"));
+        assertTrue(tables(r, "W.nextTime").contains("nt_a, nt_b"), tables(r, "W.nextTime"));
+        assertEquals("et_a", tables(r, "W.eachTime"));
+        assertEquals("ol_a", tables(r, "W.overload"));
+        // コンストラクターの参照に渡る値は読まないので、注意に出す
+        assertEquals("md_a", tables(r, "Made.run"));
+        assertTrue(notes(r, "Made.run").contains("値の分からない文字列を渡すこともあります"), notes(r, "Made.run"));
+    }
+
     @Test
     void readsSqlGivenToConstructors() throws Exception {
         write("a/T.java", IMPORTS + """
