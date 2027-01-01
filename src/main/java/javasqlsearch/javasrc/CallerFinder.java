@@ -191,11 +191,6 @@ public final class CallerFinder {
     private final Map<String, Map<String, WrapperDef>> idWrappers = new HashMap<>();
 
     /**
-     * 文の id を受け取るメソッドと、それを宣言したクラス。
-     *
-     * @param names 宣言したクラスと、その親クラスとインターフェースの単純名
-     */
-    /**
      * 文の id を受け取るメソッドを宣言したクラス。owner は単純名、names はクラスと親クラスとインターフェースの単純名、
      * fullNames はそのうちソースにあるもののパッケージ付きの名前
      */
@@ -299,6 +294,19 @@ public final class CallerFinder {
         this.mapperNames = mapperWordSet();
     }
 
+    /** mapper の変数を使わない、MyBatis-Plus の Db と ActiveRecord の呼び出し */
+    private DirectEntities direct;
+    /** mapper の無いエンティティの namespace から、その文の id */
+    private Map<String, Set<String>> directStatements = Map.of();
+
+    /** @param statements mapper の無いエンティティの namespace から、その文の id */
+    public void addDirectEntities(LibraryMappers.Result library, Map<String, Set<String>> statements) {
+        if (library.directEntities()) {
+            direct = new DirectEntities(sources, library, this::resolveTypeName);
+            directStatements = statements;
+        }
+    }
+
     /**
      * {@link #find} で見つけた、MyBatis-Plus のサービスの型ごとの、実装のクラスが使う mapper の namespace。
      * 受け継ぐメソッドを呼んだ所は、この mapper の文の呼び出し元にした
@@ -340,7 +348,7 @@ public final class CallerFinder {
     }
 
     private WordSet mapperWordSet() {
-        return WordSet.of(namespacesBySimple.keySet());
+        return new WordSet(namespacesBySimple.keySet());
     }
 
     /**
@@ -689,6 +697,9 @@ public final class CallerFinder {
      * @param expanded 中を調べた default メソッドの名前（呼び合う default メソッドで止まらなくならないように）
      */
     private Set<String> callTargets(String namespace, String method, Set<String> expanded) {
+        if (directStatements.containsKey(namespace)) {
+            return directStatements.get(namespace).contains(method) ? Set.of(namespace + "." + method) : Set.of();
+        }
         Set<String> result = new LinkedHashSet<>(statementsOf(namespace, method, 0));
         if (genericMappers.contains(namespace) || !idsByNamespace.containsKey(namespace)) {
             Set<String> seen = new HashSet<>();
@@ -709,7 +720,7 @@ public final class CallerFinder {
                 for (MethodCallExpr inner : m.findAll(MethodCallExpr.class)) {
                     if (inner.getScope().isEmpty() || inner.getScope().get() instanceof ThisExpr) {
                         result.addAll(callTargets(namespace, inner.getNameAsString(), expanded));
-                    } else if (isMybatisPlusDb(inner.getScope().get())) {
+                    } else if (DirectEntities.isDb(inner.getScope().get())) {
                         // Db.saveBatch(entityList) は、エンティティの mapper（ここでは namespace の mapper）の insert を実行する
                         for (String name : MybatisPlusMethods.SERVICE_METHODS.getOrDefault(inner.getNameAsString(), List.of())) {
                             result.addAll(callTargets(namespace, name, expanded));
@@ -724,18 +735,6 @@ public final class CallerFinder {
             }
         }
         return result;
-    }
-
-    /** 式が MyBatis-Plus の Db のクラスか */
-    private static boolean isMybatisPlusDb(Expression scope) {
-        if (scope instanceof FieldAccessExpr f) {
-            return f.toString().equals(MybatisPlusMethods.DB_CLASS);
-        }
-        if (!(scope instanceof NameExpr n) || !n.getNameAsString().equals("Db")) {
-            return false;
-        }
-        return scope.findCompilationUnit().map(u -> Imports.of(u).resolve("Db", MybatisPlusMethods.DB_CLASS::equals))
-                .isPresent();
     }
 
     /** namespace の mapper か、その継承元の共通の mapper インターフェースに書いた、method の名前の default メソッド */
@@ -772,7 +771,8 @@ public final class CallerFinder {
     /** ファイルを調べて、「namespace.id」ごとに呼び出し元を返す。 */
     public Map<String, List<Caller>> find(List<Path> javaFiles, IntConsumer progress) {
         Map<String, List<Caller>> out = new LinkedHashMap<>();
-        if (mapperNames == null) {
+        // 文が 1 つも無くても、SqlSession に渡した id の文が見つからないことは警告に出す
+        if (namespacesBySimple.isEmpty() && direct == null && javaFiles.stream().noneMatch(f -> sources.textOnce(f).contains("SqlSession"))) {
             return out;
         }
         findSubInterfaces(javaFiles);
@@ -821,7 +821,8 @@ public final class CallerFinder {
             // Mappers.user().findById(id) のように、mapper の名前を書かずに呼ぶファイルもある
             if (!mapperNames.find(text) && !callsStatementName(text)
                     && (serviceNames == null || !serviceNames.find(text))
-                    && !text.contains(MybatisPlusMethods.CHAIN_WRAPPER_SUFFIX)) {
+                    && !text.contains(MybatisPlusMethods.CHAIN_WRAPPER_SUFFIX)
+                    && (direct == null || !direct.mayContain(text))) {
                 if (text.contains("extends")) {
                     subclassCandidates.add(file);
                 }
@@ -854,7 +855,7 @@ public final class CallerFinder {
         }
         unresolved.entrySet().removeIf(e -> {
             String key = e.getKey();
-            boolean mapperCall = key.indexOf('#') > 0;
+            boolean mapperCall = key.indexOf('#') > 0 && !key.startsWith("com.baomidou.");
             if (mapperCall && defaultMethodNames.contains(key.substring(key.indexOf('#') + 1))) {
                 if (!libraryRefs.contains(key)) {
                     return true;
@@ -1797,7 +1798,11 @@ public final class CallerFinder {
                     }
                 } else {
                     targets = mapperTargets(unit.get(), ref.getScope(), ref.getIdentifier(), ref);
-                    if (targets.isEmpty()) {
+                    DirectEntities.Found found = direct == null || !targets.isEmpty() ? null
+                            : direct.find(unit.get(), ref, declarations.referenceArgumentType(ref));
+                    if (found != null) {
+                        targets = directTargets(found, ref);
+                    } else if (targets.isEmpty()) {
                         noteUnresolved(unit.get(), ref.getScope(), ref.getIdentifier(), ref);
                     }
                 }
@@ -2223,7 +2228,28 @@ public final class CallerFinder {
         if (result.isEmpty() && call.getScope().isPresent()) {
             chainTargets(unit, call, result);
         }
+        if (result.isEmpty() && direct != null) {
+            DirectEntities.Found found = direct.find(unit, call, e -> typeOf(e, call), declarations);
+            if (found != null) {
+                directTargets(found, call).forEach(f -> result.put(f, ""));
+            }
+        }
         return result;
+    }
+
+    /** Db と ActiveRecord の呼び出しが実行する文。エンティティか文が分からなければ、SQL の見つからない呼び出しにする */
+    private Set<String> directTargets(DirectEntities.Found found, Node at) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String ns : found.entities()) {
+            found.methods().forEach(m -> out.addAll(callTargets(ns, m)));
+        }
+        // 共通の mapper の default メソッドの中の Db.saveBatch(list) は、default メソッドを呼んだ所の呼び出し元にする
+        boolean common = at.findAncestor(TypeDeclaration.class).flatMap(t -> ((TypeDeclaration<?>) t).getFullyQualifiedName())
+                .filter(commonDefaults::containsKey).isPresent();
+        if (out.isEmpty() && !common) {
+            addCaller(unresolved, found.label(), callerAt(at));
+        }
+        return out;
     }
 
     /**
@@ -2374,6 +2400,10 @@ public final class CallerFinder {
         }
         if (scope == null || scope instanceof ThisExpr) {
             return null;
+        }
+        Set<String> entityNamespaces = direct == null ? Set.of() : direct.chainStart(unit, m, x -> typeOf(x, at), declarations);
+        if (!entityNamespaces.isEmpty()) {
+            return new ChainStart(entityNamespaces, null);
         }
         if (commonDefaultNames.contains(name)) {
             // userMapper.lambda() のように、共通の mapper の default メソッドが組み立てるクラスを返す

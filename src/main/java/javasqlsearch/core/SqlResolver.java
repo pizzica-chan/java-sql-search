@@ -604,6 +604,10 @@ public final class SqlResolver {
             return sb.toString();
         }
 
+        /** 句や条件の区切りだけの separator。要素が 1 つのときと、使うテーブルと列は変わらない */
+        private static final java.util.regex.Pattern PLAIN_SEPARATOR = java.util.regex.Pattern.compile(
+                "(?i)(?:[\\s,;()]|\\b(?:AND|OR|UNION|ALL|DISTINCT|INTERSECT|EXCEPT|MINUS)\\b)*");
+
         private String renderForeach(XNode node, Map<String, String> vars) {
             StringBuilder head = new StringBuilder("FOREACH");
             for (String key : List.of("collection", "item", "index", "separator", "nullable")) {
@@ -617,6 +621,11 @@ public final class SqlResolver {
             String inner = renderChildren(node, vars);
             StringBuilder body = new StringBuilder(open);
             glue(body, inner);
+            String separator = nullToEmpty(attrOrNull(node, "separator", vars));
+            if (!annotate && !inner.isBlank() && !PLAIN_SEPARATOR.matcher(separator).matches()) {
+                // separator に副問い合わせや条件を書いたときは、要素が 2 つのときの SQL にして、そのテーブルと列も読む
+                body.append(separator).append(inner);
+            }
             glue(body, close);
             return wrap(head.toString(), body.toString(), "END FOREACH");
         }

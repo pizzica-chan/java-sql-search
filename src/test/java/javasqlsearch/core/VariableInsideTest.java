@@ -221,7 +221,7 @@ class VariableInsideTest {
     /** コンストラクター、初期化ブロック、値を変える getter と setter（ループの次の回に届く書き込みは readsValuesPutIntoMaps の loopAfter） */
     @Test
     void doesNotGuessValuesThatCodeMayChange() {
-        assertEquals("ctor=?, fluent=name, plain=a, child=?, block=?, twoCtor=id, getter=?, upper=?",
+        assertEquals("ctor=id, fluent=name, plain=a, child=?, block=?, twoCtor=id, getter=?, upper=?",
                 byMethod(var("byOther", "sortColumn")));
     }
 

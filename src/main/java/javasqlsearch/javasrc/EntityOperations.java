@@ -30,15 +30,35 @@ import java.util.Set;
 final class EntityOperations {
 
     /** エンティティに対してすること */
-    enum Kind { READ, INSERT, MERGE, UPDATE, SAVE, DELETE }
+    enum Kind {
+        READ,
+        /** @NaturalId の列で読む */
+        NATURAL,
+        /** Envers の履歴のテーブルを読む */
+        AUDIT, INSERT, MERGE, UPDATE, SAVE, DELETE, LOCK,
+        /** 行をロックして、バージョンの列も増やす */
+        LOCK_INCREMENT
+    }
 
     /** JPA の EntityManager のメソッド */
     private static final Map<String, Kind> JPA = Map.of("find", Kind.READ, "getReference", Kind.READ, "refresh",
-            Kind.READ, "persist", Kind.INSERT, "merge", Kind.MERGE, "remove", Kind.DELETE);
+            Kind.READ, "persist", Kind.INSERT, "merge", Kind.MERGE, "remove", Kind.DELETE,
+            "lock", Kind.LOCK);
     /** Hibernate の Session と StatelessSession だけにあるメソッド */
-    private static final Map<String, Kind> HIBERNATE = Map.of("get", Kind.READ, "load", Kind.READ, "save", Kind.INSERT,
-            "insert", Kind.INSERT, "update", Kind.UPDATE, "saveOrUpdate", Kind.SAVE, "upsert", Kind.SAVE, "delete",
-            Kind.DELETE);
+    private static final Map<String, Kind> HIBERNATE = Map.ofEntries(Map.entry("get", Kind.READ),
+            Map.entry("load", Kind.READ), Map.entry("save", Kind.INSERT), Map.entry("insert", Kind.INSERT),
+            Map.entry("update", Kind.UPDATE), Map.entry("saveOrUpdate", Kind.SAVE), Map.entry("upsert", Kind.SAVE),
+            Map.entry("replicate", Kind.SAVE), Map.entry("delete", Kind.DELETE),
+            // エンティティのクラスを渡して、続けて load(id) などを呼ぶメソッド
+            Map.entry("byId", Kind.READ), Map.entry("byMultipleIds", Kind.READ), Map.entry("byNaturalId", Kind.NATURAL),
+            Map.entry("bySimpleNaturalId", Kind.NATURAL), Map.entry("byMultipleNaturalId", Kind.NATURAL),
+            Map.entry("findMultiple", Kind.READ), Map.entry("findByNaturalId", Kind.NATURAL),
+            Map.entry("findMultipleByNaturalId", Kind.NATURAL), Map.entry("getMultiple", Kind.READ),
+            Map.entry("insertMultiple", Kind.INSERT), Map.entry("updateMultiple", Kind.UPDATE),
+            Map.entry("upsertMultiple", Kind.SAVE), Map.entry("deleteMultiple", Kind.DELETE));
+    /** Hibernate Envers の AuditReader と、その createQuery() が返すもののメソッド */
+    private static final Set<String> AUDITS = Set.of("find", "getRevisions", "forEntitiesAtRevision",
+            "forEntitiesModifiedAtRevision", "forRevisionsOfEntity", "forRevisionsOfEntityWithChanges");
     /** EntityManager を返すメソッドの名前（宣言が見えないとき） */
     private static final Set<String> MANAGER_GETTERS = Set.of("getEntityManager", "entityManager", "createEntityManager",
             "em", "getEm");
@@ -105,6 +125,9 @@ final class EntityOperations {
     /** EntityManager か Session の、エンティティを読み書きするメソッドの呼び出しなら、その種類。違えば null */
     Kind kind(Expression call, CompilationUnit unit) {
         String name = method(call);
+        if (call instanceof MethodCallExpr m && AUDITS.contains(name) && !m.getArguments().isEmpty() && audit(m, unit)) {
+            return Kind.AUDIT;
+        }
         if (name == null || !JPA.containsKey(name) && !HIBERNATE.containsKey(name)) {
             return null;
         }
@@ -118,7 +141,28 @@ final class EntityOperations {
             // HibernateTemplate の find は、HQL を受け取る
             return null;
         }
+        if (name.equals("lock")) {
+            return call.toString().contains("FORCE_INCREMENT") ? Kind.LOCK_INCREMENT : Kind.LOCK;
+        }
         return JPA.containsKey(name) ? JPA.get(name) : owner.equals("EntityManager") ? null : HIBERNATE.get(name);
+    }
+
+    /** AuditReader（AuditReaderFactory.get(em) か、その型の変数）の呼び出しか */
+    private boolean audit(MethodCallExpr call, CompilationUnit unit) {
+        Expression scope = call.getScope().orElse(null);
+        if (scope instanceof MethodCallExpr q && q.getNameAsString().equals("createQuery") && q.getArguments().isEmpty()) {
+            scope = q.getScope().orElse(null);
+        }
+        if (scope == null || unit.getImports().stream().noneMatch(i -> i.getNameAsString().startsWith("org.hibernate.envers"))) {
+            return false;
+        }
+        String type = receivers.expressionTypeName(scope);
+        return type != null && type.endsWith("AuditReader") || audits(scope)
+                || scope instanceof NameExpr n && audits(receivers.varInitializer(n, n.getNameAsString()));
+    }
+
+    private static boolean audits(Expression e) {
+        return e instanceof MethodCallExpr m && m.getScope().filter(s -> s.toString().endsWith("AuditReaderFactory")).isPresent();
     }
 
     /** Spring の HibernateTemplate の、HQL の文字列を最初の引数に受け取るメソッドの呼び出しか */
@@ -262,6 +306,19 @@ final class EntityOperations {
             return;
         }
         String type = e instanceof ClassExpr c ? c.getType().asString() : declarations.expressionTypeName(e);
+        if (e instanceof com.github.javaparser.ast.expr.StringLiteralExpr name) {
+            // session.get("com.example.User", id) のように、エンティティの名前を渡すもの
+            out.add(name.getValue());
+            return;
+        }
+        if (depth == 0 && !(e instanceof ClassExpr) && e.getParentNode().orElse(null) instanceof MethodCallExpr m
+                && m.getNameAsString().endsWith("Multiple")) {
+            // session.insertMultiple(users) は、リストの要素の型
+            String generic = declarations.genericTypeName(e);
+            out.add(generic != null && generic.endsWith(">") ? generic.substring(generic.indexOf('<') + 1, generic.length() - 1)
+                    : null);
+            return;
+        }
         if (!(e instanceof ClassExpr) && type != null && type.matches("(?:java\\.lang\\.)?Class\\b.*")) {
             // Class<User> type の変数なら User。Class<?> と Class<T> からは決まらない
             out.add(declarations.classArgumentName(e));

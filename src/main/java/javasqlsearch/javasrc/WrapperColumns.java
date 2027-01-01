@@ -148,30 +148,148 @@ public final class WrapperColumns {
     private final JavaSources sources;
     private final ExprEvaluator evaluator;
     private final Map<String, MybatisPlusTables.Entity> entities;
+    private final List<LibraryMappers.LibraryMapper> mappers = new ArrayList<>();
 
     public WrapperColumns(JavaSources sources, LibraryMappers.Result library) {
         this.sources = sources;
         this.evaluator = new ExprEvaluator(sources);
         this.entities = new LinkedHashMap<>();
-        for (LibraryMappers.LibraryMapper m : library.mappers()) {
-            if (m.entity() != null) {
-                entities.putIfAbsent(m.mapper(), m.entity());
+        for (List<LibraryMappers.LibraryMapper> list : List.of(library.mappers(), library.entities())) {
+            for (LibraryMappers.LibraryMapper m : list) {
+                mappers.add(m);
+                if (m.entity() != null) {
+                    entities.putIfAbsent(m.mapper(), m.entity());
+                }
             }
         }
+    }
+
+    /** mapper に書いた SQL に、引数の Wrapper の条件や列を入れる所（${ew.customSqlSegment} など） */
+    private static final Pattern SEGMENT = Pattern.compile(
+            "\\$\\{\\s*(\\w+)\\.(customSqlSegment|sqlSegment|normal\\.sqlSegment|sqlSet|sqlSelect)\\s*}");
+
+    /** 文の SQL に、Wrapper の条件を入れる所があるか */
+    public static boolean hasSegment(List<String> sqls) {
+        return sqls.stream().anyMatch(sql -> sql.contains("${") && SEGMENT.matcher(sql).find());
+    }
+
+    /**
+     * mapper に書いた文の、Wrapper の 1 つの引数。
+     *
+     * @param name   SQL の中の引数の名前（ew）
+     * @param index  引数の番号
+     * @param sqls   文の SQL（choose の分岐ごと）
+     * @param entity Wrapper のエンティティ。分からなければ、列の無いもの
+     */
+    private record Segment(String id, String method, String name, int index, List<String> sqls,
+                           MybatisPlusTables.Entity entity) {
+
+        /** Wrapper から読んだものを入れた SQL。SQL の断片は構文解析できないことがあるので、1 つずつ別の SQL にする */
+        List<String> filled(Parts p) {
+            Set<String> out = new LinkedHashSet<>();
+            String tail = (p.group().isEmpty() ? "" : " GROUP BY " + String.join(", ", p.group()))
+                    + (p.order().isEmpty() ? "" : " ORDER BY " + String.join(", ", p.order()));
+            if (!(p.select().isEmpty() && p.sets().isEmpty() && p.where().isEmpty() && tail.isEmpty())) {
+                fill(String.join(" AND ", p.where()), tail, String.join(", ", p.sets()), String.join(", ", p.select()), out);
+            }
+            p.rawWhere().forEach(raw -> fill(raw, "", "", "", out));
+            p.rawSets().forEach(raw -> fill("", "", raw, "", out));
+            return List.copyOf(out);
+        }
+
+        private void fill(String where, String tail, String sets, String select, Set<String> out) {
+            for (String sql : sqls) {
+                out.add(SEGMENT.matcher(sql).replaceAll(m -> java.util.regex.Matcher.quoteReplacement(
+                        switch (m.group(2)) {
+                            // ほかの引数の Wrapper の分は、条件が無いものとして読む
+                            case "customSqlSegment" -> !m.group(1).equals(name) ? ""
+                                    : (where.isEmpty() ? "" : " WHERE " + where) + tail;
+                            case "sqlSet" -> sets.isEmpty() || !m.group(1).equals(name) ? m.group() : sets;
+                            case "sqlSelect" -> select.isEmpty() || !m.group(1).equals(name) ? "*" : select;
+                            default -> !m.group(1).equals(name) ? "1 = 1" : (where.isEmpty() ? "1 = 1" : where) + tail;
+                        })));
+            }
+        }
+    }
+
+    /** 文の id に、Wrapper の引数の番号を付けたものから */
+    private final Map<String, Segment> segments = new LinkedHashMap<>();
+
+    /** 文 id の SQL に入れる Wrapper の引数を、mapper のメソッドから調べる */
+    private void addSegments(String id, List<String> sqls) {
+        int dot = id.lastIndexOf('.');
+        String mapper = dot < 0 ? "" : id.substring(0, dot).replace('$', '.');
+        int simple = mapper.lastIndexOf('.');
+        TypeDeclaration<?> type = sources.findType(mapper.substring(simple + 1), simple < 0 ? "" : mapper.substring(0, simple))
+                .map(JavaSources.TypeLocation::type).orElse(null);
+        MethodDeclaration method = type == null ? null : type.getMethodsByName(id.substring(dot + 1)).stream().findFirst()
+                .orElse(null);
+        if (method == null) {
+            return;
+        }
+        Set<String> names = new LinkedHashSet<>();
+        List<String> used = sqls.stream().filter(sql -> SEGMENT.matcher(sql).find()).distinct().toList();
+        used.forEach(sql -> SEGMENT.matcher(sql).results().forEach(m -> names.add(m.group(1))));
+        List<Integer> wrappers = java.util.stream.IntStream.range(0, method.getParameters().size())
+                .filter(i -> WRAPPER_TYPE.matcher(method.getParameter(i).getTypeAsString()).matches()).boxed().toList();
+        for (String name : names) {
+            Integer index = wrappers.stream().filter(i -> name.equals(parameterName(method, type, i))).findFirst()
+                    .orElse(wrappers.size() == 1 ? wrappers.get(0) : null);
+            if (index != null) {
+                segments.put(id + "#" + index, new Segment(id, method.getNameAsString(), name, index, used,
+                        segmentEntity(id.substring(0, dot), method.getParameter(index).getTypeAsString())));
+            }
+        }
+    }
+
+    /** SQL の中で使う引数の名前。@Param に書いた名前か、書いていなければ引数の名前 */
+    private String parameterName(MethodDeclaration method, TypeDeclaration<?> type, int index) {
+        Parameter p = method.getParameter(index);
+        return p.getAnnotations().stream().filter(a -> a.getName().getIdentifier().equals("Param")).findFirst()
+                .flatMap(a -> JavaMapperReader.member(a, "value"))
+                // Constants.WRAPPER は MyBatis-Plus の定数で、値は ew
+                .map(e -> e.toString().matches("(?:.*\\.)?WRAPPER") ? "ew" : evaluator.eval(e,
+                        new ExprEvaluator.Ctx(method.findCompilationUnit().orElse(null), type, null)))
+                .orElse(p.getNameAsString());
+    }
+
+    /** Wrapper の型引数のエンティティ。型引数が型変数のときなどは、mapper のエンティティにする */
+    private MybatisPlusTables.Entity segmentEntity(String mapper, String wrapperType) {
+        int open = wrapperType.indexOf('<');
+        String written = open < 0 ? "" : wrapperType.substring(open + 1, wrapperType.lastIndexOf('>')).replaceAll("<.*", "");
+        String simple = written.substring(written.lastIndexOf('.') + 1).trim();
+        MybatisPlusTables.Entity own = entities.get(mapper);
+        if (own != null && (own.classNames().contains(simple) || simple.length() <= 1 || simple.startsWith("?"))) {
+            return own;
+        }
+        return mappers.stream().filter(m -> m.entity() != null && m.entityType() != null
+                        && m.entityType().substring(m.entityType().lastIndexOf('.') + 1).equals(simple))
+                .map(LibraryMappers.LibraryMapper::entity).findFirst()
+                .orElse(new MybatisPlusTables.Entity(simple, "", null, List.of(), List.of(), null, null, null, null, List.of(),
+                        List.of(), List.of(), "", Map.of(), Set.of(simple), List.of()));
+    }
+
+    private MybatisPlusTables.Entity entityOf(String id) {
+        return segments.containsKey(id) ? segments.get(id).entity() : entities.get(id.substring(0, id.lastIndexOf('.')));
     }
 
     /**
      * 文ごとに、呼び出し元の Wrapper を読む。
      *
      * @param callers   文（「mapper の完全な名前.メソッド」）から、その呼び出し元。Wrapper を受け取らないメソッドの文は飛ばす
+     * @param written   ${ew.customSqlSegment} などで Wrapper の条件を入れる、mapper に書いた文から、その SQL
      * @param javaFiles 読み込んだ Java のソース。引数で受け取った Wrapper を渡している所を探す
      */
-    public Map<String, Result> read(Map<String, List<Caller>> callers, List<Path> javaFiles) {
+    public Map<String, Result> read(Map<String, List<Caller>> callers, Map<String, List<String>> written,
+                                    List<Path> javaFiles) {
+        written.forEach(this::addSegments);
         // 同じファイルを何度も構文解析しないように、ファイルごとにまとめる
         Map<Path, List<Map.Entry<String, Caller>>> byFile = new LinkedHashMap<>();
+        segments.forEach((key, s) -> callers.getOrDefault(s.id(), List.of()).stream().filter(c -> c.via().isEmpty())
+                .forEach(c -> byFile.computeIfAbsent(c.file(), k -> new ArrayList<>()).add(Map.entry(key, c))));
         callers.forEach((id, list) -> {
             int dot = id.lastIndexOf('.');
-            if (dot > 0 && entities.containsKey(id.substring(0, dot))
+            if (dot > 0 && !written.containsKey(id) && entities.containsKey(id.substring(0, dot))
                     && MybatisPlusMethods.WRAPPER_METHODS.contains(id.substring(dot + 1))) {
                 list.stream().filter(c -> c.via().isEmpty())
                         .forEach(c -> byFile.computeIfAbsent(c.file(), k -> new ArrayList<>()).add(Map.entry(id, c)));
@@ -198,11 +316,20 @@ public final class WrapperColumns {
             }
             for (Map.Entry<String, Caller> e : list) {
                 String id = e.getKey();
-                String method = id.substring(id.lastIndexOf('.') + 1);
-                MybatisPlusTables.Entity entity = entities.get(id.substring(0, id.lastIndexOf('.')));
+                Segment segment = segments.get(id);
+                String method = segment != null ? segment.method() : id.substring(id.lastIndexOf('.') + 1);
+                MybatisPlusTables.Entity entity = entityOf(id);
                 Reader reader = new Reader(unit, entity, mappersAt.get(place(e.getValue())).size() > 1);
                 try {
                     List<MethodCallExpr> here = calls.getOrDefault(e.getValue().line(), List.of());
+                    if (segment != null) {
+                        here.stream().filter(c -> c.getNameAsString().equals(method)
+                                && c.getArguments().size() > segment.index()).forEach(c -> {
+                                    reader.understood = true;
+                                    reader.argument(c.getArgument(segment.index()));
+                                });
+                        here = List.of();
+                    }
                     boolean named = here.stream().anyMatch(c -> runs(c, method));
                     // 同じ行に selectList(...) と selectCount(...) を書いていれば、この文のメソッドの呼び出しだけを読む
                     here.stream().filter(c -> !named || runs(c, method) || !runsOther(c))
@@ -221,7 +348,15 @@ public final class WrapperColumns {
             passedFrom(now, javaFiles, round, sqls, uses, pending);
         }
         Map<String, Result> out = new LinkedHashMap<>();
-        sqls.forEach((id, set) -> out.put(id, new Result(List.copyOf(set), uses.getOrDefault(id, List.of()))));
+        sqls.forEach((id, set) -> out.merge(segments.containsKey(id) ? segments.get(id).id() : id,
+                new Result(List.copyOf(set), uses.getOrDefault(id, List.of())), (a, b) -> {
+                    // Wrapper の引数が 2 つ以上ある文
+                    List<String> both = new ArrayList<>(a.sqls());
+                    both.addAll(b.sqls());
+                    List<WrapperUse> all = new ArrayList<>(a.uses());
+                    all.addAll(b.uses());
+                    return new Result(both, all);
+                }));
         return out;
     }
 
@@ -239,11 +374,14 @@ public final class WrapperColumns {
 
     private void add(String id, Caller caller, Parts parts, boolean unread, Map<String, Set<String>> sqls,
                      Map<String, List<WrapperUse>> uses) {
-        MybatisPlusTables.Entity entity = entities.get(id.substring(0, id.lastIndexOf('.')));
-        List<String> made = MybatisPlusMethods.wrapperSqls(id.substring(id.lastIndexOf('.') + 1), entity, parts);
+        MybatisPlusTables.Entity entity = entityOf(id);
+        Segment segment = segments.get(id);
+        List<String> made = segment != null ? segment.filled(parts)
+                : MybatisPlusMethods.wrapperSqls(id.substring(id.lastIndexOf('.') + 1), entity, parts);
         sqls.computeIfAbsent(id, k -> new LinkedHashSet<>()).addAll(made);
         if (unread || !made.isEmpty()) {
-            WrapperUse use = new WrapperUse(caller, made.stream().map(sql -> MybatisPlusMethods.shorten(sql, entity))
+            WrapperUse use = new WrapperUse(caller, made.stream().map(sql -> segment != null
+                    ? SqlText.collapse(sql) : MybatisPlusMethods.shorten(sql, entity))
                     .toList(), unread);
             List<WrapperUse> list = uses.computeIfAbsent(id, k -> new ArrayList<>());
             if (!list.contains(use)) {
@@ -278,7 +416,7 @@ public final class WrapperColumns {
                     if (c.getArguments().size() != p.given().count()) {
                         continue;
                     }
-                    Reader reader = new Reader(unit, entities.get(p.id().substring(0, p.id().lastIndexOf('.'))), p.common());
+                    Reader reader = new Reader(unit, entityOf(p.id()), p.common());
                     boolean calls;
                     try {
                         calls = reader.calls(c, p.given());
@@ -758,9 +896,17 @@ public final class WrapperColumns {
                         built(m, name, depth + 1, null, null, null);
                     }
                 }
-            } else if (!RUNS.matcher(c.getNameAsString()).matches()) {
+            } else if (!RUNS.matcher(c.getNameAsString()).matches() && !mapperCall(c)) {
                 incomplete = true;
             }
+        }
+
+        /** mapper の型の変数からの呼び出しか。mapper のメソッドは、受け取った Wrapper に条件を足さない */
+        private boolean mapperCall(MethodCallExpr c) {
+            Expression scope = c.getScope().map(WrapperColumns::strip).orElse(null);
+            String type = scope instanceof NameExpr n ? typeOf(n)
+                    : scope instanceof FieldAccessExpr f && f.getScope() instanceof ThisExpr ? fieldType(f, f.getNameAsString()) : null;
+            return type != null && mappers.stream().anyMatch(m -> m.mapper().endsWith("." + type) || m.mapper().equals(type));
         }
 
         /** クラスの名前から呼んだ（QueryUtils.addOrder(w, fields)）、ソースにある static のメソッド。同じ数の引数のものをすべて返す */

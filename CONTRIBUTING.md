@@ -51,6 +51,15 @@
 | `StringBuilder` の途中を書き換える位置（`sb.insert(sb.indexOf("where"), ...)` など）と、中身を読めない書き方で変えている所 | `javasrc.ExprEvaluator` の `index` と `unread`。ほかの変数やメソッドに渡して中身を変えるかは `leaks`、フィールドは `noteUnreadField` で調べる。消す書き換えを足すときは、消さない側も読むように `loses` と `mayNotRun` の判定を通す。読めなかった所は `takeUnread` で受け取って文の注意に足す。注意の始まりの文は `model.SqlStatement.UNREAD_BUILDER_NOTE` で、`search.Unread` もこれを使う |
 | 作ってから使うまでに、ほかのオブジェクトのフィールドを変える式（`q.setSql("...")`、`q.sql = "..."`、`new Q().from("a").where("b")`、オブジェクトを渡したメソッドの中の式） | 集めるのは `javasrc.ExprEvaluator.uses`、動く順に当てはめるのは `javasrc.FieldValues.run`。後ろの式から読み、値を入れ直す式に着いたら前は読まない（前から読むと、後ろの値に隠れた分かれ道の側も読んだことになり、その値が漏れる）。すべて読めたと分かるとき（`Instance.traced`）だけ、ほかのメソッドが入れる値を候補から外す |
 | 引数で受け取った SQL を `super(ds, sql)` で親クラスに渡すコンストラクターの、SQL の引数の番号（引数の数の同じコンストラクターが 2 つ以上あれば、2 つ以上になる） | `javasrc.MemberTypes.sqlParameters` |
+| Wrapper に足した条件を、自分で書いた SQL の `${ew.customSqlSegment}` などに入れる | `javasrc.WrapperColumns` の `Segment` |
+| `Db`、`SimpleQuery`、ActiveRecord のように、mapper を通さずにエンティティの文を実行する MyBatis-Plus のメソッド | `javasrc.DirectEntities`。エンティティは `javasrc.LibraryMappers` の `entities` と `directEntities` で探す |
+| エンティティグラフに書いた関連 | `javasrc.EntityGraphs`。関連を読む JPQL にして、`JpaQueryReader` が文の SQL に足す |
+| Hibernate Envers の履歴のテーブルと列 | `javasrc.JpaEntities.audit`。書き込む SQL は `SpringDataMethods.audits` |
+| 主キーの値を作るテーブルと、エンティティに書いた SQL（`@SQLInsert`、`@Loader` など） | `javasrc.JpaEntities` の `idTable` と `customSql` |
+| `new SearchForm("name")` のように、コンストラクターとレコードの成分に渡した値が入るフィールド | `javasrc.ConstructorValues`。`${...}` の値で使う。SQL を組み立てるオブジェクトのフィールドは `FieldValues` が読む |
+| `<bind>` の value の式を、つないだ項と条件演算子の両側に分ける | `javasrc.BindExpressions` |
+| フレームワークが呼ぶメソッド（影響範囲の入口） | `javasrc.CallGraph`。アノテーションは `LISTENERS` などの集合に、型とメソッドの名前で見分けるものは `FRAMEWORK_METHODS` に 1 行足す |
+| 入れ子の深いソースを読むためのスタックの大きさ | `javasrc.DeepStack`。ソースを読む入口の `MapperScanner.load` と `CallGraph.build` を、この中で動かす |
 | データベースを使うが、SQL を読まないライブラリ（jOOQ、Doma など） | `javasrc.UnreadLibrary`。ライブラリを足すときは 1 行足し、読めるようにしたら消す |
 | SQL の全体か一部を引数で受け取って実行するメソッドと、それを呼ぶ所で渡す値 | `javasrc.PassedSql`。`JdbcQueryReader` と `JpaQueryReader` の両方から使う。オーバーライドしたメソッドが渡した SQL を使わないときの呼び出し元は `linkOthers` で足す |
 | 共通の DAO（`class BaseDao<T>`）の `T` に、子クラスと変数の宣言で書いた型 | `javasrc.TypeBindings` |

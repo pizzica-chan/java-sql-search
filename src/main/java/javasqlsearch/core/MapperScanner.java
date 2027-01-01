@@ -27,6 +27,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import javasqlsearch.javasrc.CallerFinder;
+import javasqlsearch.javasrc.DeepStack;
 import javasqlsearch.javasrc.JavaMapperReader;
 import javasqlsearch.javasrc.VariableTracer;
 import javasqlsearch.javasrc.JavaSources;
@@ -110,6 +111,16 @@ public final class MapperScanner {
      * @param traceVariables SQL に残った ${...} の値を、呼び出し元からたどるか。たどらなければ、文の variables は空
      */
     public static LoadResult load(Path root, Consumer<String> progress, boolean traceVariables) throws IOException {
+        try {
+            return DeepStack.call(() -> read(root, progress, traceVariables));
+        } catch (IOException | RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("読み込みを中断しました: " + e, e);
+        }
+    }
+
+    private static LoadResult read(Path root, Consumer<String> progress, boolean traceVariables) throws IOException {
         Consumer<String> report = progress == null ? s -> { } : progress;
         List<String> warnings = Collections.synchronizedList(new ArrayList<>());
         // 読み込みのお知らせ。対応の要らない説明（SQL を推定した文など）で、画面では警告と分けて出す
@@ -188,10 +199,16 @@ public final class MapperScanner {
         }
 
         report.accept("呼び出し元を探し中");
-        List<String[]> ids = resolved.stream().filter(r -> !jpaReader.outsideRepository(r) && !jdbcReader.made(r))
+        // mapper の無いエンティティの文は、エンティティの変数の呼び出しを mapper の呼び出しと読み違えないように、別に渡す
+        Set<String> entityNamespaces = library.entities().stream().map(LibraryMappers.LibraryMapper::mapper)
+                .collect(java.util.stream.Collectors.toSet());
+        List<String[]> ids = resolved.stream().filter(r -> !jpaReader.outsideRepository(r) && !jdbcReader.made(r)
+                        && !(entityNamespaces.contains(r.namespace()) && mybatisPlus.contains(r)))
                 .map(r -> new String[] {r.namespace(), r.id()}).toList();
         CallerFinder finder = new CallerFinder(sources, ids);
         finder.addLibraryMappers(library.mappers().stream().map(LibraryMappers.LibraryMapper::mapper).toList());
+        finder.addDirectEntities(library, entityNamespaces.stream().filter(made::containsKey)
+                .collect(java.util.stream.Collectors.toMap(ns -> ns, made::get)));
         Map<String, List<Caller>> found = finder.find(files.java(), n -> report.accept(
                 "呼び出し元を探し中: " + n + " / " + files.java().size()));
         // EntityManager の createQuery などと、JDBC の prepareStatement などを呼んだ場所も、その文の呼び出し元にする
@@ -249,23 +266,29 @@ public final class MapperScanner {
 
         // MyBatis-Plus の文は、呼び出し元で組み立てている Wrapper の条件の列も読む
         Map<String, List<Caller>> generatedCallers = new LinkedHashMap<>();
+        // mapper に書いた SQL に、引数の Wrapper の条件を ${ew.customSqlSegment} などで入れる文
+        Map<String, List<String>> segmented = new LinkedHashMap<>();
         for (ResolvedStatement r : resolved) {
-            if (generated.contains(r)) {
-                String fullId = qualify(r.namespace(), r.id());
+            String fullId = qualify(r.namespace(), r.id());
+            boolean segment = !generated.contains(r) && WrapperColumns.hasSegment(r.resolved().variants());
+            if (segment) {
+                segmented.computeIfAbsent(fullId, k -> new ArrayList<>()).addAll(r.resolved().variants());
+            }
+            if (segment || generated.contains(r)) {
                 generatedCallers.put(fullId, nested.callers().getOrDefault(fullId, List.of()));
             }
         }
         if (!generatedCallers.isEmpty()) {
             report.accept("MyBatis-Plus の Wrapper を読み込み中");
         }
-        Map<String, WrapperColumns.Result> wrappers = new WrapperColumns(sources, library).read(generatedCallers, files.java());
+        Map<String, WrapperColumns.Result> wrappers = new WrapperColumns(sources, library).read(generatedCallers, segmented, files.java());
 
         report.accept("SQL を構文解析中: " + resolved.size() + " 件");
         List<SqlStatement> statements = resolved.parallelStream()
                 .map(r -> analyze(r, nested.callers().getOrDefault(qualify(r.namespace(), r.id()), List.of()),
                         nested.runBy().getOrDefault(qualify(r.namespace(), r.id()), List.of()),
                         variables.getOrDefault(r, List.of()),
-                        generated.contains(r) ? wrappers.get(qualify(r.namespace(), r.id())) : null))
+                        wrappers.get(qualify(r.namespace(), r.id()))))
                 .toList();
 
         report.accept("読み込み完了");

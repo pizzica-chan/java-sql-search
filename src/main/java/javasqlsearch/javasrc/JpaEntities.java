@@ -131,6 +131,13 @@ public final class JpaEntities {
     /** @Column か @JoinColumn に insertable = false、updatable = false を書いたフィールド */
     private final Set<Field> notInserted = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private final Set<Field> notUpdated = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    /** Hibernate の @NaturalId のフィールド */
+    private final Set<Field> naturalIds = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    /** Hibernate Envers の @Audited と @NotAudited を付けたフィールド */
+    private final Set<Field> audited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    private final Set<Field> notAudited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    /** @AuditJoinTable に書いた、結合のテーブルの履歴のテーブルの名前 */
+    private final Map<Field, String> auditJoinTables = new java.util.IdentityHashMap<>();
     /** @Version のフィールド */
     private final Set<Field> versionFields = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     /** エンティティを読むときにすぐに読む関連（ManyToOne と OneToOne の既定か、EAGER と書いたもの） */
@@ -153,6 +160,14 @@ public final class JpaEntities {
     private final Map<String, Discriminator> joinedDiscriminators = new HashMap<>();
     /** @SQLRestriction か @Where に書いた、いつも付く条件（完全な名前から。継承の親に書いたものを含む） */
     private final Map<String, String> restrictions = new HashMap<>();
+    /** @TenantId のフィールド。Hibernate は、エンティティを読む SQL にこの列の条件を付ける */
+    private final Set<Field> tenantFields = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    /** 主キーの値を作るのに使う @TableGenerator の名前か、名前を書かない TABLE のときの空文字（エンティティの完全な名前から） */
+    private final Map<String, String> idGenerators = new HashMap<>();
+    /** @TableGenerator に書いた、主キーの値を作るテーブル（name に書いた名前から） */
+    private final Map<String, IdTable> idTables = new HashMap<>();
+    /** @SQLInsert、@SQLUpdate、@SQLSelect、@Loader に書いた SQL（完全な名前から。中の Map はアノテーションの名前から） */
+    private final Map<String, Map<String, String>> customSqls = new HashMap<>();
     /** @SQLDelete に書いた、1 件ずつの削除で DELETE の代わりに実行する SQL（完全な名前から） */
     private final Map<String, String> sqlDeletes = new HashMap<>();
     /** @SoftDelete のエンティティ（完全な名前）から、削除したかを入れる列と、削除していない行の値 */
@@ -350,7 +365,7 @@ public final class JpaEntities {
     /** フィールド f を changed に替え、f について覚えたことを changed に写す */
     private Field replace(Map<String, Field> fields, Field f, Field changed) {
         for (Set<Field> marks : List.of(idFields, notInserted, notUpdated, versionFields, eagerFields, unnamedKeys,
-                primaryKeyJoins)) {
+                primaryKeyJoins, naturalIds, audited, notAudited, tenantFields)) {
             if (marks.contains(f)) {
                 marks.add(changed);
             }
@@ -363,7 +378,7 @@ public final class JpaEntities {
                 pairs.put(changed, pairs.get(f));
             }
         }
-        for (Map<Field, String> texts : List.of(keyColumns, fieldRestrictions, linkRestrictions)) {
+        for (Map<Field, String> texts : List.of(keyColumns, fieldRestrictions, linkRestrictions, auditJoinTables)) {
             if (texts.containsKey(f)) {
                 texts.put(changed, texts.get(f));
             }
@@ -601,6 +616,14 @@ public final class JpaEntities {
 
     /** エンティティのクラスを書いた場所 */
     private final Map<String, JavaSources.TypeLocation> locations = new LinkedHashMap<>();
+
+    /** エンティティと、そのクラスを書いた場所 */
+    Map<Entity, JavaSources.TypeLocation> entityLocations() {
+        Map<Entity, JavaSources.TypeLocation> out = new java.util.IdentityHashMap<>();
+        locations.forEach((name, loc) -> out.put(byClass.get(name), loc));
+        return out;
+    }
+
     /** 読み込んだソースの型の完全な名前から、それを実装するか継承したエンティティ。初めて使うときに作る */
     private Map<String, List<Entity>> subtypes;
 
@@ -868,6 +891,11 @@ public final class JpaEntities {
                 table = schema.isBlank() ? name : schema + "." + name;
             }
         }
+        // @Subselect はテーブルの代わりに SQL の結果を読むエンティティ
+        String select = text(t.getAnnotations(), "Subselect", "value", ctx);
+        if (select != null) {
+            table = "(" + select.strip().replaceAll("\\s*;$", "") + ")";
+        }
         boolean named = table != null;
         if (table == null) {
             // 継承の SINGLE_TABLE では、子のエンティティも親のテーブルを使う
@@ -964,17 +992,116 @@ public final class JpaEntities {
         if (delete != null) {
             sqlDeletes.put(className, delete);
         }
-        List<AnnotationExpr> written = new ArrayList<>(own);
+        idGenerator(chain, loc, className, ctx);
+        Map<String, String> custom = customSqls(own, ctx);
+        if (!custom.isEmpty()) {
+            customSqls.put(className, custom);
+        }
+        List<AnnotationExpr> written = new ArrayList<>(own.stream()
+                .filter(a -> !custom.containsKey(a.getName().getIdentifier())).toList());
         loc.type().getFields().forEach(f -> written.addAll(f.getAnnotations()));
         loc.type().getMethods().forEach(m -> written.addAll(m.getAnnotations()));
-        List<String> unread = List.of("Filter", "Filters", "FilterJoinTable", "SQLInsert", "SQLUpdate", "SQLSelect",
-                        "SQLDeleteAll", "JoinFormula", "JoinColumnOrFormula", "JoinColumnsOrFormulas", "AssociationOverride",
-                        "AssociationOverrides", "Any", "ManyToAny").stream()
+        List<String> unread = List.of("Filter", "Filters", "FilterJoinTable", "SQLInsert", "SQLInserts", "SQLUpdate",
+                        "SQLUpdates", "SQLSelect", "Loader", "SQLDeleteAll", "JoinFormula", "JoinColumnOrFormula",
+                        "JoinColumnsOrFormulas", "AssociationOverride", "AssociationOverrides", "Any", "ManyToAny").stream()
                 .filter(n -> annotation(written, n).isPresent()).map(n -> "@" + n).toList();
         if (!unread.isEmpty()) {
             customNotes.put(className, "エンティティ " + entityName + " に書いた " + String.join("、", unread)
                     + " は読んでいません。その条件と列は入っていないか、違う名前になっています。");
         }
+    }
+
+    /**
+     * 主キーの値を作るテーブル（@GeneratedValue(strategy = GenerationType.TABLE) と @TableGenerator）。
+     *
+     * @param table  テーブルの名前
+     * @param key    どの主キーの値かを入れる列
+     * @param value  次の値を入れる列
+     * @param named  @TableGenerator にテーブルの名前を書いたか
+     */
+    public record IdTable(String table, String key, String value, boolean named) {
+    }
+
+    /** 主キーの値を作る方法を、@Id を書いたフィールドか getter から読む。@TableGenerator は、どのクラスに書いたものも使える */
+    private void idGenerator(List<JavaSources.TypeLocation> chain, JavaSources.TypeLocation loc, String className,
+                             ExprEvaluator.Ctx ctx) {
+        Set<TypeDeclaration<?>> seen = new java.util.HashSet<>();
+        for (JavaSources.TypeLocation cur = loc; cur != null && seen.add(cur.type()) && seen.size() < 10;
+                cur = parent(cur).orElse(null)) {
+            ExprEvaluator.Ctx in = new ExprEvaluator.Ctx(cur.unit(), cur.type(), null);
+            List<List<AnnotationExpr>> members = new ArrayList<>(List.of(cur.type().getAnnotations()));
+            cur.type().getFields().forEach(f -> members.add(f.getAnnotations()));
+            cur.type().getMethods().forEach(m -> members.add(m.getAnnotations()));
+            for (List<AnnotationExpr> anns : members) {
+                List<AnnotationExpr> tables = new ArrayList<>(anns.stream()
+                        .filter(a -> a.getName().getIdentifier().equals("TableGenerator")).toList());
+                annotation(anns, "TableGenerators").ifPresent(a -> tables.addAll(annotations(a, "value")));
+                for (AnnotationExpr a : tables) {
+                    String table = text(List.of(a), "TableGenerator", "table", in);
+                    String schema = text(List.of(a), "TableGenerator", "schema", in);
+                    IdTable made = new IdTable((schema == null || table == null ? "" : schema + ".")
+                            + (table != null ? table : physical("hibernate_sequences")),
+                            Optional.ofNullable(text(List.of(a), "TableGenerator", "pkColumnName", in))
+                                    .orElse(physical("sequence_name")),
+                            Optional.ofNullable(text(List.of(a), "TableGenerator", "valueColumnName", in))
+                                    .orElse(physical("next_val")), table != null);
+                    String name = Optional.ofNullable(text(List.of(a), "TableGenerator", "name", in)).orElse("");
+                    idTables.putIfAbsent(name, made);
+                    // Jakarta Persistence 3.2 では、同じ所に書いた @TableGenerator に名前を付けなくてよい
+                    if (annotation(anns, "GeneratedValue").isPresent() && name.isEmpty()) {
+                        idTables.put("|" + className, made);
+                        idGenerators.putIfAbsent(className, "|" + className);
+                    }
+                }
+                annotation(anns, "GeneratedValue").filter(a -> hasId(anns)).ifPresent(a -> {
+                    String generator = text(anns, "GeneratedValue", "generator", in);
+                    if (generator != null || a.toString().contains("TABLE")) {
+                        idGenerators.putIfAbsent(className, generator == null ? "" : generator);
+                    }
+                });
+            }
+        }
+    }
+
+    /** エンティティの主キーの値を作るテーブル。テーブルを使わなければ null */
+    public IdTable idTable(Entity e) {
+        String generator = idGenerators.get(e.className());
+        return generator == null ? null : generator.isEmpty() && !idTables.containsKey("")
+                ? new IdTable(physical("hibernate_sequences"), physical("sequence_name"), physical("next_val"), false)
+                : idTables.get(generator);
+    }
+
+    /** @SQLInsert などに書いた SQL を、アノテーションの名前から引く。読めないものと、ほかのテーブルのためのものは入れない */
+    private Map<String, String> customSqls(List<AnnotationExpr> own, ExprEvaluator.Ctx ctx) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String name : List.of("SQLInsert", "SQLUpdate", "SQLSelect")) {
+            String sql = text(own, name, "sql", ctx);
+            if (sql != null && text(own, name, "table", ctx) == null) {
+                out.put(name, sql);
+            }
+        }
+        String loader = text(own, "Loader", "namedQuery", ctx);
+        List<AnnotationExpr> queries = new ArrayList<>(own.stream()
+                .filter(a -> a.getName().getIdentifier().equals("NamedNativeQuery")).toList());
+        annotation(own, "NamedNativeQueries").ifPresent(a -> queries.addAll(annotations(a, "value")));
+        for (AnnotationExpr a : queries) {
+            String sql = text(List.of(a), "NamedNativeQuery", "query", ctx);
+            if (loader != null && sql != null && loader.equals(text(List.of(a), "NamedNativeQuery", "name", ctx))) {
+                out.put("Loader", sql);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Hibernate が作る SQL の代わりに実行する、エンティティに書いた SQL。
+     *
+     * @param kind INSERT（@SQLInsert）、UPDATE（@SQLUpdate）、SELECT（主キーで読む SQL の代わりの @SQLSelect と @Loader）
+     */
+    public String customSql(Entity e, String kind) {
+        Map<String, String> found = customSqls.getOrDefault(e.className(), Map.of());
+        return kind.equals("INSERT") ? found.get("SQLInsert") : kind.equals("UPDATE") ? found.get("SQLUpdate")
+                : found.getOrDefault("SQLSelect", found.get("Loader"));
     }
 
     /** @SoftDelete に書いた（書いていなければ既定の）列と、削除していない行の値 */
@@ -1059,7 +1186,7 @@ public final class JpaEntities {
 
     /**
      * Hibernate がエンティティのテーブルにいつも付ける条件。継承の SINGLE_TABLE の子を見分ける列、@SQLRestriction（@Where）、
-     * @SoftDelete の条件を AND でつなぐ。無ければ null
+     * @SoftDelete、@TenantId の条件を AND でつなぐ。無ければ null
      *
      * @param alias テーブルの別名を返す。引数は、主なテーブルとは別のテーブル（主なテーブルなら null）。別名を付けない
      *              ときは null を返す
@@ -1076,6 +1203,11 @@ public final class JpaEntities {
             out.add(prefix + d.column() + (values.size() == 1 ? " = " + values.get(0)
                     : " IN (" + String.join(", ", values) + ")"));
         }
+        e.fields().values().stream().filter(tenantFields::contains).distinct().filter(f -> f.column() != null).forEach(f -> {
+            String table = tableOf(f);
+            out.add((main == null || table == null || table.equals(e.table()) ? prefix : alias.apply(table) + ".")
+                    + f.column() + " = ?");
+        });
         String restriction = restrictions.get(e.className());
         if (restriction != null) {
             out.add(main == null ? "(" + restriction + ")" : "(" + qualify(restriction, e, alias) + ")");
@@ -1110,6 +1242,95 @@ public final class JpaEntities {
         return e.fields().values().stream().filter(versionFields::contains)
                 .filter(f -> table.equals(tableOf(f) != null ? tableOf(f) : e.table()))
                 .map(Field::column).findFirst().orElse(null);
+    }
+
+    /** @Subselect のエンティティか。テーブルが無いので、読むことしかできない */
+    public boolean subselect(Entity e) {
+        return e.table().startsWith("(");
+    }
+
+    /** @NaturalId のフィールドの列。無ければ空 */
+    public List<String> naturalIdColumns(Entity e) {
+        return e.fields().entrySet().stream().filter(f -> !f.getKey().equals(ID_KEY) && naturalIds.contains(f.getValue()))
+                .flatMap(f -> columns(Map.of(f.getKey(), f.getValue())).stream()).toList();
+    }
+
+    /**
+     * Hibernate Envers がエンティティを書き込むたびに行を足す履歴のテーブル。
+     *
+     * @param tables   履歴のテーブルから、履歴に残す列（主キーを除く）。JOINED の継承の親のテーブルなども入れる
+     * @param revision 変更の番号と時刻を入れるテーブル（REVINFO か、@RevisionEntity のエンティティのテーブル）
+     * @param idColumn revision の主キーの列
+     * @param rev      履歴のテーブルの、変更の番号の列
+     * @param type     履歴のテーブルの、変更の種類の列
+     */
+    public record Audit(Map<String, List<String>> tables, String revision, String idColumn, String rev, String type) {
+    }
+
+    private static boolean envers(CompilationUnit unit, AnnotationExpr a) {
+        String name = "org.hibernate.envers.Audited";
+        return a.getNameAsString().equals(name) || Imports.of(unit).resolve("Audited", name::equals) != null;
+    }
+
+    /** クラスに Envers の @Audited を付けているか */
+    private static boolean auditedType(TypeDeclaration<?> t) {
+        return t != null && annotation(t.getAnnotations(), "Audited")
+                .filter(a -> envers(t.findCompilationUnit().orElse(null), a)).isPresent();
+    }
+
+    /** フィールドの値を、Envers の履歴に残すか */
+    private boolean audited(Field f) {
+        return !notAudited.contains(f) && (audited.contains(f) || auditedType(declaredIn.get(f)));
+    }
+
+    /** エンティティの履歴のテーブル。Envers の @Audited を付けていなければ null */
+    public Audit audit(Entity e) {
+        boolean any = e.fields().values().stream().anyMatch(this::audited);
+        JavaSources.TypeLocation loc = locations.get(e.className());
+        if (loc == null || !any && !auditedType(loc.type())) {
+            return null;
+        }
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(loc.unit(), loc.type(), null);
+        String table = text(loc.type().getAnnotations(), "AuditTable", "value", ctx);
+        String schema = text(loc.type().getAnnotations(), "AuditTable", "schema", ctx);
+        Map<String, List<String>> tables = new LinkedHashMap<>();
+        tables.put(table == null ? auditTable(e.table()) : schema == null ? table : schema + "." + table, new ArrayList<>());
+        List<String> main = tables.values().iterator().next();
+        e.fields().forEach((name, f) -> {
+            if (!name.equals(ID_KEY) && !idFields.contains(f) && audited(f)) {
+                List<String> cols = tableOf(f) == null ? main
+                        : tables.computeIfAbsent(auditTable(tableOf(f)), k -> new ArrayList<>());
+                columns(Map.of(name, f)).stream().filter(c -> !cols.contains(c)).forEach(cols::add);
+            }
+        });
+        Entity revision = byClass.values().stream().filter(x -> annotation(locations.get(x.className()).type().getAnnotations(),
+                "RevisionEntity").isPresent()).findFirst().orElse(null);
+        return new Audit(tables, revision == null ? physical("REVINFO") : revision.table(),
+                revision == null ? physical("REV") : idColumn(revision), physical(envers("revision_field_name", "REV")),
+                physical(envers("revision_type_field_name", "REVTYPE")));
+    }
+
+    /** テーブルの履歴のテーブルの名前。Spring Boot では、Envers の名前も命名の規則を通るので小文字になる */
+    private String auditTable(String table) {
+        int dot = table.lastIndexOf('.') + 1;
+        return table.substring(0, dot) + physical(envers("audit_table_prefix", "") + table.substring(dot)
+                + envers("audit_table_suffix", "_AUD"));
+    }
+
+    /** コレクション f の結合のテーブル table の、履歴のテーブル。履歴に残さなければ null */
+    public String auditLink(Field f, String table) {
+        return !audited(f) ? null : auditJoinTables.containsKey(f) ? auditJoinTables.get(f) : auditTable(table);
+    }
+
+    /** 設定ファイルに書いた Envers の設定（org.hibernate.envers.audit_table_suffix など）。無ければ value */
+    private String envers(String name, String value) {
+        for (String key : List.of("org.hibernate.envers." + name, "spring.jpa.properties.org.hibernate.envers." + name)) {
+            List<String> found = sources.settings("${" + key + "}");
+            if (!found.isEmpty() && !found.get(0).contains("${")) {
+                return found.get(0);
+            }
+        }
+        return value;
     }
 
     /** 読まないアノテーション（@Filter、@SQLInsert など）があることを知らせる注意。無ければ null */
@@ -1253,8 +1474,13 @@ public final class JpaEntities {
     public String eagerNote(Entity e, String sql) {
         List<String> names = new ArrayList<>();
         eagerTables(e, e.fields(), "", sql, names, new java.util.HashSet<>(Set.of(e.className())));
-        return names.isEmpty() ? null : "エンティティ " + e.entityName() + " を読むと、関連 " + String.join("、", names)
+        return names.isEmpty() ? null : eagerNoteStart(e) + String.join("、", names)
                 + " もすぐに読みます。そのテーブルは入っていません。";
+    }
+
+    /** {@link #eagerNote} の注意の始まり */
+    static String eagerNoteStart(Entity e) {
+        return "エンティティ " + e.entityName() + " を読むと、関連 ";
     }
 
     /** すぐに読む関連と要素のコレクションの「名前（テーブル）」。埋め込みのクラスの中と、関連先がすぐに読む関連も入れる */
@@ -1411,6 +1637,30 @@ public final class JpaEntities {
     }
 
     /**
+     * Spring Data JPA の AbstractPersistable と AbstractAuditable を継承したクラスの、親クラスの場所。ライブラリのソースは
+     * 読まないので、同じフィールドを持つクラスをここで作る。ほかのクラスを継承していれば空
+     */
+    private Optional<JavaSources.TypeLocation> libraryParent(JavaSources.TypeLocation loc) {
+        if (!(loc.type() instanceof ClassOrInterfaceDeclaration c) || c.getExtendedTypes().isEmpty()) {
+            return Optional.empty();
+        }
+        ClassOrInterfaceType up = c.getExtendedTypes(0);
+        String name = up.getNameAsString();
+        if (!name.equals("AbstractPersistable") && !name.equals("AbstractAuditable")) {
+            return Optional.empty();
+        }
+        List<Type> args = up.getTypeArguments().map(a -> (List<Type>) a).orElse(List.of());
+        boolean auditable = name.equals("AbstractAuditable") && args.size() == 2;
+        String user = auditable ? qualifyEntity(args.get(0).asString(), loc.unit()) : "";
+        String id = args.isEmpty() ? "Object" : args.get(args.size() - 1).asString();
+        CompilationUnit unit = com.github.javaparser.StaticJavaParser.parse("@MappedSuperclass class " + name
+                + " { @Id @GeneratedValue private " + id + " id; "
+                + (auditable ? "@ManyToOne private " + user + " createdBy; private java.util.Date createdDate; @ManyToOne private "
+                        + user + " lastModifiedBy; private java.util.Date lastModifiedDate; " : "") + "}");
+        return Optional.of(new JavaSources.TypeLocation(loc.file(), unit, unit.getType(0)));
+    }
+
+    /**
      * @param propertyAccess getter に書いたアノテーションで列を決めるか（JPA の AccessType.PROPERTY）。
      *                       クラスに @Access を書いたときは、そのクラスだけ @Access に従う
      */
@@ -1419,7 +1669,12 @@ public final class JpaEntities {
         if (!seen.add(loc.type())) {
             return;
         }
-        parent(loc).ifPresent(p -> collectFields(p, out, seen, propertyAccess));
+        // クラスに書いた @Access はそのクラスだけに効く。親クラスは、@Id を書いた所で決まる既定に従う
+        parent(loc).ifPresent(p -> collectFields(p, out, seen,
+                declaredAccess(loc.type()) == null ? propertyAccess : defaultAccess(loc).orElse(propertyAccess)));
+        if (parent(loc).isEmpty()) {
+            libraryParent(loc).ifPresent(p -> collectFields(p, out, seen, false));
+        }
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(loc.unit(), loc.type(), null);
         // クラスに書いた @AttributeOverride は、親クラスから受け継いだフィールドの列の名前を変える
         override(out, overrides(loc.type().getAnnotations(), ctx));
@@ -1440,9 +1695,22 @@ public final class JpaEntities {
                 if (name == null || annotation(m.getAnnotations(), "Transient").isPresent()) {
                     continue;
                 }
-                Field f = field(m.getAnnotations(), name, m.getType(), loc.unit(), ctx);
-                declaredIn.put(f, loc.type());
-                put(out, f, m.getAnnotations(), m.getType(), ctx);
+                add(out, loc, m.getAnnotations(), name, m.getType(), ctx);
+            }
+            for (FieldDeclaration fd : loc.type().getFields()) {
+                boolean access = accessOf(fd.getAnnotations()) == Boolean.FALSE;
+                for (VariableDeclarator v : fd.isStatic() ? List.<VariableDeclarator>of() : fd.getVariables()) {
+                    String getter = (v.getTypeAsString().equals("boolean") ? "is" : "get")
+                            + Character.toUpperCase(v.getNameAsString().charAt(0)) + v.getNameAsString().substring(1);
+                    if (access) {
+                        add(out, loc, fd.getAnnotations(), v.getNameAsString(), v.getType(), ctx);
+                    } else if (!out.containsKey(v.getNameAsString()) && loc.type().getMethodsByName(getter).isEmpty()
+                            && lombokGetter(loc.type(), fd)) {
+                        // Lombok の作る getter。フィールドに書いたアノテーションは getter に付かないので、
+                        // onMethod に書いたものだけを読む
+                        add(out, loc, onMethod(fd), v.getNameAsString(), v.getType(), ctx);
+                    }
+                }
             }
             return;
         }
@@ -1451,11 +1719,35 @@ public final class JpaEntities {
                 continue;
             }
             for (VariableDeclarator v : fd.getVariables()) {
-                Field f = field(fd.getAnnotations(), v.getNameAsString(), v.getType(), loc.unit(), ctx);
-                declaredIn.put(f, loc.type());
-                put(out, f, fd.getAnnotations(), v.getType(), ctx);
+                add(out, loc, fd.getAnnotations(), v.getNameAsString(), v.getType(), ctx);
             }
         }
+        for (MethodDeclaration m : loc.type().getMethods()) {
+            // getter に @Access(AccessType.PROPERTY) を書いたプロパティだけは、getter のアノテーションで列を決める
+            if (propertyName(m) != null && accessOf(m.getAnnotations()) == Boolean.TRUE) {
+                add(out, loc, m.getAnnotations(), propertyName(m), m.getType(), ctx);
+            }
+        }
+    }
+
+    private void add(Map<String, Field> out, JavaSources.TypeLocation loc, List<AnnotationExpr> anns, String name, Type type,
+                     ExprEvaluator.Ctx ctx) {
+        Field f = field(anns, name, type, loc.unit(), ctx);
+        declaredIn.put(f, loc.type());
+        put(out, f, anns, type, ctx);
+    }
+
+    /** クラスかフィールドに Lombok の @Getter、@Data、@Value を付けて、getter を作らせているか */
+    private static boolean lombokGetter(TypeDeclaration<?> type, FieldDeclaration fd) {
+        return java.util.stream.Stream.concat(type.getAnnotations().stream(), fd.getAnnotations().stream())
+                .anyMatch(a -> List.of("Getter", "Data", "Value").contains(a.getName().getIdentifier())
+                        && !a.toString().contains("AccessLevel.NONE"));
+    }
+
+    /** @Getter(onMethod_ = {@Id, @Column(name = "a")}) のように、Lombok の作る getter に付けるアノテーション */
+    private static List<AnnotationExpr> onMethod(FieldDeclaration fd) {
+        return annotation(fd.getAnnotations(), "Getter").map(g -> g.findAll(AnnotationExpr.class, a -> a != g
+                && !a.getNameAsString().startsWith("_"))).orElse(List.of());
     }
 
     /** @AttributeOverride と @AttributeOverrides に書いた、フィールドの名前と列の名前 */
@@ -1511,6 +1803,32 @@ public final class JpaEntities {
         }
         if (annotation(anns, "Version").isPresent()) {
             versionFields.add(f);
+        }
+        if (annotation(anns, "NaturalId").isPresent()) {
+            naturalIds.add(f);
+        }
+        if (annotation(anns, "TenantId").isPresent()) {
+            tenantFields.add(f);
+        }
+        // データベースが値を作る列は、INSERT と UPDATE に入らない
+        boolean computed = annotation(anns, "GeneratedColumn").isPresent();
+        Optional<AnnotationExpr> generated = annotation(anns, "Generated").filter(a -> !a.toString().contains("writable"));
+        String when = generated.map(Object::toString).orElse("");
+        if (computed || generated.isPresent() && !when.contains("NEVER")) {
+            notInserted.add(f);
+            if (computed || when.contains("ALWAYS") || when.contains("UPDATE")) {
+                notUpdated.add(f);
+            }
+        }
+        if (annotation(anns, "Audited").filter(a -> envers(ctx.unit(), a)).isPresent()) {
+            audited.add(f);
+        }
+        if (annotation(anns, "NotAudited").isPresent()) {
+            notAudited.add(f);
+        }
+        String auditJoin = text(anns, "AuditJoinTable", "name", ctx);
+        if (auditJoin != null) {
+            auditJoinTables.put(f, auditJoin);
         }
         for (String relation : RELATIONS) {
             annotation(anns, relation).ifPresent(a -> {
@@ -1575,16 +1893,21 @@ public final class JpaEntities {
      */
     private boolean propertyAccess(JavaSources.TypeLocation loc) {
         Boolean declared = declaredAccess(loc.type());
-        if (declared != null) {
-            return declared;
-        }
+        return declared != null ? declared : defaultAccess(loc).orElse(false);
+    }
+
+    /** クラスに @Access を書いていないときの {@link #propertyAccess}。列の対応をどこにも書いていなければ空 */
+    private Optional<Boolean> defaultAccess(JavaSources.TypeLocation loc) {
         boolean fieldMapping = false;
         boolean getterMapping = false;
         Set<TypeDeclaration<?>> seen = new java.util.HashSet<>();
         for (JavaSources.TypeLocation cur = loc; cur != null && seen.add(cur.type()); cur = parent(cur).orElse(null)) {
             for (FieldDeclaration fd : cur.type().getFields()) {
                 if (hasId(fd.getAnnotations())) {
-                    return false;
+                    return Optional.of(false);
+                }
+                if (hasId(onMethod(fd))) {
+                    return Optional.of(true);
                 }
                 fieldMapping |= fd.getAnnotations().stream()
                         .anyMatch(a -> MAPPING_MARKS.contains(a.getName().getIdentifier()));
@@ -1594,13 +1917,13 @@ public final class JpaEntities {
                     continue;
                 }
                 if (hasId(m.getAnnotations())) {
-                    return true;
+                    return Optional.of(true);
                 }
                 getterMapping |= m.getAnnotations().stream()
                         .anyMatch(a -> MAPPING_MARKS.contains(a.getName().getIdentifier()));
             }
         }
-        return getterMapping && !fieldMapping;
+        return getterMapping || fieldMapping ? Optional.of(getterMapping && !fieldMapping) : Optional.empty();
     }
 
     private static boolean hasId(List<AnnotationExpr> anns) {
@@ -1609,7 +1932,11 @@ public final class JpaEntities {
 
     /** クラスに書いた @Access。PROPERTY なら true、FIELD なら false、書いていなければ null */
     private static Boolean declaredAccess(TypeDeclaration<?> t) {
-        return annotation(t.getAnnotations(), "Access").map(a -> a.toString().contains("PROPERTY") ? Boolean.TRUE
+        return accessOf(t.getAnnotations());
+    }
+
+    private static Boolean accessOf(List<AnnotationExpr> anns) {
+        return annotation(anns, "Access").map(a -> a.toString().contains("PROPERTY") ? Boolean.TRUE
                 : a.toString().contains("FIELD") ? Boolean.FALSE : null).orElse(null);
     }
 

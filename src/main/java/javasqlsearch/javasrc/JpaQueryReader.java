@@ -80,6 +80,7 @@ public final class JpaQueryReader {
         this.warn = warn;
         this.evaluator = new ExprEvaluator(sources);
         this.evaluator.readSubclasses();
+        this.graphs = new EntityGraphs(entities, evaluator);
         this.stores = new SpringDataStores(sources.root());
     }
 
@@ -420,10 +421,11 @@ public final class JpaQueryReader {
         }
         notes.addAll(q.notes());
         String display = SqlText.format(String.join(";\n\n", q.sqls()));
-        ResolvedStatement s = new ResolvedStatement(file, sources.relative(file), namespace, id,
+        ResolvedStatement s = withGraphs(new ResolvedStatement(file, sources.relative(file), namespace, id,
                 statementType(q.sqls().get(0)), "", SqlStatement.Source.JPA, line,
                 call.getEnd().map(p -> p.line).orElse(line), new SqlResolver.Resolved(display, display,
-                q.sqls().stream().map(SqlText::format).toList()), JavaMapperReader.extractCall(lines, call), notes);
+                q.sqls().stream().map(SqlText::format).toList()), JavaMapperReader.extractCall(lines, call), notes),
+                statementType(q.sqls().get(0)).equals("SELECT") ? graphsAt(call, unit) : List.of());
         outsideRepository.add(s);
         out.add(s);
         callers.computeIfAbsent(namespace + "." + id, k -> new ArrayList<>()).add(new Caller(file, sources.relative(file),
@@ -559,6 +561,9 @@ public final class JpaQueryReader {
             notes.add(evaluator.ifBranchesNote(variants.size()));
             s = withVariants(s, variants, notes);
         }
+        if (!nativeQuery && !storedProcedure && s.type().equals("SELECT")) {
+            s = withGraphs(s, graphsAt(call, unit));
+        }
         outsideRepository.add(s);
         out.add(s);
         if (guessed && !storedProcedure) {
@@ -567,13 +572,14 @@ public final class JpaQueryReader {
             part[0] = new PassedSql.Part(() -> {
                 // 引数の部分に、呼び出し元が渡す値を入れたクエリを足す
                 List<String> variants = new ArrayList<>(made.resolved().variants());
+                List<String> all = new ArrayList<>(made.notes());
                 for (String other : part[0].sqls()) {
                     List<String> more = new ArrayList<>();
-                    more.add(0, toSql(other, nativeQuery, null, file, notes, false, more));
+                    more.add(0, toSql(other, nativeQuery, null, file, all, false, more));
                     more.stream().filter(v -> !variants.contains(v)).forEach(variants::add);
                 }
-                notes.add(PassedSql.note(part[0]));
-                ResolvedStatement changed = withVariants(made, variants, notes);
+                all.add(PassedSql.note(part[0]));
+                ResolvedStatement changed = withVariants(made, variants, all);
                 outsideRepository.remove(made);
                 outsideRepository.add(changed);
                 out.replaceAll(x -> x == made ? changed : x);
@@ -726,7 +732,8 @@ public final class JpaQueryReader {
                 continue;
             }
             try {
-                ResolvedStatement s = readMethod(repo.file(), lines, unit, namespace, entity, m, named, used);
+                ResolvedStatement s = withGraph(readMethod(repo.file(), lines, unit, namespace, entity, m, named, used), m,
+                        unit, entity);
                 Integer at = byName.get(m.getNameAsString());
                 if (s != null && at != null) {
                     out.set(at, overload(out.get(at), s));
@@ -746,6 +753,63 @@ public final class JpaQueryReader {
         if (entity != null) {
             readInherited(repo, lines, namespace, entity, declared, named, used, out);
         }
+    }
+
+    private final EntityGraphs graphs;
+
+    /** リポジトリのメソッドに @EntityGraph があれば、そのグラフの関連を一緒に読む SQL を足す */
+    private ResolvedStatement withGraph(ResolvedStatement s, MethodDeclaration m, CompilationUnit unit,
+                                        JpaEntities.Entity entity) {
+        // ネイティブ SQL のクエリでは、エンティティグラフを使わない
+        boolean nativeQuery = m.getAnnotations().stream().anyMatch(a -> a.getNameAsString().endsWith("NativeQuery")
+                || a.toString().replace(" ", "").contains("nativeQuery=true"));
+        EntityGraphs.Graph graph = s == null || !s.type().equals("SELECT") || store.relational() || nativeQuery ? null
+                : graphs.of(m, unit, entity);
+        return graph == null ? s : withGraphs(s, List.of(graph));
+    }
+
+    /** EntityManager でエンティティを読む呼び出しと同じメソッドの中で、作るか受け取るエンティティグラフ */
+    private List<EntityGraphs.Graph> graphsAt(com.github.javaparser.ast.Node call, CompilationUnit unit) {
+        com.github.javaparser.ast.Node method = call.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class)
+                .orElse(null);
+        if (method == null || !GRAPH_WORD.matcher(method.toString()).find()) {
+            return List.of();
+        }
+        List<EntityGraphs.Graph> found = graphs.in(method, unit);
+        // 引数やフィールドのグラフは、どの関連を読むか分からない
+        return found.isEmpty() ? List.of(new EntityGraphs.Graph(null, java.util.Set.of(), true)) : found;
+    }
+
+    private static final java.util.regex.Pattern GRAPH_WORD = java.util.regex.Pattern.compile(
+            "\\bEntityGraph\\b|EntityGraph\\(|\\.(?:fetch|load)graph\"");
+
+    /** エンティティグラフの関連を LEFT JOIN で読む SQL を、文の SQL に足す */
+    private ResolvedStatement withGraphs(ResolvedStatement s, List<EntityGraphs.Graph> found) {
+        List<String> variants = new ArrayList<>(s.resolved().variants());
+        List<String> notes = new ArrayList<>(s.notes());
+        for (EntityGraphs.Graph graph : found) {
+            String jpql = graphs.jpql(graph);
+            if (jpql != null) {
+                List<String> more = new ArrayList<>();
+                variants.add(toSql(jpql, false, graph.entity(), s.file(), notes, false, more));
+                variants.addAll(more);
+                notes.add("エンティティグラフに書いた関連（" + String.join("、", graph.paths())
+                        + "）を一緒に読むので、その SQL を解析に足しました。実際は文の SQL に LEFT JOIN で足します。");
+            }
+            if (graph.unread()) {
+                notes.add("エンティティグラフに書いた関連の一部が分かりません。そのテーブルは入っていません。");
+            }
+        }
+        for (EntityGraphs.Graph graph : found) {
+            if (graph.entity() != null && notes.removeIf(n -> n.startsWith(JpaEntities.eagerNoteStart(graph.entity())))) {
+                // グラフで一緒に読む関連は、「入っていません」と書かない
+                String eager = entities.eagerNote(graph.entity(), String.join("; ", variants));
+                if (eager != null) {
+                    notes.add(eager);
+                }
+            }
+        }
+        return found.isEmpty() ? s : withVariants(s, variants, notes);
     }
 
     /** クエリを決められなかったリポジトリのメソッド。読み終えたら警告に出す */
@@ -784,8 +848,8 @@ public final class JpaQueryReader {
                     continue;
                 }
                 try {
-                    ResolvedStatement s = readMethod(base.file(), baseLines, base.unit(), namespace, entity, m, named,
-                            used);
+                    ResolvedStatement s = withGraph(readMethod(base.file(), baseLines, base.unit(), namespace, entity, m, named,
+                            used), m, base.unit(), entity);
                     if (s != null) {
                         s.notes().add(0, "共通のリポジトリ " + base.type().getNameAsString() + " に書いたメソッドを、"
                                 + entity.entityName() + " のクエリにしました。");

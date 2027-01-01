@@ -31,7 +31,7 @@ final class SimpleJdbc {
             "withNamedBinding");
     /** 何も返さない設定のメソッドと、同じ設定をする、自分自身を返すメソッド */
     private static final Map<String, String> SETTERS = Map.of("setTableName", "withTableName", "setSchemaName",
-            "withSchemaName", "setProcedureName", "withProcedureName");
+            "withSchemaName", "setCatalogName", "withCatalogName", "setProcedureName", "withProcedureName");
     /** テーブルかプロシージャを決めるメソッド */
     private static final Set<String> TARGETS = Set.of("withTableName", "withProcedureName", "withFunctionName");
 

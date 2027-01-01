@@ -784,6 +784,12 @@ final class Declarations {
                 ? c.getNameAsString() : null;
     }
 
+    /** 式の型を、型引数を付けたまま書いた文字列（List&lt;User&gt;）。分からなければ null */
+    String genericTypeName(Expression e) {
+        Type t = exprType(e);
+        return t == null ? null : t.asString();
+    }
+
     /**
      * 要素に使うメソッド参照（users.forEach(em::persist)）が受け取る値の型の名前。List&lt;User&gt; の users なら User とする。
      * 分からなければ null

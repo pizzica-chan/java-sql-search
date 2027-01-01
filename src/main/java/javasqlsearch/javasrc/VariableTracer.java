@@ -408,13 +408,56 @@ public final class VariableTracer {
         if (!path.isEmpty()) {
             return new SqlVariable(name, "", about + "その中の値はたどっていません。", List.of());
         }
+        value = BindExpressions.unwrap(value);
+        List<String> sides = BindExpressions.ternary(value);
+        List<String> terms = sides.isEmpty() ? BindExpressions.terms(value) : List.of();
+        if (!sides.isEmpty() || terms.size() > 1) {
+            List<List<SqlVariable.Site>> found = new ArrayList<>();
+            String param = "";
+            for (String part : sides.isEmpty() ? terms : sides) {
+                SqlVariable v = bindValue(name, root, "", part, locals, namespace, id, methods, callers, providerMethod,
+                        relativePath, line);
+                found.add(!v.sites().isEmpty() ? v.sites() : List.of(new SqlVariable.Site(relativePath, line,
+                        "<bind name=\"" + root + "\">", part, Kind.UNKNOWN, List.of(), "式の値はたどっていません", "", 0)));
+                param = param.isEmpty() ? v.param() : param;
+            }
+            // 条件演算子なら、どちらの値にもなる
+            List<SqlVariable.Site> sites = !sides.isEmpty() ? found.stream().flatMap(List::stream).toList()
+                    : BindExpressions.joined(found, MAX_VALUES);
+            boolean none = sites.stream().allMatch(s -> s.kind() == Kind.UNKNOWN
+                    && (sides.isEmpty() || s.method().startsWith("<bind")));
+            return none ? new SqlVariable(name, "", about + "式の値はたどっていません。", List.of())
+                    : new SqlVariable(name, param, about, sites);
+        }
+        Matcher number = BindExpressions.NUMBER.matcher(value);
+        if (number.matches()) {
+            return new SqlVariable(name, "", about, List.of(new SqlVariable.Site(relativePath, line,
+                    "<bind name=\"" + root + "\">", value, Kind.CONSTANT, List.of(value), "", "", 0)));
+        }
+        Matcher constant = BindExpressions.CONSTANT.matcher(value);
+        if (constant.matches()) {
+            Optional<Val> v = typeOf(constant.group(1).replace('$', '.')).flatMap(t -> fieldOf(constant.group(2), t, 0));
+            if (v.isPresent() && v.get().kind() == Kind.CONSTANT) {
+                return new SqlVariable(name, "", about, List.of(new SqlVariable.Site(relativePath, line,
+                        "<bind name=\"" + root + "\">", value, Kind.CONSTANT, v.get().shown(), "", v.get().originPath(),
+                        v.get().originLine())));
+            }
+        }
+        String first = value.split("\\.")[0].strip();
+        if (NAME_PATH.matcher(value).matches() && !first.equals(root) && locals.binds().containsKey(first)
+                && locals.binds().get(first).stream().noneMatch(x -> BindExpressions.uses(x, root))) {
+            // ほかの bind の名前
+            SqlVariable inner = local(value.replaceAll("\\s+", ""), locals, namespace, id, methods, callers, providerMethod,
+                    relativePath, line);
+            return new SqlVariable(name, inner.param(), (about + inner.note()).strip(), inner.sites());
+        }
         Matcher lit = STRING_LITERAL.matcher(value);
         if (lit.matches()) {
             String v = lit.group(1) != null ? lit.group(1) : lit.group(2);
             return new SqlVariable(name, "", about, List.of(new SqlVariable.Site(relativePath, line,
                     "<bind name=\"" + root + "\">", value, Kind.CONSTANT, List.of(v), "", "", 0)));
         }
-        if (NAME_PATH.matcher(value).matches() && !locals.binds().containsKey(value.split("\\.")[0].strip())) {
+        if (NAME_PATH.matcher(value).matches() && (first.equals(root) || !locals.binds().containsKey(first))) {
             SqlVariable inner = traceOne(namespace, id, value.replaceAll("\\s+", ""), methods, callers,
                     providerMethod);
             return new SqlVariable(name, inner.param(), (about + inner.note()).strip(), inner.sites());
@@ -999,6 +1042,12 @@ public final class VariableTracer {
         if (arg instanceof NameExpr n) {
             return guarded(n, () -> variableInside(n, key, call));
         }
+        if (arg instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o) {
+            Val v = constructed(o, key);
+            Optional<String> problem = v.kind() == Kind.UNKNOWN ? Optional.empty()
+                    : accessorProblem(o.getType().getNameWithScope(), o, key);
+            return problem.map(Val::unknown).orElse(v);
+        }
         return Val.unknown(arg + " の中の値はたどっていません。");
     }
 
@@ -1463,28 +1512,44 @@ public final class VariableTracer {
                     + m.getNameAsString() + " の戻り値の中の値はたどっていません。"));
         }
         if (init instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o) {
-            if (o.getAnonymousClassBody().isPresent()) {
-                return Val.unknown("無名クラスで作った値の中の値はたどっていません。");
-            }
-            String type = o.getType().getNameAsString();
-            if (MAP_TYPES.contains(type)) {
-                // キーを入れなければ、MyBatis は ${...} を空の文字列にする
-                return o.getArguments().isEmpty() ? Val.of(NULL, false)
-                        : Val.unknown("ほかの Map から作った Map の中の値はたどっていません。");
-            }
-            if (!o.getArguments().isEmpty()) {
-                return Val.unknown("コンストラクターに渡した値の中の値はたどっていません。");
-            }
-            CompilationUnit unit = o.findCompilationUnit().orElse(null);
-            TypeDeclaration<?> at = o.findAncestor(TypeDeclaration.class).orElse(null);
-            Optional<JavaSources.TypeLocation> loc = unit == null ? Optional.empty()
-                    : types.resolveType(o.getType().getNameWithScope(), new ExprEvaluator.Ctx(unit, at, null));
-            if (loc.isEmpty()) {
-                return Val.unknown("クラス " + type + " がフォルダの中に見つからないので、" + key + " の初期値が分かりません。");
-            }
-            return propertyDefault(loc.get(), key, 0);
+            return constructed(o, key);
         }
         return Val.unknown("変数 " + v.getNameAsString() + " の初期値の中の値はたどっていません。");
+    }
+
+    /**
+     * new で作った値の、key の値。空の Map、コンストラクターに渡した値（{@link ConstructorValues}）、フィールドの初期値を読む
+     */
+    private Val constructed(com.github.javaparser.ast.expr.ObjectCreationExpr o, String key) {
+        if (o.getAnonymousClassBody().isPresent()) {
+            return Val.unknown("無名クラスで作った値の中の値はたどっていません。");
+        }
+        String type = o.getType().getNameAsString();
+        if (MAP_TYPES.contains(type)) {
+            // キーを入れなければ、MyBatis は ${...} を空の文字列にする
+            return o.getArguments().isEmpty() ? Val.of(NULL, false)
+                    : Val.unknown("ほかの Map から作った Map の中の値はたどっていません。");
+        }
+        CompilationUnit unit = o.findCompilationUnit().orElse(null);
+        TypeDeclaration<?> at = o.findAncestor(TypeDeclaration.class).orElse(null);
+        Optional<JavaSources.TypeLocation> loc = unit == null ? Optional.empty()
+                : types.resolveType(o.getType().getNameWithScope(), new ExprEvaluator.Ctx(unit, at, null));
+        if (loc.isEmpty()) {
+            return Val.unknown("クラス " + type + " がフォルダの中に見つからないので、" + key + " の初期値が分かりません。");
+        }
+        ConstructorValues.Found found = ConstructorValues.find(loc.get().type(), o.getArguments(), key, c -> {
+            CompilationUnit in = c.findCompilationUnit().orElse(null);
+            return in == null ? null : types.resolveType(c.getExtendedTypes(0).getNameWithScope(),
+                    new ExprEvaluator.Ctx(in, c, null)).map(JavaSources.TypeLocation::type).orElse(null);
+        });
+        if (found.initial()) {
+            return propertyDefault(loc.get(), key, 0);
+        }
+        if (found.expr() == null) {
+            return Val.unknown(found.reason());
+        }
+        Expression e = found.expr();
+        return guarded(e, () -> eval(e)).withOrigin(pathOf(e), lineOf(e));
     }
 
     /** クラス（と親のクラス）のフィールド key の初期値。初期値を書いていなければ null（空の文字列） */
@@ -1493,13 +1558,6 @@ public final class VariableTracer {
             return Val.unknown(key + " の初期値が分かりません。");
         }
         TypeDeclaration<?> type = loc.type();
-        // new X() が動かす、引数の無いコンストラクターと初期化ブロック。子のクラスのものも、親のフィールドに値を入れることがある
-        if (type.getConstructors().stream().anyMatch(c -> c.getParameters().isEmpty() && !c.getBody().isEmpty())
-                || type.getMembers().stream().anyMatch(b -> b instanceof com.github.javaparser.ast.body.InitializerDeclaration i
-                        && !i.isStatic())) {
-            return Val.unknown("クラス " + type.getNameAsString() + " のコンストラクターで値を入れるかもしれないので、"
-                    + key + " の初期値が決まりません。");
-        }
         for (FieldDeclaration fd : type.getFields()) {
             for (VariableDeclarator f : fd.getVariables()) {
                 if (f.getNameAsString().equals(key) && !fd.isStatic()) {

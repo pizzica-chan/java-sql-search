@@ -8,7 +8,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * データベースを使うが、このツールが SQL を読まないライブラリ。import で見分けて、使っているファイルがあることを警告に出す。
+ * データベースを使うが、このツールが SQL を読まないライブラリ。import と、コードに書いたパッケージ付きの名前で見分けて、使っているファイルがあることを警告に出す。
  * 読まないライブラリに気づいたら、ここに 1 行足す。読めるようにしたら、その行を消す
  */
 enum UnreadLibrary {
@@ -73,6 +73,29 @@ enum UnreadLibrary {
         return out;
     }
 
+    /**
+     * import を書かずに、org.jooq.DSLContext のようにパッケージ付きの名前で使っているか。import、package、コメントの行と、
+     * 文字列の中は数えない
+     */
+    private boolean named(String text) {
+        for (String p : prefixes) {
+            String name = p.replace(";", "");
+            for (int at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + name.length())) {
+                char before = at == 0 ? '\n' : text.charAt(at - 1);
+                if (before == '"' || before == '.' || Character.isJavaIdentifierPart(before)) {
+                    continue;
+                }
+                String line = text.substring(Math.max(text.lastIndexOf('\n', at - 1), text.lastIndexOf(';', at - 1)) + 1, at)
+                        .strip();
+                if (!line.startsWith("import") && !line.startsWith("package") && !line.startsWith("*") && !line.startsWith("/*")
+                        && !line.contains("//")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private boolean usedIn(String text, List<String> imports) {
         return prefixes.stream().anyMatch(p -> imports.stream().anyMatch(i -> i.startsWith(p)
                 // 型まで決めているもの（JdbcPaging など）は、* の import なら、その型を使っているかも見る
@@ -88,7 +111,7 @@ enum UnreadLibrary {
         void add(String relativePath, String text) {
             List<String> imports = imports(text);
             for (UnreadLibrary l : values()) {
-                if (l.usedIn(text, imports)) {
+                if (l.usedIn(text, imports) || l.named(text)) {
                     files.computeIfAbsent(l, k -> new ArrayList<>()).add(relativePath);
                 }
             }

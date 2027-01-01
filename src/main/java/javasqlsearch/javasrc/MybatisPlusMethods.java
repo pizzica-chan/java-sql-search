@@ -121,7 +121,9 @@ public final class MybatisPlusMethods {
      */
     public static List<ResolvedStatement> statements(JavaSources sources, LibraryMappers.Result library) {
         List<ResolvedStatement> out = new ArrayList<>();
-        for (LibraryMappers.LibraryMapper m : library.mappers()) {
+        List<LibraryMappers.LibraryMapper> all = new ArrayList<>(library.mappers());
+        all.addAll(library.entities());
+        for (LibraryMappers.LibraryMapper m : all) {
             // 列が 1 つも読めないエンティティ（フィールドを親のクラスに書き、その親のソースが無いなど）は作らない
             if (m.entity() == null || m.entity().idColumn() == null && m.entity().columns().isEmpty()) {
                 continue;
@@ -155,7 +157,9 @@ public final class MybatisPlusMethods {
                     continue;
                 }
                 List<String> notes = new ArrayList<>();
-                notes.add(simple + " が MyBatis-Plus の BaseMapper から受け継ぐ " + method + " です。ソースに SQL が無いので、"
+                notes.add((type.isInterface() ? simple + " が MyBatis-Plus の BaseMapper から受け継ぐ " + method + " です。"
+                        : "MyBatis-Plus の Db か ActiveRecord（Model）で実行する " + method + " です。" + simple
+                                + " の mapper は読み込んだフォルダにありません。") + "ソースに SQL が無いので、"
                         + "エンティティ " + m.entity().name() + " のテーブルと列から、MyBatis-Plus が実行する SQL を推定しました。");
                 notes.addAll(m.entity().notes());
                 notes.addAll(q.notes());

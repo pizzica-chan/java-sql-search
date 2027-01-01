@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -29,9 +30,10 @@ public final class LibraryMappers {
      * @param declaredMethods mapper に書いたメソッドの名前。ライブラリが作る文のメソッドではない
      * @param entity  MyBatis-Plus の mapper の、エンティティのテーブルと列。ライブラリが作る文の SQL を推定するのに使う。
      *                推定できなければ null
+     * @param entityType エンティティの完全な名前。ソースに無ければ null
      */
     public record LibraryMapper(String mapper, String base, Library library, String relativePath, String table,
-                                Set<String> declaredMethods, MybatisPlusTables.Entity entity) {
+                                Set<String> declaredMethods, MybatisPlusTables.Entity entity, String entityType) {
     }
 
     /**
@@ -47,10 +49,13 @@ public final class LibraryMappers {
      *                       使っていなければ null
      * @param sqlRewriters   実行するときに文の WHERE などに条件を足すプラグイン（TenantLineInnerInterceptor など）を使う
      *                       ファイルと型の名前（「path（TenantLineInnerInterceptor）」）。テストのファイルを後ろにする
+     * @param entities       mapper の無い MyBatis-Plus のエンティティ。Db と ActiveRecord から実行する文を作るのに使う。mapper と
+     *                       entityType には、エンティティの名前を入れる
+     * @param directEntities Db、SimpleQuery、ActiveRecord（{@link DirectEntities}）を使うファイルがあるか
      */
     public record Result(List<LibraryMapper> mappers, List<LibraryMapper> services, List<String> exampleClasses,
                          List<String> wrapperTables, String unknownReason, String dynamicTables,
-                         List<String> sqlRewriters) {
+                         List<String> sqlRewriters, List<LibraryMapper> entities, boolean directEntities) {
     }
 
     private LibraryMappers() {
@@ -88,6 +93,8 @@ public final class LibraryMappers {
         String namingInCode = null;
         String dynamicTables = null;
         List<String> rewriters = new ArrayList<>();
+        Map<String, JavaSources.TypeLocation> entityTypes = new java.util.LinkedHashMap<>();
+        boolean direct = false;
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             // MyBatis Generator は Example のクラスの中に GeneratedCriteria を作る
@@ -127,6 +134,8 @@ public final class LibraryMappers {
                 wrapperUnknown = "Wrapper に渡した SQL のテーブルが分かりません: " + sources.relative(file) + ":" + line;
             }
             if (mentioned) {
+                direct |= text.contains("mybatisplus.extension.activerecord") || DIRECT_CLASSES.matcher(text).find();
+                findEntities(file, unit.get(), entityTypes);
                 findTypes(unit.get(), sources.relative(file), found);
             }
         }
@@ -141,12 +150,79 @@ public final class LibraryMappers {
             MybatisPlusTables.Entity entity = f.mapper() && table != null && f.library() == Library.MYBATIS_PLUS
                     ? MybatisPlusTables.entity(sources, f.entity(), f.entityPackage(), effective) : null;
             (f.mapper() ? mappers : services).add(new LibraryMapper(f.mapper() ? f.namespace() : f.name(), f.base(),
-                    f.library(), f.relativePath(), table, f.declaredMethods(), entity));
+                    f.library(), f.relativePath(), table, f.declaredMethods(), entity,
+                    entityType(sources, f.entity(), f.entityPackage())));
+        }
+        List<LibraryMapper> entities = new ArrayList<>();
+        if (direct) {
+            Set<String> mapped = mappers.stream().map(LibraryMapper::entityType).collect(java.util.stream.Collectors.toSet());
+            entityTypes.forEach((name, loc) -> {
+                if (!mapped.contains(name)) {
+                    String pkg = loc.unit().getPackageDeclaration().map(d -> d.getNameAsString()).orElse("");
+                    MybatisPlusTables.Entity entity = MybatisPlusTables.entity(sources, loc.type().getNameAsString(), pkg,
+                            effective);
+                    entities.add(new LibraryMapper(JavaMapperReader.namespace(loc.unit(), loc.type()), BASE_MAPPER,
+                            Library.MYBATIS_PLUS, sources.relative(loc.file()), entity == null ? null : entity.table(), Set.of(),
+                            entity, name));
+                }
+            });
         }
         return new Result(List.copyOf(mappers), List.copyOf(services), List.copyOf(examples),
                 wrapperUnknown != null ? null : List.copyOf(wrapperTables),
                 effective.unknown() ? effective.unknownReason() : wrapperUnknown, dynamicTables,
-                rewriters.stream().sorted(java.util.Comparator.comparing(LibraryMappers::isTestFile)).toList());
+                rewriters.stream().sorted(java.util.Comparator.comparing(LibraryMappers::isTestFile)).toList(),
+                List.copyOf(entities), direct);
+    }
+
+    /** エンティティの mapper の文を、mapper の変数を使わずに実行する MyBatis-Plus のクラスを使う所 */
+    private static final java.util.regex.Pattern DIRECT_CLASSES = java.util.regex.Pattern.compile(
+            "mybatisplus\\.extension\\.toolkit\\.(?:\\*|Db\\b|SimpleQuery\\b)");
+
+    /** ソースに書いた型 name の完全な名前。ソースに無ければ null */
+    private static String entityType(JavaSources sources, String name, String pkg) {
+        try {
+            return name == null ? null : sources.findType(name, pkg).flatMap(loc -> loc.type().getFullyQualifiedName())
+                    .map(Object::toString).orElse(null);
+        } catch (RuntimeException | StackOverflowError | AssertionError e) {
+            return null;
+        }
+    }
+
+    /** ファイルの中の、@TableName を付けたか Model を継承したエンティティのクラスを out に足す */
+    private static void findEntities(Path file, CompilationUnit unit, Map<String, JavaSources.TypeLocation> out) {
+        for (ClassOrInterfaceDeclaration type : unit.findAll(ClassOrInterfaceDeclaration.class)) {
+            boolean named = type.getAnnotations().stream().anyMatch(a -> a.getName().getIdentifier().equals("TableName"));
+            boolean model = type.getExtendedTypes().stream()
+                    .anyMatch(t -> isModel(unit, t));
+            // BaseEntity<T> extends Model<T> のような共通の親クラスはエンティティではない
+            if (!type.isInterface() && (named || model && !type.isAbstract() && type.getTypeParameters().isEmpty())) {
+                type.getFullyQualifiedName().ifPresent(n -> out.putIfAbsent(n,
+                        new JavaSources.TypeLocation(file, unit, type)));
+            }
+        }
+    }
+
+    private static boolean isModel(CompilationUnit unit, ClassOrInterfaceType t) {
+        String name = t.getNameWithScope();
+        return name.equals(DirectEntities.MODEL_CLASS) || name.equals("Model")
+                && Imports.of(unit).resolve(name, DirectEntities.MODEL_CLASS::equals) != null;
+    }
+
+    /** 型が、MyBatis-Plus の Model（ActiveRecord）を継承しているか。共通の親クラスを挟んだものも調べる */
+    static boolean activeRecord(JavaSources sources, JavaSources.TypeLocation loc) {
+        for (int depth = 0; loc != null && depth < 10; depth++) {
+            if (!(loc.type() instanceof ClassOrInterfaceDeclaration c) || c.getExtendedTypes().isEmpty()) {
+                return false;
+            }
+            if (isModel(loc.unit(), c.getExtendedTypes(0))) {
+                return true;
+            }
+            String name = resolve(loc.unit(), c.getExtendedTypes(0).getNameWithScope());
+            int dot = name.lastIndexOf('.');
+            loc = sources.findType(name.substring(dot + 1), dot > 0 ? name.substring(0, dot)
+                    : loc.unit().getPackageDeclaration().map(d -> d.getNameAsString()).orElse("")).orElse(null);
+        }
+        return false;
     }
 
     /** テストのソース（src/test の下）のファイルか */

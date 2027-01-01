@@ -1162,11 +1162,20 @@ public final class JdbcQueryReader {
                         unknown = true;
                         continue;
                     }
-                    // withCatalogName は SimpleJdbcCall ではパッケージの名前になる。SimpleJdbcInsert の SQL には入らない
-                    List<String> packages = kind == Kind.SIMPLE_CALL ? values(settings, "withCatalogName", unit) : List.of();
-                    String called = packages.isEmpty() || !PLAIN_NAME.matcher(packages.get(0)).matches() ? name
-                            : packages.get(0) + "." + name;
-                    String qualified = schema.isEmpty() ? called : schema + "." + called;
+                    // withCatalogName は、SimpleJdbcCall ではパッケージの名前になり、SimpleJdbcInsert ではテーブルの名前の前に付く
+                    List<String> catalogs = values(settings, "withCatalogName", unit);
+                    String catalog = catalogs.isEmpty() || !PLAIN_NAME.matcher(catalogs.get(0)).matches() ? ""
+                            : catalogs.get(0) + ".";
+                    String dotted = schema.isEmpty() ? "" : schema + ".";
+                    String qualified = kind == Kind.SIMPLE_CALL ? dotted + catalog + name : catalog + dotted + name;
+                    if (kind == Kind.SIMPLE_INSERT && settings.containsKey("withCatalogName")) {
+                        String note = (catalog.isEmpty() ? "withCatalogName に渡した名前は分からないので、テーブルの名前に付けていません。" : "")
+                                + "withCatalogName の名前は Spring Framework 6.2 から、INSERT のテーブルの名前に付きます。"
+                                + "それより前のバージョンでは付きません。";
+                        if (!notes.contains(note)) {
+                            notes.add(note);
+                        }
+                    }
                     String sql = SqlText.format(kind == Kind.SIMPLE_INSERT ? insert(qualified, settings, unit, notes)
                             : "{call " + qualified + "}");
                     if (!sqls.contains(sql)) {

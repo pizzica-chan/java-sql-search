@@ -158,10 +158,10 @@ class BindAndForeachVariablesTest {
     }
 
     @Test
-    void bindOfExpressionIsNotAnError() {
+    void bindOfJoinedStringsIsTracedFromCallers() {
         SqlVariable v = variable("bindExpr", "tbl");
         assertTrue(v.note().startsWith("<bind name=\"tbl\"> の value（'t_' + year）"), v.note());
-        assertTrue(v.sites().isEmpty());
+        assertEquals(List.of("t_2024"), values(v));
     }
 
     @Test

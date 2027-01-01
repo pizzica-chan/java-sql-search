@@ -436,10 +436,17 @@ final class ColumnUsages {
                 aliases.putIfAbsent(key(item.getAlias().getName()), item);
             }
         }
+        Set<Column> nested = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Expression e : expressions) {
+            nested.addAll(subqueryColumns(e));
+        }
         for (Column c : columns) {
             SelectItem<?> item = aliases.get(key(c.getColumnName()));
             if ((c.getTable() == null || c.getTable().getName() == null) && item != null) {
-                aliasRefs.add(c);
+                // ORDER BY の中の副問い合わせでは、副問い合わせのテーブルに同じ名前の列があれば、その列になる
+                if (!nested.contains(c)) {
+                    aliasRefs.add(c);
+                }
                 out.addAll(tag(item.getExpression(), clause));
             }
         }
@@ -553,6 +560,13 @@ final class ColumnUsages {
             set.add(clause);
         }
         return found;
+    }
+
+    /** 式の中の副問い合わせに書いた列 */
+    private static List<Column> subqueryColumns(Expression e) {
+        Grabber g = new Grabber(true);
+        g.grab(e);
+        return g.found;
     }
 
     private static List<Column> columnsIn(Object node) {
@@ -825,6 +839,27 @@ final class ColumnUsages {
     /** 式の中の列を、副問い合わせの中も含めて集める。 */
     private static final class Grabber extends TablesNamesFinder<Void> {
         final List<Column> found = new ArrayList<>();
+        /** 副問い合わせの中の列だけを集めるか */
+        private final boolean nestedOnly;
+        private int selects;
+
+        Grabber() {
+            this(false);
+        }
+
+        Grabber(boolean nestedOnly) {
+            this.nestedOnly = nestedOnly;
+        }
+
+        @Override
+        public <S> Void visit(net.sf.jsqlparser.statement.select.ParenthesedSelect select, S context) {
+            selects++;
+            try {
+                return super.visit(select, context);
+            } finally {
+                selects--;
+            }
+        }
 
         void grab(Expression e) {
             if (e == null) {
@@ -839,7 +874,9 @@ final class ColumnUsages {
 
         @Override
         public <S> Void visit(Column column, S context) {
-            found.add(column);
+            if (!nestedOnly || selects > 0) {
+                found.add(column);
+            }
             return super.visit(column, context);
         }
 

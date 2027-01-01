@@ -244,12 +244,45 @@ public final class SqlAnalyzer {
         }
     }
 
+    private static final String NAME = "[`\"\\[]?(?:\\$\\{[^}]*}|[^\\s`\"\\[\\],;.()])+[`\"\\]]?";
+    private static final String TABLE_NAME = NAME + "(?:\\." + NAME + ")*";
+    /** テーブルの定義や索引を調べる MySQL の SHOW。テーブルの名前と、そのあとに書くデータベースの名前 */
+    private static final Pattern SHOW_TABLE = Pattern.compile("(?is)\\s*SHOW\\s+(?:(?:FULL|EXTENDED)\\s+)*(?:"
+            + "(?:COLUMNS|FIELDS|INDEX|INDEXES|KEYS)\\s+(?:FROM|IN)\\s+(" + TABLE_NAME + ")(?:\\s+(?:FROM|IN)\\s+(" + NAME + "))?"
+            + "|CREATE\\s+(?:TABLE|VIEW)\\s+(" + TABLE_NAME + "))\\b.*|\\s*SHOW\\s+.*");
+    /** テーブルの名前を並べる、MySQL のテーブルの手入れの文と LOCK TABLES */
+    private static final Pattern MAINTAIN_TABLES = Pattern.compile("(?is)\\s*(?:(?:OPTIMIZE|ANALYZE|CHECK|REPAIR)\\s+"
+            + "(?:(?:LOCAL|NO_WRITE_TO_BINLOG)\\s+)?TABLES?|LOCK\\s+TABLES?)\\s+(" + TABLE_NAME + "\\b[^,;]*(?:,\\s*"
+            + TABLE_NAME + "\\b[^,;]*)*);?\\s*");
+
+    /**
+     * SHOW COLUMNS FROM users や OPTIMIZE TABLE users のように、構文解析ではテーブルを取り出せない文を、そのテーブルを読む
+     * SELECT にしたもの。SHOW TABLES のようにテーブルを指定しない SHOW は、テーブルの無い SELECT にする。違う文なら null
+     */
+    private static String aboutTables(String sql) {
+        Matcher show = SHOW_TABLE.matcher(sql);
+        if (show.matches()) {
+            String table = show.group(1) != null ? show.group(1) : show.group(3);
+            return table == null ? "SELECT 1" : "SELECT 1 FROM " + (show.group(2) == null ? "" : show.group(2) + ".") + table;
+        }
+        Matcher tables = MAINTAIN_TABLES.matcher(sql);
+        if (!tables.matches()) {
+            return null;
+        }
+        return "SELECT 1 FROM " + String.join(", ", java.util.Arrays.stream(tables.group(1).split(",")).map(t -> t.strip()
+                .split("\\s+")[0]).toList());
+    }
+
     private static Parsed parseAsWritten(String sql) throws Exception {
         // <select>${sql}</select> のように、SQL の全体を ${...} で受け取る文
         if (DOLLAR_PARAM.matcher(sql).replaceAll("").isBlank()) {
             throw new IllegalArgumentException("SQL の全体が値の分からない ${...} なので、構文解析できません");
         }
         // statementType="CALLABLE" の文で書く JDBC のエスケープ（{call p(?)}、{? = call f(?)}）は、CALL 文として読む
+        String about = aboutTables(sql);
+        if (about != null) {
+            return parseOnce(about);
+        }
         Matcher call = JDBC_CALL.matcher(sql);
         if (call.matches()) {
             sql = "CALL " + call.group(1);

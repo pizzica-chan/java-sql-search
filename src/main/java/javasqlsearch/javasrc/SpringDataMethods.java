@@ -111,6 +111,9 @@ public final class SpringDataMethods {
         if (store.relational()) {
             return relational(method, e, entities, interfaces, store);
         }
+        if (entities.subselect(e) && (method.startsWith("save") || method.startsWith("delete") || method.equals("update"))) {
+            return null;
+        }
         String t = e.table();
         List<String> ids = entities.idColumns(e);
         String byId = String.join(" AND ", ids.stream().map(c -> c + " = ?").toList());
@@ -183,12 +186,17 @@ public final class SpringDataMethods {
                                 + version(e, other, entities));
                     }
                 });
+                custom(e, entities, sqls, notes, "INSERT", "INSERT INTO " + t + " ", "@SQLInsert");
+                custom(e, entities, sqls, notes, "UPDATE", "UPDATE " + t + " ", "@SQLUpdate");
+                idTable(e, entities, sqls, notes);
                 joinTables(e, entities, sqls, notes, true);
+                audits(e, entities, sqls, notes, true);
                 notes.add("Spring Data JPA の save は、新しいエンティティなら INSERT を、そうでなければ UPDATE を実行します。"
                         + "その前に主キーで SELECT することもあります。cascade を書いた関連のエンティティの書き込みは入っていません。");
             }
             case "findById", "getOne", "getById", "getReferenceById" -> {
                 sqls.add(select + " WHERE " + byIdAliased);
+                custom(e, entities, sqls, notes, "SELECT", "SELECT ", "@SQLSelect か @Loader");
                 elementSelects(e, entities, sqls, notes);
                 if (!method.equals("findById")) {
                     notes.add("Spring Data JPA は、エンティティの値を初めて読むときに SELECT を実行します。");
@@ -251,13 +259,14 @@ public final class SpringDataMethods {
                         + "書いた列は読まないので、主キーのほかのすべての列を更新する列の候補にしています。条件に書いた列は入っていません。");
             }
             case "findRevisions", "findLastChangeRevision", "findRevision" -> {
-                // Envers の名前も、Spring Boot では命名の規則を通るので小文字になる
-                String audit = entities.physical(t + "_AUD");
-                sqls.add("SELECT a.*, r.* FROM " + audit + " a JOIN " + entities.physical("REVINFO") + " r ON r."
-                        + entities.physical("REV") + " = a." + entities.physical("REV") + " WHERE "
+                JpaEntities.Audit audit = entities.audit(e);
+                String table = audit == null ? entities.physical(t + "_AUD") : audit.tables().keySet().iterator().next();
+                String rev = audit == null ? entities.physical("REV") : audit.rev();
+                sqls.add("SELECT a.*, r.* FROM " + table + " a JOIN "
+                        + (audit == null ? entities.physical("REVINFO") : audit.revision()) + " r ON r."
+                        + (audit == null ? rev : audit.idColumn()) + " = a." + rev + " WHERE "
                         + String.join(" AND ", ids.stream().map(c -> "a." + c + " = ?").toList()));
-                notes.add("Spring Data Envers の " + method + " は、Hibernate Envers の履歴のテーブルを読みます。テーブルの名前は"
-                        + "既定の「テーブル_AUD」と REVINFO にしました（Spring Boot では小文字）。@AuditTable や設定で変えた名前は読みません。");
+                notes.add("Hibernate Envers の履歴のテーブルを読みます。" + AUDIT_NAMES);
             }
             case "deleteInBatch", "deleteAllInBatch", "deleteAllByIdInBatch" -> {
                 JpaEntities.Discriminator soft = entities.softDelete(e);
@@ -308,8 +317,23 @@ public final class SpringDataMethods {
      * 実行するものを選ぶ。作れなければ null
      */
     static Query operation(EntityOperations.Kind kind, JpaEntities.Entity e, JpaEntities entities) {
-        boolean write = kind != EntityOperations.Kind.READ && kind != EntityOperations.Kind.DELETE;
-        Query base = query(write ? "save" : kind == EntityOperations.Kind.READ ? "findById" : "delete", e, entities,
+        if (kind == EntityOperations.Kind.AUDIT) {
+            return query("findRevision", e, entities, Set.of(), SpringDataStores.Store.JPA);
+        }
+        if (kind == EntityOperations.Kind.LOCK || kind == EntityOperations.Kind.LOCK_INCREMENT) {
+            return lock(e, entities, kind == EntityOperations.Kind.LOCK_INCREMENT);
+        }
+        List<String> natural = kind == EntityOperations.Kind.NATURAL ? entities.naturalIdColumns(e) : List.of();
+        if (!natural.isEmpty()) {
+            Query all = query("findAll", e, entities, Set.of(), SpringDataStores.Store.JPA);
+            String by = String.join(" AND ", natural.stream().map(c -> "x." + c + " = ?").toList());
+            List<String> read = new ArrayList<>(all.sqls());
+            read.set(0, read.get(0) + (read.get(0).contains(" WHERE ") ? " AND " : " WHERE ") + by);
+            return new Query(read, all.notes());
+        }
+        boolean write = kind != EntityOperations.Kind.READ && kind != EntityOperations.Kind.NATURAL
+                && kind != EntityOperations.Kind.DELETE;
+        Query base = query(write ? "save" : kind == EntityOperations.Kind.DELETE ? "delete" : "findById", e, entities,
                 Set.of(), SpringDataStores.Store.JPA);
         if (base == null || base.sqls().isEmpty()) {
             return null;
@@ -321,10 +345,18 @@ public final class SpringDataMethods {
             own.addAll(entities.otherTables(child).keySet());
         }
         List<String> sqls = new ArrayList<>();
+        JpaEntities.IdTable idTable = entities.idTable(e);
         for (String sql : base.sqls()) {
-            String[] words = sql.split("\\s+", 4);
-            boolean insert = sql.startsWith("INSERT INTO ") && own.contains(words[2]);
-            boolean update = sql.startsWith("UPDATE ") && own.contains(words[1]);
+            String[] words = sql.strip().split("[\\s(]+", 4);
+            // @SQLInsert などに書いた SQL は、小文字のこともある
+            boolean insert = words.length > 2 && words[0].equalsIgnoreCase("INSERT")
+                    && (sql.equals(entities.customSql(e, "INSERT")) || own.stream().anyMatch(words[2]::equalsIgnoreCase));
+            boolean update = words[0].equalsIgnoreCase("UPDATE")
+                    && (sql.equals(entities.customSql(e, "UPDATE")) || own.stream().anyMatch(words[1]::equalsIgnoreCase));
+            if (idTable != null && kind == EntityOperations.Kind.UPDATE && sql.contains(" " + idTable.table() + " ")) {
+                // もうある行を書き換えるだけなら、主キーの値を作らない
+                continue;
+            }
             boolean run = switch (kind) {
                 // 新しいエンティティなので、自分のテーブルの UPDATE と、結合のテーブルの行の削除は実行しない
                 case INSERT -> !update && !sql.startsWith("DELETE ");
@@ -348,11 +380,52 @@ public final class SpringDataMethods {
             read.sqls().stream().filter(sql -> !sqls.contains(sql)).forEach(sqls::add);
             read.notes().stream().filter(n -> !notes.contains(n)).forEach(notes::add);
         }
-        if (kind != EntityOperations.Kind.READ) {
+        if (write || kind == EntityOperations.Kind.DELETE) {
             notes.add("cascade を書いた関連のエンティティの" + (kind == EntityOperations.Kind.DELETE ? "削除" : "書き込み")
                     + "は入っていません。");
         }
         return new Query(sqls, notes);
+    }
+
+    /** Hibernate が作る SQL を、エンティティのアノテーション label に書いた SQL に替える */
+    private static void custom(JpaEntities.Entity e, JpaEntities entities, List<String> sqls, List<String> notes, String kind,
+                               String start, String label) {
+        String written = entities.customSql(e, kind);
+        if (written != null) {
+            sqls.replaceAll(sql -> sql.startsWith(start) ? written : sql);
+            notes.add(label + " があるので、" + kind + " の代わりに、そこに書いた SQL を実行します。");
+        }
+    }
+
+    /** 主キーの値をテーブルで作るエンティティの、そのテーブルの読み書き */
+    private static void idTable(JpaEntities.Entity e, JpaEntities entities, List<String> sqls, List<String> notes) {
+        JpaEntities.IdTable t = entities.idTable(e);
+        if (t == null) {
+            return;
+        }
+        sqls.add("SELECT tbl." + t.value() + " FROM " + t.table() + " tbl WHERE tbl." + t.key() + " = ? FOR UPDATE");
+        sqls.add("INSERT INTO " + t.table() + " (" + t.key() + ", " + t.value() + ") VALUES (?, ?)");
+        sqls.add("UPDATE " + t.table() + " SET " + t.value() + " = ? WHERE " + t.value() + " = ? AND " + t.key() + " = ?");
+        notes.add("主キーの値は、テーブル " + t.table() + " を読み書きして作ります（@TableGenerator か GenerationType.TABLE）。"
+                + (t.named() ? "" : "テーブルの名前を書いていないので、Hibernate の既定の名前にしました。"));
+    }
+
+    /** エンティティの行をロックする SQL。increment なら、バージョンの列も増やす */
+    private static Query lock(JpaEntities.Entity e, JpaEntities entities, boolean increment) {
+        String t = e.table();
+        List<String> ids = entities.idColumns(e);
+        String version = entities.versionColumn(e, t);
+        List<String> read = new ArrayList<>(ids);
+        if (version != null && !read.contains(version)) {
+            read.add(version);
+        }
+        List<String> sqls = new ArrayList<>();
+        sqls.add("SELECT " + String.join(", ", read.stream().map(c -> "x." + c).toList()) + " FROM " + t + " x WHERE "
+                + String.join(" AND ", ids.stream().map(c -> "x." + c + " = ?").toList()) + " FOR UPDATE");
+        if (increment && version != null) {
+            sqls.add("UPDATE " + t + " SET " + version + " = ? WHERE " + equal(ids) + " AND " + version + " = ?");
+        }
+        return new Query(sqls, List.of("ロックの種類が OPTIMISTIC なら、FOR UPDATE は付きません。"));
     }
 
     /**
@@ -589,11 +662,46 @@ public final class SpringDataMethods {
                 + (written == null ? "" : " AND " + written);
     }
 
+    private static final String AUDIT_NAMES = "履歴のテーブルの名前は、@AuditTable と設定に書いていなければ「テーブル_AUD」と REVINFO に"
+            + "しました（Spring Boot では小文字）。";
+
+    /** Hibernate Envers の履歴のテーブルに行を足す SQL */
+    private static void audits(JpaEntities.Entity e, JpaEntities entities, List<String> sqls, List<String> notes,
+                               boolean save) {
+        JpaEntities.Audit audit = entities.audit(e);
+        if (audit == null) {
+            return;
+        }
+        sqls.add("INSERT INTO " + audit.revision() + " (" + audit.idColumn() + ") VALUES (?)");
+        audit.tables().forEach((table, columns) -> {
+            List<String> row = new ArrayList<>(entities.idColumns(e));
+            row.addAll(List.of(audit.rev(), audit.type()));
+            // 削除した行の履歴には、主キーだけを入れる
+            row.addAll(save ? columns : List.of());
+            sqls.add(insert(table, row));
+        });
+        notes.add("@Audited があるので、Hibernate Envers が履歴のテーブル " + String.join("、", audit.tables().keySet()) + " と "
+                + audit.revision() + " にも行を足します。" + AUDIT_NAMES);
+    }
+
+    /** 結合のテーブル table の行を変えるときに、Envers の履歴のテーブルにも行を足す SQL */
+    private static void auditLink(JpaEntities.Entity e, JpaEntities.Field f, String table, List<String> row,
+                                  JpaEntities entities, List<String> sqls) {
+        String name = entities.auditLink(f, table);
+        JpaEntities.Audit audit = name == null ? null : entities.audit(e);
+        if (audit != null) {
+            List<String> all = new ArrayList<>(List.of(audit.rev(), audit.type()));
+            all.addAll(row);
+            sqls.add(insert(name, all));
+        }
+    }
+
     /** エンティティを 1 件ずつ削除するときに、結合のテーブルと要素のコレクションのテーブルでも実行する SQL */
     static Query deletesWithEntity(JpaEntities.Entity e, JpaEntities entities) {
         List<String> sqls = new ArrayList<>();
         List<String> notes = new ArrayList<>();
         joinTables(e, entities, sqls, notes, false);
+        audits(e, entities, sqls, notes, false);
         // 読んだ行は子のエンティティのこともあるので、子のエンティティだけが持つ関連の行も削除する
         entities.descendants(e).forEach(child -> joinTables(child, entities, sqls, notes, false));
         return new Query(sqls.stream().distinct().toList(), notes.stream().distinct().toList());
@@ -646,6 +754,7 @@ public final class SpringDataMethods {
                     sqls.add(insert(jt.table(), row));
                 }
                 sqls.add(deleteRows(jt, field, entities));
+                auditLink(e, field, jt.table(), columns(jt.owners()), entities, sqls);
                 notes.add("要素のコレクション " + field.name() + " のテーブル " + jt.table() + " の行も"
                         + (save ? "作り直します。" : "削除します。") + jt.guessNote()
                         + (jt.otherColumn() == null ? "埋め込みのクラスの列は入っていません。" : ""));
@@ -674,6 +783,9 @@ public final class SpringDataMethods {
                 sqls.add(insert(jt.table(), row));
             }
             sqls.add(deleteRows(jt, field, entities));
+            List<String> link = new ArrayList<>(columns(jt.owners()));
+            link.addAll(columns(jt.others()));
+            auditLink(e, field, jt.table(), link, entities, sqls);
             notes.add("関連 " + field.name() + " の結合のテーブル " + jt.table() + " の行も"
                     + (save ? "作り直します。" : "削除します。") + jt.guessNote());
         }

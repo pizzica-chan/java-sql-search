@@ -9,7 +9,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import javasqlsearch.javasrc.Library;
 import javasqlsearch.javasrc.LibraryMappers;
 import javasqlsearch.javasrc.MybatisPlusMethods;
@@ -263,7 +262,9 @@ final class LibraryReport {
             String where = sites.stream().limit(3).map(c -> c.relativePath() + ":" + c.line())
                     .collect(Collectors.joining("、")) + (sites.size() > 3 ? " ほか" : "");
             LibraryMappers.LibraryMapper lib = first.stringId() ? null : libraryOf.get(first.namespace());
-            String reason = first.stringId() ? "jar の中の mapper の文か、id の誤りかもしれません"
+            String reason = first.namespace().startsWith("com.baomidou.")
+                    ? "渡しているエンティティの型が分からないか、そのエンティティが読み込んだフォルダにありません"
+                    : first.stringId() ? "jar の中の mapper の文か、id の誤りかもしれません"
                     : lib == null ? "ライブラリが作る文か、jar の中の mapper の文かもしれません"
                     : services.contains(first.namespace()) ? simpleName(first.namespace()) + " は "
                             + lib.library().label() + " の " + simpleName(lib.base()) + " を継承したサービスです。"

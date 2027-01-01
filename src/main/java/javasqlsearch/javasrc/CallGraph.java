@@ -312,10 +312,18 @@ public final class CallGraph {
     private static final Set<String> JAX_RS_VERBS = Set.of("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS");
     private static final Set<String> LISTENERS = Set.of("EventListener", "TransactionalEventListener",
             "KafkaListener", "KafkaHandler", "JmsListener", "RabbitListener", "RabbitHandler", "SqsListener",
-            "StreamListener", "MessageMapping", "SubscribeMapping", "ServiceActivator");
+            "StreamListener", "MessageMapping", "SubscribeMapping", "ServiceActivator", "PulsarListener",
+            "OnMessage", "OnOpen", "OnClose");
+    /** JPA がエンティティを読み書きする前後で呼ぶメソッドのアノテーション。エンティティか、@EntityListeners のクラスに書く */
+    private static final Set<String> JPA_CALLBACKS = Set.of("PrePersist", "PostPersist", "PreUpdate", "PostUpdate",
+            "PreRemove", "PostRemove", "PostLoad");
+    /** Spring Batch がジョブとステップなどの前後で呼ぶメソッドのアノテーション */
+    private static final Set<String> BATCH_CALLBACKS = Set.of("BeforeJob", "AfterJob", "BeforeStep", "AfterStep",
+            "BeforeChunk", "AfterChunk", "BeforeRead", "AfterRead", "BeforeProcess", "AfterProcess", "BeforeWrite", "AfterWrite",
+            "OnReadError", "OnProcessError", "OnWriteError", "OnSkipInRead", "OnSkipInProcess", "OnSkipInWrite");
     /** Spring for GraphQL の、問い合わせを受けるメソッドのアノテーション */
     private static final Set<String> GRAPHQL_MAPPINGS = Set.of("QueryMapping", "MutationMapping", "SubscriptionMapping",
-            "SchemaMapping", "BatchMapping");
+            "SchemaMapping", "BatchMapping", "DgsQuery", "DgsMutation", "DgsData", "DgsSubscription");
     /** AspectJ の、対象のメソッドの前後で動くメソッドのアノテーション */
     private static final Set<String> ADVICES = Set.of("Around", "Before", "After", "AfterReturning", "AfterThrowing");
     private static final Set<String> TESTS = Set.of(
@@ -405,6 +413,16 @@ public final class CallGraph {
 
     /** @param xmlBeans Spring の XML の設定ファイルで登録した Bean */
     public static CallGraph build(JavaSources sources, List<Path> files, List<XmlBean> xmlBeans, IntConsumer progress) {
+        try {
+            return DeepStack.call(() -> read(sources, files, xmlBeans, progress));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("呼び出しの木を作る途中で中断しました: " + e, e);
+        }
+    }
+
+    private static CallGraph read(JavaSources sources, List<Path> files, List<XmlBean> xmlBeans, IntConsumer progress) {
         CallGraph g = new CallGraph();
         g.xmlBeans.addAll(xmlBeans);
         // 呼び出し先の型の名前が、読み込んだフォルダのクラスの名前でなければ、その呼び出しは残さない（String や List など）
@@ -1574,11 +1592,24 @@ public final class CallGraph {
             if (n.equals("PostConstruct")) {
                 return new Entry(EntryKind.STARTUP, "@PostConstruct");
             }
-            if (n.equals("Scheduled") || n.equals("XxlJob")) {
+            if (n.equals("PreDestroy")) {
+                return new Entry(EntryKind.STARTUP, "@PreDestroy（終了時）");
+            }
+            if (n.equals("Scheduled") || n.equals("Schedules") || n.equals("XxlJob") || n.equals("Recurring")) {
                 return new Entry(EntryKind.SCHEDULED, shorten(a.toString()));
             }
             if (LISTENERS.contains(n)) {
                 return new Entry(EntryKind.LISTENER, shorten(a.toString()));
+            }
+            if (JPA_CALLBACKS.contains(n)) {
+                return new Entry(EntryKind.LISTENER, "@" + n + "（エンティティ" + (n.equals("PostLoad") ? "を読む" : "の書き込みや削除の")
+                        + "ときに JPA が呼ぶ）");
+            }
+            if (BATCH_CALLBACKS.contains(n)) {
+                return new Entry(EntryKind.BATCH, "@" + n);
+            }
+            if (n.equals("ModelAttribute") || n.equals("InitBinder")) {
+                return new Entry(EntryKind.HTTP, "（@" + n + "。API の前に動く）");
             }
             if (GRAPHQL_MAPPINGS.contains(n)) {
                 return new Entry(EntryKind.HTTP, "GraphQL " + shorten(a.toString()));
@@ -1610,6 +1641,52 @@ public final class CallGraph {
         }
         return null;
     }
+
+    /** type を継承か実装したクラスで、フレームワークが呼び出すメソッド name */
+    private record FrameworkMethod(String type, String name, EntryKind kind, String label) {
+    }
+
+    /** 型とメソッドの名前だけで見分ける、フレームワークが呼び出すメソッド。足すときは、ここに 1 行足す */
+    private static final List<FrameworkMethod> FRAMEWORK_METHODS = List.of(
+            new FrameworkMethod("UserDetailsService", "loadUserByUsername", EntryKind.HTTP, "（認証）"),
+            new FrameworkMethod("UserDetailsPasswordService", "updatePassword", EntryKind.HTTP, "（認証）"),
+            new FrameworkMethod("OAuth2UserService", "loadUser", EntryKind.HTTP, "（認証）"),
+            new FrameworkMethod("DefaultOAuth2UserService", "loadUser", EntryKind.HTTP, "（認証）"),
+            new FrameworkMethod("AuthenticationProvider", "authenticate", EntryKind.HTTP, "（認証）"),
+            new FrameworkMethod("AbstractUserDetailsAuthenticationProvider", "retrieveUser", EntryKind.HTTP, "（認証）"),
+            new FrameworkMethod("AuthenticationSuccessHandler", "onAuthenticationSuccess", EntryKind.HTTP, "（認証の成功）"),
+            new FrameworkMethod("AuthenticationFailureHandler", "onAuthenticationFailure", EntryKind.HTTP, "（認証の失敗）"),
+            new FrameworkMethod("LogoutHandler", "logout", EntryKind.HTTP, "（ログアウト）"),
+            new FrameworkMethod("LogoutSuccessHandler", "onLogoutSuccess", EntryKind.HTTP, "（ログアウト）"),
+            new FrameworkMethod("PersistentTokenRepository", "getTokenForSeries", EntryKind.HTTP, "（認証）"),
+            new FrameworkMethod("PersistentTokenRepository", "createNewToken", EntryKind.HTTP, "（認証）"),
+            new FrameworkMethod("PersistentTokenRepository", "updateToken", EntryKind.HTTP, "（認証）"),
+            new FrameworkMethod("PersistentTokenRepository", "removeUserTokens", EntryKind.HTTP, "（認証）"),
+            new FrameworkMethod("AuthorizingRealm", "doGetAuthenticationInfo", EntryKind.HTTP, "（認証）"),
+            new FrameworkMethod("AuthorizingRealm", "doGetAuthorizationInfo", EntryKind.HTTP, "（権限の確認）"),
+            new FrameworkMethod("PermissionEvaluator", "hasPermission", EntryKind.HTTP, "（権限の確認）"),
+            new FrameworkMethod("ConstraintValidator", "isValid", EntryKind.HTTP, "（入力の検査）"),
+            new FrameworkMethod("HandlerMethodArgumentResolver", "resolveArgument", EntryKind.HTTP, "（引数の解決）"),
+            new FrameworkMethod("ResponseBodyAdvice", "beforeBodyWrite", EntryKind.HTTP, "（応答の変換）"),
+            new FrameworkMethod("ContainerRequestFilter", "filter", EntryKind.HTTP, "（フィルター）"),
+            new FrameworkMethod("ContainerResponseFilter", "filter", EntryKind.HTTP, "（フィルター）"),
+            new FrameworkMethod("HealthIndicator", "health", EntryKind.HTTP, "（ヘルスチェック）"),
+            new FrameworkMethod("AbstractHealthIndicator", "doHealthCheck", EntryKind.HTTP, "（ヘルスチェック）"),
+            new FrameworkMethod("ServletContextListener", "contextInitialized", EntryKind.STARTUP, "ServletContextListener"),
+            new FrameworkMethod("SmartInitializingSingleton", "afterSingletonsInstantiated", EntryKind.STARTUP,
+                    "SmartInitializingSingleton"),
+            new FrameworkMethod("SmartLifecycle", "start", EntryKind.STARTUP, "SmartLifecycle"),
+            new FrameworkMethod("DisposableBean", "destroy", EntryKind.STARTUP, "DisposableBean（終了時）"),
+            new FrameworkMethod("ServletContextListener", "contextDestroyed", EntryKind.STARTUP,
+                    "ServletContextListener（終了時）"),
+            new FrameworkMethod("SchedulingConfigurer", "configureTasks", EntryKind.SCHEDULED, "SchedulingConfigurer"),
+            new FrameworkMethod("IJobHandler", "execute", EntryKind.SCHEDULED, "XXL-JOB のジョブ"),
+            new FrameworkMethod("JobExecutionListener", "beforeJob", EntryKind.BATCH, "JobExecutionListener"),
+            new FrameworkMethod("JobExecutionListener", "afterJob", EntryKind.BATCH, "JobExecutionListener"),
+            new FrameworkMethod("StepExecutionListener", "beforeStep", EntryKind.BATCH, "StepExecutionListener"),
+            new FrameworkMethod("StepExecutionListener", "afterStep", EntryKind.BATCH, "StepExecutionListener"),
+            new FrameworkMethod("RevisionListener", "newRevision", EntryKind.LISTENER, "Envers の RevisionListener"),
+            new FrameworkMethod("TextWebSocketHandler", "handleTextMessage", EntryKind.LISTENER, "WebSocket"));
 
     /**
      * フレームワークが呼び出すメソッド。Spring Boot の起動時の処理、Quartz のジョブ、Spring Batch のステップ、
@@ -1655,6 +1732,20 @@ public final class CallGraph {
             if (listener.isPresent()) {
                 return new Entry(EntryKind.LISTENER, listener.get());
             }
+        }
+        for (FrameworkMethod f : FRAMEWORK_METHODS) {
+            if (f.name().equals(name) && supers.contains(f.type())) {
+                return new Entry(f.kind(), f.label());
+            }
+        }
+        if (name.equals("validate") && params.size() == 2 && params.get(1).endsWith("Errors")) {
+            return new Entry(EntryKind.HTTP, "（入力の検査）");
+        }
+        if (name.equals("execute") && params.size() == 4 && params.get(0).endsWith("ActionMapping")) {
+            return new Entry(EntryKind.HTTP, "（Struts の Action）");
+        }
+        if (name.equals("execute") && params.size() == 1 && params.get(0).endsWith("ShardingContext")) {
+            return new Entry(EntryKind.SCHEDULED, "ElasticJob のジョブ");
         }
         if (name.equals("execute") && params.size() == 2 && params.get(0).endsWith("StepContribution")) {
             return new Entry(EntryKind.BATCH, "Tasklet");

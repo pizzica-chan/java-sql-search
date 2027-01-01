@@ -207,6 +207,16 @@ public final class JavaSources {
      * 読めないので、読めなかったときだけ、文字列とコメントの外の _ を同じ長さの名前 $ に置き換えて読み直す（行と列は変わらない）
      */
     private ParseResult<CompilationUnit> parseText(String text) {
+        try {
+            return parseSource(text);
+        } catch (RuntimeException | StackOverflowError | AssertionError e) {
+            // 構文解析器が例外を投げるファイルも、読めないファイルとして警告に出す
+            String message = e instanceof StackOverflowError ? "式やブロックの入れ子が深すぎます" : e.toString();
+            return new ParseResult<>(null, List.of(new com.github.javaparser.Problem(message, null, e)), null);
+        }
+    }
+
+    private ParseResult<CompilationUnit> parseSource(String text) {
         ParseResult<CompilationUnit> r = parser.parse(text);
         if (r.isSuccessful() || r.getProblems().stream().noneMatch(p -> p.getMessage().contains("'_' is a reserved keyword"))) {
             return r;

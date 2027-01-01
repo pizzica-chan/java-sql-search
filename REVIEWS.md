@@ -1772,3 +1772,33 @@
   - `Stream.of(1).map(Sqls::wrap)` の要素の型が分からず、`wrap(long)` や `wrap(String)` の SQL も混ざっていた
   - 外側のリストの `Collections.reverse(all)` と `all = all.subList(1, 2)` はすべての要素を残して読む（警告には出ていた）
   - 直さないもの（どれも警告か注意に出る）: 3 重に入れ子にしたリスト、`new String[2][]` にあとから入れる配列、Map に入れた `Consumer`、自分で作った関数型のインターフェース、`Stream.iterate` と `Stream.generate`
+
+## 2027-01-02 全体レビューへの対応（c4c166d のあと）
+
+- 観点: 外部の全体レビュー（74b9d89）で見つかった、結果にも警告にも注意にも出ない漏れ。MyBatis-Plus、JPA と Hibernate、深い入れ子、`${...}` の値、影響範囲の入口
+- 範囲: 挙がった項目を小さなコードで再現し、形を少し変えたものも c4c166d と比べた。ThingsBoard、Fineract、芋道、OpenMRS、Roller、Openfire、JForum、Spring Batch、Broadleaf、y3、petclinic、shopizer でも比べた。画面の表示はブラウザーでは確かめていない
+- モデル: Claude（エフォート: 不明）
+- 結果: 次のものを直した（`WholeReviewTest`、`WholeReviewJpaTest`、`WholeReviewMybatisPlusTest`）
+  - MyBatis-Plus
+    - 自分で書いた SQL の `${ew.customSqlSegment}` に、Wrapper の条件の列と副問い合わせのテーブルが入っていなかった
+    - `Db.save(user)`、`SimpleQuery`、`user.insert()`（ActiveRecord）は、文にも警告にも出なかった。エンティティの mapper が無くても文を作る
+    - SqlSession に渡した id の見つからない警告が、mapper の文が 1 つも無いプロジェクトでは出なかった
+  - JPA と Hibernate
+    - `@EntityGraph` などのエンティティグラフで読む関連のテーブルが出なかった
+    - `@Subselect` のエンティティが実在しないテーブルになっていた
+    - Envers の `@Audited` のエンティティを書き込むとき、履歴のテーブルが出なかった。OpenMRS で 68 件の文に履歴のテーブルが増えた
+    - `byId`、`byNaturalId`、`byMultipleIds`、`lock`、`insertMultiple` などの呼び出しが何も出ずに漏れていた
+    - `@TableGenerator` と `GenerationType.TABLE` の、主キーの値を作るテーブルが出なかった。shopizer で 125 件の文に増えた
+    - `@SQLInsert`、`@SQLUpdate`、`@SQLSelect`、`@Loader` の SQL を読まず、エンティティのテーブルの SQL にしていた
+    - `@TenantId` の条件、`AbstractAuditable` の列、Lombok の getter で決まる列、`@Access` を書いたクラスの親クラスの列が漏れていた。`@GeneratedColumn` の列に書き込むことにしていた
+  - 括弧を 200 段ほど重ねたソースは、ファイルごと何も出ずに消えていた。スタックの大きいスレッドで読み、それでも読めなければ警告に出す
+  - `org.jooq.DSLContext` のように import を書かずに使うと、SQL を読まないライブラリの警告が出なかった
+  - コンストラクターとレコードの成分で渡した `${...}` の値、`<bind>` のつないだ文字列、条件演算子、クラスの定数を読む
+  - `<foreach>` の `separator` に書いた SQL のテーブル、`SHOW COLUMNS FROM`、`OPTIMIZE TABLE` などのテーブルが漏れていた。`SHOW COLUMNS FROM users FROM mydb` の `mydb` をテーブルにしていた
+  - `ORDER BY` の副問い合わせの中の列が SELECT の別名と同じ名前だと、列に出なかった
+  - SimpleJdbcInsert の `withCatalogName` を読む。Spring Framework 6.2 から INSERT に入る（ソースで確かめた）
+  - 影響範囲の入口に、JPA の `@PrePersist` など、Spring Security の `loadUserByUsername`、`ConstraintValidator` の `isValid`、Spring Batch のリスナーなどを足した
+  - 直さないもの
+    - `ORDER BY lower(code)` のような式の中の別名は SELECT の別名として読む。PostgreSQL と SQL Server ではテーブルの列になるが、MySQL と Oracle では別名になり、SQL だけでは決まらない
+    - `@Async` のメソッドはコードから呼ばれるので入口にしない。呼び出し元までたどる
+    - `<bind>` の式の中のメソッドの呼び出し（値が分からないことは、値の表示に出る）
