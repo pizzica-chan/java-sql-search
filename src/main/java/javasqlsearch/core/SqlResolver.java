@@ -606,7 +606,7 @@ public final class SqlResolver {
 
         /** 句や条件の区切りだけの separator。要素が 1 つのときと、使うテーブルと列は変わらない */
         private static final java.util.regex.Pattern PLAIN_SEPARATOR = java.util.regex.Pattern.compile(
-                "(?i)(?:[\\s,;()]|\\b(?:AND|OR|UNION|ALL|DISTINCT|INTERSECT|EXCEPT|MINUS)\\b)*");
+                "(?i)(?:[^\\p{L}_]|\\b(?:AND|OR|UNION|ALL|DISTINCT|INTERSECT|EXCEPT|MINUS)\\b)*");
 
         private String renderForeach(XNode node, Map<String, String> vars) {
             StringBuilder head = new StringBuilder("FOREACH");

@@ -127,8 +127,12 @@ class WholeReviewTest {
                 <select id="d">show tables</select>
                 <update id="e">optimize table users, posts</update>
                 <update id="f">lock tables users write, posts read</update>
+                <select id="g">select <foreach collection="l" item="i" separator=" + ">sum(${i})</foreach> from x</select>
                 """);
-        assertEquals("{a=sep_t users, b=mydb.users, c=users, d=, e=posts users, f=posts users}", tables().toString());
+        assertEquals("{a=sep_t users, b=mydb.users, c=users, d=, e=posts users, f=posts users, g=x}", tables().toString());
+        // 計算の記号だけの separator では、表示する SQL を 2 回くり返さない
+        assertTrue(MapperScanner.load(dir, n -> { }).statements().stream().filter(s -> s.id().equals("g"))
+                .allMatch(s -> s.plainSql().indexOf("sum(") == s.plainSql().lastIndexOf("sum(")));
     }
 
     @Test

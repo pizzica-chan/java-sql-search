@@ -222,6 +222,55 @@ class ObjectValuesTest {
         assertTrue(sql(r, "Deep.run").endsWith("79, 99)") && !sql(r, "Deep.run").contains("${"), sql(r, "Deep.run"));
     }
 
+    /** 呼ぶ相手を条件演算子か型変数で書いた所、型の名前で入れ直す static のフィールド、変数のフィールドのメソッド参照 */
+    @Test
+    void readsReceiversWrittenInOtherWays() throws Exception {
+        write("a/R.java", IMPORTS + """
+                class Dao { JdbcTemplate j; Object find(String sql) { return j.queryForList(sql); } }
+                class Sub extends Dao { Object find(String sql) { return j.queryForList("select a from sub_t"); } }
+                class S { static String Q = "select a from s1_t"; }
+                class Own { void executeQuery(String s) { } }
+                class Holder { Own own; JdbcTemplate jdbc; }
+                class U { JdbcTemplate j; Dao dao; Sub sub; Holder h; java.sql.Statement st;
+                    void cond(boolean x) { (x ? sub : dao).find("select a from cond_t"); }
+                    void same(boolean x, Dao d) { (x ? null : d).find("select a from same_t"); }
+                    <T extends Dao> void gen(T t) { t.find("select a from gen_t"); }
+                    <T extends Sub> void genSub(T t) { t.find("select a from gensub_t"); }
+                    void set() { S.Q = "select a from s2_t"; }
+                    void read() { j.queryForList(S.Q); }
+                    void own() { List.of("select a from own_t").forEach(h.own::executeQuery); }
+                    void member() { List.of("delete from member_t").forEach(h.jdbc::execute); }
+                    void statement() { List.of("delete from st_t").forEach(st::executeUpdate); }
+                    void supplier() { Supplier<String> s = this::text; j.update(s.get()); } String text() { return "delete from supplier_t"; }
+                    String load() { return null; }
+                    void either(Stmt s, boolean x) { s.execute(x ? load() : "delete from either_t"); }
+                }
+                """);
+        LoadResult r = MapperScanner.load(root, null, true);
+        assertEquals("cond_t", tables(r, "U.cond"));
+        assertTrue(notes(r, "U.cond").contains("実行しないことがあります"), notes(r, "U.cond"));
+        assertEquals("same_t", tables(r, "U.same"));
+        assertEquals("gen_t", tables(r, "U.gen"));
+        assertEquals("", tables(r, "U.genSub"));
+        for (String caller : List.of("Sub.find", "U.cond?", "U.gen?", "U.genSub")) {
+            assertTrue(callers(r, "sub_t").contains(caller), callers(r, "sub_t"));
+        }
+        assertEquals("s1_t, s2_t", tables(r, "U.read"));
+        assertEquals("", tables(r, "U.own"));
+        assertEquals("member_t", tables(r, "U.member"));
+        assertEquals("st_t", tables(r, "U.statement"));
+        assertEquals("supplier_t", tables(r, "U.supplier"));
+        assertEquals("either_t", tables(r, "U.either"));
+    }
+
+    /** 型の分からない変数の execute に渡す、値を返さないメソッドの値も、警告に出す */
+    @Test
+    void warnsOfUnknownValuesGivenToExecute() throws Exception {
+        write("a/W.java", IMPORTS + "class W { String load() { return null; } void e(Stmt s) { s.execute(load()); } }");
+        LoadResult r = MapperScanner.load(root, null, true);
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("a/W.java")), r.warnings().toString());
+    }
+
     /** テーブル table の文の呼び出し元。「実装不明」の印には ? を付ける */
     private static String callers(LoadResult r, String table) {
         return r.statements().stream().filter(s -> s.analysis().tables().containsKey(table)).flatMap(s -> s.callers().stream())

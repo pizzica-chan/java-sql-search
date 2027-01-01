@@ -140,10 +140,12 @@ class WholeReviewJpaTest {
                 """);
         write("B", "@Entity public class B { @Id @GeneratedValue(generator = \"g\") Long id; }");
         write("C", "@Entity @SequenceGenerator(name = \"s\") public class C { @Id @GeneratedValue(generator = \"s\") Long id; }");
+        write("D", "@Entity public class D { @Id @GeneratedValue(strategy = GenerationType.TABLE, generator = \"none\") Long id; }");
         write("S", "class S { EntityManager em; StatelessSession t; void a(A a) { em.persist(a); } void b(B b) { em.persist(b); } "
-                + "void c(C c) { em.persist(c); } void d(A a) { em.find(A.class, 1); } }");
+                + "void c(C c) { em.persist(c); } void d(A a) { em.find(A.class, 1); } void e(D d) { em.persist(d); } }");
         LoadResult r = MapperScanner.load(dir, n -> { });
-        assertEquals("{a={A=C, id_gen=CRU}, b={B=C, id_gen=CRU}, c={C=C}, d={A=R}}", tables(r));
+        assertEquals("{a={A=C, id_gen=CRU}, b={B=C, id_gen=CRU}, c={C=C}, d={A=R}, "
+                + "e={D=C, hibernate_sequences=CRU}}", tables(r));
         assertEquals("A.id id_gen.k id_gen.v", columns(r, "a"));
     }
 

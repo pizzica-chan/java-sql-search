@@ -164,6 +164,8 @@ public final class JpaEntities {
     private final Set<Field> tenantFields = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     /** 主キーの値を作るのに使う @TableGenerator の名前か、名前を書かない TABLE のときの空文字（エンティティの完全な名前から） */
     private final Map<String, String> idGenerators = new HashMap<>();
+    /** GenerationType.TABLE を書いたエンティティの完全な名前 */
+    private final Set<String> idsFromTables = new java.util.HashSet<>();
     /** @TableGenerator に書いた、主キーの値を作るテーブル（name に書いた名前から） */
     private final Map<String, IdTable> idTables = new HashMap<>();
     /** @SQLInsert、@SQLUpdate、@SQLSelect、@Loader に書いた SQL（完全な名前から。中の Map はアノテーションの名前から） */
@@ -1058,6 +1060,9 @@ public final class JpaEntities {
                     if (generator != null || a.toString().contains("TABLE")) {
                         idGenerators.putIfAbsent(className, generator == null ? "" : generator);
                     }
+                    if (a.toString().contains("TABLE")) {
+                        idsFromTables.add(className);
+                    }
                 });
             }
         }
@@ -1066,9 +1071,10 @@ public final class JpaEntities {
     /** エンティティの主キーの値を作るテーブル。テーブルを使わなければ null */
     public IdTable idTable(Entity e) {
         String generator = idGenerators.get(e.className());
-        return generator == null ? null : generator.isEmpty() && !idTables.containsKey("")
-                ? new IdTable(physical("hibernate_sequences"), physical("sequence_name"), physical("next_val"), false)
-                : idTables.get(generator);
+        IdTable written = generator == null ? null : idTables.get(generator);
+        // @TableGenerator の無い名前を書いても、Hibernate は既定のテーブルを使う
+        return written == null && idsFromTables.contains(e.className())
+                ? new IdTable(physical("hibernate_sequences"), physical("sequence_name"), physical("next_val"), false) : written;
     }
 
     /** @SQLInsert などに書いた SQL を、アノテーションの名前から引く。読めないものと、ほかのテーブルのためのものは入れない */

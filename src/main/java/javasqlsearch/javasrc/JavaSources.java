@@ -417,8 +417,11 @@ public final class JavaSources {
                         x -> x.getTarget() instanceof FieldAccessExpr t && t.getNameAsString().equals(name) && !t.getScope().isThisExpr())) {
                     Declarations declarations = new Declarations();
                     declarations.withInheritedFields(members);
-                    String holder = declarations.expressionTypeName(((FieldAccessExpr) a.getTarget()).getScope());
-                    String found = holder == null || holder.isEmpty() ? null : members.projectType(a, holder.replaceAll("<.*", ""));
+                    Expression scope = ((FieldAccessExpr) a.getTarget()).getScope();
+                    String holder = declarations.expressionTypeName(scope);
+                    // 変数でなければ、Holder.SQL = "..." のように、型の名前で書いた static のフィールド
+                    String found = holder != null && !holder.isEmpty() ? members.projectType(a, holder.replaceAll("<.*", ""))
+                            : scope instanceof NameExpr || scope instanceof FieldAccessExpr ? members.projectType(a, scope.toString()) : null;
                     if (found != null && members.lineage(found).contains(full)) {
                         out.add(a);
                     }

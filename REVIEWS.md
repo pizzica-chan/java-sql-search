@@ -1802,3 +1802,18 @@
     - `ORDER BY lower(code)` のような式の中の別名は SELECT の別名として読む。PostgreSQL と SQL Server ではテーブルの列になるが、MySQL と Oracle では別名になり、SQL だけでは決まらない
     - `@Async` のメソッドはコードから呼ばれるので入口にしない。呼び出し元までたどる
     - `<bind>` の式の中のメソッドの呼び出し（値が分からないことは、値の表示に出る）
+
+## 2027-01-02 呼ぶ相手の書き方で漏れる SQL（7d79b85 のあと）
+
+- 観点: 外部の検証（issue #24）で残っていた項目と、その形を変えたもの
+- 範囲: `PassedSql`、`JdbcQueryReader`、`JavaSources`、`HeldValues`。実際のプロジェクトは前回と同じもの。画面の表示はブラウザーでは確かめていない
+- モデル: Claude（エフォート: 不明）
+- 結果: 次のものを直した（`ObjectValuesTest`、`WholeReviewTest`、`WholeReviewJpaTest`）
+  - `(x ? sub : dao).find("...")` と、`<T extends Dao>` の変数で呼ぶ所が、文にも呼び出し元にも出なかった。どのメソッドが動くか決まらなければ「実装不明」の印を付ける
+  - `Holder.SQL = "..."` のように、ほかのクラスから型の名前で入れ直す static のフィールドは、初期値だけを注意なしで出していた
+  - `h.own::executeQuery` のように変数のフィールドのメソッドを参照すると、自分のクラスのメソッドも JDBC の呼び出しにしていた。`h.jdbc::execute` の SQL は読めず、警告に出していた
+  - `List.of("...").forEach(statement::executeUpdate)` のように `Statement` のメソッドを参照すると、何も出なかった
+  - 型の分からない変数の `execute` に、値の分からないメソッドの戻り値を渡すと、警告にも出なかった。条件演算子の片側に書いた SQL も読む
+  - `Supplier<String> s = this::sql;` の `s.get()` を読む（警告には出ていた）
+  - `GenerationType.TABLE` に、`@TableGenerator` の無い名前を書いたエンティティで、主キーの値を作るテーブルが出なかった
+  - 直さないもの: `entrySet().iterator().next().getValue()`、`computeIfAbsent`、`IntStream.range(...).mapToObj(...)` で作る SQL（警告に出る）。`remove` のあとに残る古い要素と、ローカル変数に入れた無名クラスの「実装不明」の印（どちらも注意か印で分かる）

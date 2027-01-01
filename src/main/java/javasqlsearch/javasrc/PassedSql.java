@@ -349,8 +349,41 @@ final class PassedSql {
                     .orElse(Imports.NONE).staticTypes(call.getNameAsString()));
             return candidates.stream().filter(r -> imported.contains(r.owner())).toList();
         }
+        List<Expression> sides = Declarations.alternatives(scope).stream().filter(s -> !s.isNullLiteralExpr()).toList();
+        if (sides.isEmpty()) {
+            return null;
+        }
+        if (sides.size() == 1) {
+            return calledOn(call, sides.get(0), candidates);
+        }
+        // (x ? sub : dao).find(...) は、どちらのメソッドも動くことがある
+        Set<Runner> out = new java.util.LinkedHashSet<>();
+        boolean unsure = false;
+        boolean same = true;
+        for (Expression side : sides) {
+            int others = ignoring.size();
+            List<Runner> found = calledOn(call, side, candidates);
+            unsure |= found == null;
+            same &= out.isEmpty() && side == sides.get(0) || found != null && out.equals(new HashSet<>(found)) && others == ignoring.size();
+            out.addAll(found == null ? List.of() : found);
+        }
+        if (same) {
+            return List.copyOf(out);
+        }
+        ignoring.replaceAll((method, maybe) -> true);
+        return out.isEmpty() && unsure ? null : out.stream().map(Runner::asMaybe).distinct().toList();
+    }
+
+    /** 候補のうち、式 scope の値を相手に call で呼ぶもの。呼ぶ相手の型が分からなければ null */
+    private List<Runner> calledOn(MethodCallExpr call, Expression scope, List<Runner> candidates) {
         String type = declarations.receiverTypeName(scope);
         String full = type == null || type.isEmpty() ? null : members.projectType(call, type.replaceAll("<.*", ""));
+        String written = full == null ? declarations.expressionTypeName(scope) : null;
+        if (written != null && !written.isEmpty()) {
+            // <T extends Dao> void run(T dao) の T
+            String bound = Declarations.bound(call, written);
+            full = bound == null ? null : members.projectType(call, bound);
+        }
         if (full == null && (scope instanceof NameExpr || scope.isFieldAccessExpr())) {
             // SqlUtils.find(...) のように、型の名前で呼ぶ static メソッド
             full = members.projectType(call, scope.toString());

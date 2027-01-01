@@ -116,6 +116,20 @@ final class HeldValues {
         return call;
     }
 
+    /** Supplier に入れたメソッド参照 ref（dao::findSql）を、引数の無い呼び出し dao.findSql() にしたもの */
+    private static MethodCallExpr asSupplied(MethodReferenceExpr ref) {
+        if (ref.containsData(SUPPLIED_CALL)) {
+            return ref.getData(SUPPLIED_CALL);
+        }
+        MethodCallExpr call = new MethodCallExpr(asCall(ref, false).getScope().orElseThrow().clone(), ref.getIdentifier(), new NodeList<>());
+        new ReferenceLambda(ref, call).walk(n -> n.setRange(ref.getRange().orElse(null)));
+        ref.setData(SUPPLIED_CALL, call);
+        return call;
+    }
+
+    private static final DataKey<MethodCallExpr> SUPPLIED_CALL = new DataKey<>() {
+    };
+
     /** {@link #asCall} のラムダ。もとのメソッド参照と同じ所に書いたものとする */
     static final class ReferenceLambda extends LambdaExpr {
         private final MethodReferenceExpr ref;
@@ -175,6 +189,10 @@ final class HeldValues {
         }
         if (args.isEmpty() && Set.of("getKey", "getValue").contains(name) && scope instanceof NameExpr entry) {
             return ofEntry(m, entry, ctx);
+        }
+        if (Set.of("get", "call").contains(name) && args.isEmpty() && functionIn(scope, ctx) instanceof MethodReferenceExpr ref) {
+            // Supplier<String> sql = this::findSql; の sql.get() は findSql() と同じ
+            return Optional.of(evaluator.eval(asSupplied(ref), ctx));
         }
         if (Set.of("get", "apply", "call").contains(name)) {
             LambdaExpr lambda = lambdaIn(scope, ctx);
@@ -314,15 +332,21 @@ final class HeldValues {
 
     /** 変数に入れたラムダ。あとで入れ直すものは null */
     private LambdaExpr lambdaIn(Expression scope, ExprEvaluator.Ctx ctx) {
+        return functionIn(scope, ctx) instanceof LambdaExpr l ? l : null;
+    }
+
+    /** 変数に入れたラムダかメソッド参照。あとで入れ直すものは null */
+    private Expression functionIn(Expression scope, ExprEvaluator.Ctx ctx) {
         VariableDeclarator v = evaluator.variable(scope, ctx);
-        if (v == null || !(v.getInitializer().orElse(null) instanceof LambdaExpr l)) {
+        Expression f = v == null ? null : v.getInitializer().orElse(null);
+        if (!(f instanceof LambdaExpr || f instanceof MethodReferenceExpr)) {
             return null;
         }
         boolean local = v.getParentNode().orElse(null) instanceof com.github.javaparser.ast.expr.VariableDeclarationExpr;
         Node in = local ? ctx.method() : v.findAncestor(TypeDeclaration.class).orElse(null);
         String name = v.getNameAsString();
         return in != null && in.findFirst(com.github.javaparser.ast.expr.AssignExpr.class, a -> ExprEvaluator.isVar(a.getTarget(), name)
-                || ExprEvaluator.isVar(a.getTarget(), ExprEvaluator.FIELD + name)).isPresent() ? null : l;
+                || ExprEvaluator.isVar(a.getTarget(), ExprEvaluator.FIELD + name)).isPresent() ? null : f;
     }
 
     /** ラムダが返す値 */
