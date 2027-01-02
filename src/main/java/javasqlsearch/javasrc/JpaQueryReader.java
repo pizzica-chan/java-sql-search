@@ -181,12 +181,12 @@ public final class JpaQueryReader {
         }
         if (!noEntity.isEmpty()) {
             warn.accept("エンティティのクラスが読み込んだフォルダに無いリポジトリが " + noEntity.size() + " 個あります（"
-                    + places(noEntity) + "）。jar の中や別のモジュールのエンティティかもしれません。受け継ぐメソッド（save、"
+                    + sources.ledger().places(noEntity) + "）。jar の中や別のモジュールのエンティティかもしれません。受け継ぐメソッド（save、"
                     + "findById など）と、メソッドの名前から作るクエリの文は作っていないので、そのテーブルと列は検索と CRUD 表に"
                     + "出ません");
         }
         if (!noQuery.isEmpty()) {
-            warn.accept("クエリの分からないリポジトリのメソッドが " + noQuery.size() + " 個あります（" + places(noQuery)
+            warn.accept("クエリの分からないリポジトリのメソッドが " + noQuery.size() + " 個あります（" + sources.ledger().places(noQuery)
                     + "）。見つからない名前付きクエリの名前を書いたメソッドや、名前からクエリを決められないメソッドです。"
                     + "そのメソッドの SQL のテーブルと列は、検索と CRUD 表に出ません");
         }
@@ -289,12 +289,12 @@ public final class JpaQueryReader {
         passed.linkOthers((key, caller) -> callers.get(key).add(caller));
         if (!unreadable.isEmpty()) {
             warn.accept("EntityManager の createQuery などに、文字列ではないクエリ（Criteria API の CriteriaQuery など）か、"
-                    + "値の分からない文字列を渡している所が " + unreadable.size() + " か所あります（" + places(unreadable)
+                    + "値の分からない文字列を渡している所が " + unreadable.size() + " か所あります（" + sources.ledger().places(unreadable)
                     + "）。そのクエリのテーブルと列は、検索と CRUD 表に出ません");
         }
         if (!unknownNames.isEmpty()) {
             warn.accept("見つからない名前付きクエリを createNamedQuery に渡している所が " + unknownNames.size() + " か所あります（"
-                    + places(unknownNames) + "）。エンティティにも orm.xml にも無い名前です（jar の中の orm.xml などに書いたものかもしれません）。"
+                    + sources.ledger().places(unknownNames) + "）。エンティティにも orm.xml にも無い名前です（jar の中の orm.xml などに書いたものかもしれません）。"
                     + "そのテーブルと列は、検索と CRUD 表に出ません");
         }
     }
@@ -373,7 +373,7 @@ public final class JpaQueryReader {
         }
         if (!unknown.isEmpty()) {
             warn.accept("EntityManager か Hibernate の Session の find や persist などに渡したエンティティが分からない所が "
-                    + unknown.size() + " か所あります（" + places(unknown) + "）。どの型か決まらない型引数（共通の DAO の T など）で受け取った"
+                    + unknown.size() + " か所あります（" + sources.ledger().places(unknown) + "）。どの型か決まらない型引数（共通の DAO の T など）で受け取った"
                     + "エンティティ、" + MAX_IMPLEMENTATIONS + " 個より多くのエンティティが実装する型、読み込んだフォルダに無いエンティティなどです。そのテーブルと列は、検索と CRUD 表に出ません");
         }
     }
@@ -432,10 +432,6 @@ public final class JpaQueryReader {
                 line, (type == null ? "" : type.getNameAsString() + ".") + methodName, SqlText.codeLine(lines, line)));
     }
 
-    static String places(List<String> list) {
-        return String.join("、", list.subList(0, Math.min(3, list.size()))) + (list.size() > 3 ? " ほか" : "");
-    }
-
     /** EntityManager の呼び出しから作った文の、ファイルと namespace と id */
     private final java.util.Set<String> callIds = new java.util.HashSet<>();
 
@@ -444,6 +440,7 @@ public final class JpaQueryReader {
                                        java.util.Set<Path> files, List<String> unreadable, List<String> unknownNames) {
         if (JdbcQueryReader.isMockMatcher(call.getArgument(0))) {
             // テストで when(entityManager.createNativeQuery(anyString())) のように置き換える式。クエリを作らない
+            sources.ledger().place(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
             return;
         }
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, call.findAncestor(TypeDeclaration.class).orElse(null),
@@ -487,6 +484,10 @@ public final class JpaQueryReader {
         }
         List<String> unknown = values.stream().filter(v -> v.startsWith("${")).toList();
         boolean waits = !unknown.isEmpty() && passed.add(file, at, query, unknown, call);
+        if (waits) {
+            // 呼ぶ所で読む。呼ぶ所が見つからなければ、PassedSql.find が返すので警告に出る
+            sources.ledger().place(sources.relative(file) + ":" + line);
+        }
         if (unknown.size() < values.size()) {
             values.removeAll(unknown);
         } else if (waits) {
@@ -1397,6 +1398,7 @@ public final class JpaQueryReader {
     /** @param more 同じ文でほかのテーブルにも実行する SQL を足す所 */
     private String toSql(String query, boolean nativeQuery, JpaEntities.Entity entity, Path file, List<String> notes,
                          boolean derived, List<String> more) {
+        sources.ledger().sql(query);
         String text = query;
         if (entity != null) {
             text = ENTITY_NAME.matcher(text).replaceAll(java.util.regex.Matcher.quoteReplacement(

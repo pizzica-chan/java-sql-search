@@ -222,7 +222,7 @@ public final class JdbcQueryReader {
         objects.find(javaFiles, (key, caller) -> callers.get(key).add(caller));
         if (!objects.undecided().isEmpty()) {
             warn.accept("SqlUpdate や StoredProcedure などの update や execute を呼ぶ所のうち、どの文のオブジェクトか決められない所が "
-                    + objects.undecided().size() + " か所あります（" + JpaQueryReader.places(objects.undecided())
+                    + objects.undecided().size() + " か所あります（" + sources.ledger().places(objects.undecided())
                     + "）。その所は、文の呼び出し元と影響範囲に入っていません");
         }
         if (unread.warning() != null) {
@@ -230,14 +230,14 @@ public final class JdbcQueryReader {
         }
         if (!unsureBatches.isEmpty()) {
             warn.accept("JdbcTemplate の batchUpdate の 2 つめから先に、SQL か SQL の引数か分からない値を渡している所が "
-                    + unsureBatches.size() + " か所あります（" + JpaQueryReader.places(unsureBatches)
+                    + unsureBatches.size() + " か所あります（" + sources.ledger().places(unsureBatches)
                     + "）。1 つめの SQL だけを文にしました。2 つめから先が SQL なら、そのテーブルと列は検索と CRUD 表に出ません");
         }
         if (!unreadable.isEmpty()) {
             warn.accept("JDBC、JdbcTemplate、R2DBC の DatabaseClient などに値の分からない文字列を SQL として渡している所と、"
                     + "テーブルかプロシージャの名前の"
                     + "分からない SimpleJdbcInsert か SimpleJdbcCall を実行している所が、合わせて " + unreadable.size()
-                    + " か所あります（" + JpaQueryReader.places(unreadable) + "）。呼ぶ所の見つからないメソッドが引数で受け取った SQL や、ファイルから読んだ SQL "
+                    + " か所あります（" + sources.ledger().places(unreadable) + "）。呼ぶ所の見つからないメソッドが引数で受け取った SQL や、ファイルから読んだ SQL "
                     + "などです。その SQL のテーブルと列は、検索と CRUD 表に出ません");
         }
         return out;
@@ -964,12 +964,14 @@ public final class JdbcQueryReader {
     private void readSql(Path file, String[] lines, CompilationUnit unit, Node call, String owner, Expression arg,
                          String idSuffix, boolean procedure, List<ResolvedStatement> out, List<String> unreadable) {
         if (arg instanceof LambdaExpr || arg instanceof com.github.javaparser.ast.expr.MethodReferenceExpr
-                || arg instanceof com.github.javaparser.ast.expr.ObjectCreationExpr) {
+                || arg instanceof com.github.javaparser.ast.expr.ObjectCreationExpr o && !o.getType().getNameAsString().equals("String")) {
             // JdbcTemplate の update(PreparedStatementCreator) や execute(ConnectionCallback) に渡したコールバック。
             // コールバックの中の prepareStatement は、別に読む
+            sources.ledger().place(place(file, call));
             return;
         }
         if (isCallback(arg) || isMockMatcher(arg)) {
+            sources.ledger().place(place(file, call));
             return;
         }
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, call.findAncestor(TypeDeclaration.class).orElse(null),
@@ -1017,6 +1019,7 @@ public final class JdbcQueryReader {
         }
         if (!guessed && values.stream().allMatch(v -> SESSION_WORD.matcher(v).find())) {
             // SET search_path TO public や COMMIT のような、テーブルを使わない文
+            sources.ledger().place(place(file, call));
             return;
         }
         if (values.stream().anyMatch(v -> SQL_WORD.matcher(v).find())) {
@@ -1025,7 +1028,12 @@ public final class JdbcQueryReader {
         }
         List<String> unknown = values.stream().filter(v -> !SQL_WORD.matcher(v).find()).toList();
         boolean waits = !unknown.isEmpty() && passed.add(file, call, sql, unknown, new By(owner, procedure));
+        if (waits) {
+            // 呼ぶ所で読む。呼ぶ所が見つからなければ、PassedSql.find が返すので警告に出る
+            sources.ledger().place(place(file, call));
+        }
         values.removeAll(unknown);
+        values.forEach(sources.ledger()::sql);
         if (values.isEmpty() && waits) {
             return;
         }
@@ -1077,6 +1085,10 @@ public final class JdbcQueryReader {
         made.remove(s);
         made.add(changed);
         out.replaceAll(x -> x == s ? changed : x);
+    }
+
+    private String place(Path file, Node at) {
+        return sources.relative(file) + ":" + at.getBegin().map(p -> p.line).orElse(0);
     }
 
     /** 文を読めたファイル */

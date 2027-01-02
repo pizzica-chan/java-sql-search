@@ -1,0 +1,118 @@
+# CombinationTest で試す、SQL の値の書き方。名前 ~~ 前に書く文 ~~ SQL を渡す式 ~~ クラスに足すもの ~~ ほかのクラス
+# @T は、組み合わせごとに違うテーブルの名前、@C はクラスの名前、⏎ は改行になる
+lit ~~  ~~ "delete from @T" ~~  ~~
+paren ~~  ~~ ("delete from @T") ~~  ~~
+cast ~~  ~~ (String) ("delete from @T") ~~  ~~
+concat ~~  ~~ "delete " + "from @T" ~~  ~~
+const ~~  ~~ K_@T ~~ static final String K_@T = "delete from @T"; ~~
+otherConst ~~  ~~ Q@T.K ~~  ~~ class Q@T { static final String K = "delete from @T"; }
+field ~~  ~~ f_@T ~~ String f_@T = "delete from @T"; ~~
+thisField ~~  ~~ this.f_@T ~~ String f_@T = "delete from @T"; ~~
+ctorField ~~  ~~ f_@T ~~ final String f_@T; @C() { f_@T = "delete from @T"; } ~~
+staticInit ~~  ~~ f_@T ~~ static String f_@T; static { f_@T = "delete from @T"; } ~~
+local ~~ String s = "delete from @T"; ~~ s ~~  ~~
+var ~~ var s = "delete from @T"; ~~ s ~~  ~~
+late ~~ String s; s = "delete from @T"; ~~ s ~~  ~~
+plusEq ~~ String s = "delete "; s += "from @T"; ~~ s ~~  ~~
+assign ~~ String s; ~~ s = "delete from @T" ~~  ~~
+ternary ~~  ~~ b ? "delete from @T" : "delete from @T" ~~  ~~
+text ~~  ~~ """⏎ delete⏎ from @T⏎ """ ~~  ~~
+format ~~  ~~ String.format("delete from %s", "@T") ~~  ~~
+formatted ~~  ~~ "delete from %s".formatted("@T") ~~  ~~
+msgfmt ~~  ~~ java.text.MessageFormat.format("delete from {0}", "@T") ~~  ~~
+sb ~~ StringBuilder s = new StringBuilder("delete "); s.append("from @T"); ~~ s.toString() ~~  ~~
+sbChain ~~  ~~ new StringBuilder().append("delete ").append("from @T").toString() ~~  ~~
+sbuf ~~ StringBuffer s = new StringBuffer(); s.append("delete ").append("from @T"); ~~ s.toString() ~~  ~~
+sbObj ~~ StringBuilder s = new StringBuilder("delete from @T"); ~~ String.valueOf(s) ~~  ~~
+sbPlus ~~ StringBuilder s = new StringBuilder("delete from @T"); ~~ s + "" ~~  ~~
+joiner ~~ StringJoiner s = new StringJoiner(" "); s.add("delete"); s.add("from @T"); ~~ s.toString() ~~  ~~
+join ~~  ~~ String.join(" ", "delete", "from @T") ~~  ~~
+joinList ~~  ~~ String.join(" ", List.of("delete", "from @T")) ~~  ~~
+collect ~~  ~~ Stream.of("delete", "from @T").collect(Collectors.joining(" ")) ~~  ~~
+concatM ~~  ~~ "delete ".concat("from @T") ~~  ~~
+trim ~~  ~~ " delete from @T ".trim() ~~  ~~
+strip ~~  ~~ " delete from @T ".strip() ~~  ~~
+lower ~~  ~~ "DELETE FROM @T".toLowerCase() ~~  ~~
+replace ~~  ~~ "delete from #t#".replace("#t#", "@T") ~~  ~~
+replaceAll ~~  ~~ "delete from #t#".replaceAll("#t#", "@T") ~~  ~~
+valueOf ~~  ~~ String.valueOf("delete from @T") ~~  ~~
+newStr ~~  ~~ new String("delete from @T") ~~  ~~
+intern ~~  ~~ ("delete from @T").intern() ~~  ~~
+substr ~~  ~~ "delete from @T;;".substring(0, 12 + "@T".length()) ~~  ~~
+reqNN ~~  ~~ Objects.requireNonNull("delete from @T") ~~  ~~
+reqNNElse ~~  ~~ Objects.requireNonNullElse("delete from @T", "") ~~  ~~
+method ~~  ~~ m_@T() ~~ String m_@T() { return "delete from @T"; } ~~
+staticM ~~  ~~ Q@T.m() ~~  ~~ class Q@T { static String m() { return "delete from @T"; } }
+instM ~~  ~~ new Q@T().m() ~~  ~~ class Q@T { String m() { return "delete from @T"; } }
+ifaceDef ~~  ~~ new Q@T() { }.m() ~~  ~~ interface Q@T { default String m() { return "delete from @T"; } }
+argM ~~  ~~ m_@T("@T") ~~ String m_@T(String t) { return "delete from " + t; } ~~
+echo ~~  ~~ m_@T("delete from @T") ~~ String m_@T(String t) { return t; } ~~
+record ~~  ~~ new Q@T("delete from @T").sql() ~~  ~~ record Q@T(String sql) { }
+recordVar ~~ Q@T q = new Q@T("delete from @T"); ~~ q.sql() ~~  ~~ record Q@T(String sql) { }
+holder ~~  ~~ new Q@T("delete from @T").getSql() ~~  ~~ class Q@T { private final String sql; Q@T(String s) { this.sql = s; } String getSql() { return sql; } }
+enumF ~~  ~~ Q@T.A.sql ~~  ~~ enum Q@T { A("delete from @T"); final String sql; Q@T(String s) { sql = s; } }
+enumG ~~  ~~ Q@T.A.getSql() ~~  ~~ enum Q@T { A("delete from @T"); private final String sql; Q@T(String s) { sql = s; } String getSql() { return sql; } }
+enumM ~~  ~~ Q@T.A.sql() ~~  ~~ enum Q@T { A { String sql() { return "delete from @T"; } }; abstract String sql(); }
+enumVar ~~ Q@T q = Q@T.valueOf(x); ~~ q.getSql() ~~  ~~ enum Q@T { A("delete from @T"); private final String sql; Q@T(String s) { sql = s; } String getSql() { return sql; } }
+mapGet ~~  ~~ M_@T.get(x) ~~ static final Map<String, String> M_@T = Map.of("a", "delete from @T"); ~~
+mapPut ~~ Map<String, String> q = new HashMap<>(); q.put("a", "delete from @T"); ~~ q.get(x) ~~  ~~
+mapDef ~~  ~~ M_@T.getOrDefault(x, "") ~~ static final Map<String, String> M_@T = Map.of("a", "delete from @T"); ~~
+listGet ~~  ~~ List.of("delete from @T").get(0) ~~  ~~
+listGetVar ~~ List<String> q = new ArrayList<>(); q.add("delete from @T"); ~~ q.get(i) ~~  ~~
+arr ~~ String[] q = { "delete from @T" }; ~~ q[0] ~~  ~~
+arrI ~~  ~~ A_@T[i] ~~ static final String[] A_@T = { "delete from @T" }; ~~
+opt ~~  ~~ Optional.of("delete from @T").get() ~~  ~~
+optElse ~~  ~~ Optional.ofNullable(x).orElse("delete from @T") ~~  ~~
+optElseGet ~~  ~~ Optional.ofNullable(x).orElseGet(() -> "delete from @T") ~~  ~~
+supp ~~ Supplier<String> q = () -> "delete from @T"; ~~ q.get() ~~  ~~
+suppRef ~~ Supplier<String> q = this::m_@T; ~~ q.get() ~~ String m_@T() { return "delete from @T"; } ~~
+fun ~~ Function<String, String> q = t -> "delete from " + t; ~~ q.apply("@T") ~~  ~~
+suppF ~~  ~~ q_@T.get() ~~ Supplier<String> q_@T = () -> "delete from @T"; ~~
+switchE ~~  ~~ switch (i) { case 1 -> "delete from @T"; default -> "delete from @T"; } ~~  ~~
+switchS ~~ String s; switch (i) { case 1: s = "delete from @T"; break; default: s = "delete from @T"; } ~~ s ~~  ~~
+switchPlus ~~ String s = "delete from "; switch (i) { case 1: s += "@T"; break; default: s += "@T"; } ~~ s ~~  ~~
+ifElse ~~ String s; if (b) { s = "delete from @T"; } else { s = "delete from @T"; } ~~ s ~~  ~~
+tryS ~~ String s = null; try { s = "delete from @T"; } catch (Exception e) { } ~~ s ~~  ~~
+inner ~~  ~~ new I_@T().s ~~ class I_@T { String s = "delete from @T"; } ~~
+ifaceK ~~  ~~ Q@T.K ~~  ~~ interface Q@T { String K = "delete from @T"; }
+superF ~~  ~~ new Q@T().get() ~~  ~~ class P@T { protected String s = "delete from @T"; } class Q@T extends P@T { String get() { return s; } }
+setter ~~ Q@T q = new Q@T(); q.setSql("delete from @T"); ~~ q.getSql() ~~  ~~ class Q@T { private String sql; void setSql(String s) { sql = s; } String getSql() { return sql; } }
+builder ~~  ~~ Q@T.b().from("@T").build() ~~  ~~ class Q@T { StringBuilder s = new StringBuilder("delete from "); static Q@T b() { return new Q@T(); } Q@T from(String t) { s.append(t); return this; } String build() { return s.toString(); } }
+helper ~~ StringBuilder s = new StringBuilder("delete "); h_@T(s); ~~ s.toString() ~~ void h_@T(StringBuilder s) { s.append("from @T"); } ~~
+loop ~~ String s = "delete from @T"; for (int k = 0; k < 3; k++) { s += " "; } ~~ s ~~  ~~
+char ~~  ~~ "delete from" + ' ' + "@T" ~~  ~~
+nullT ~~  ~~ x == null ? "delete from @T" : x ~~  ~~
+streamMap ~~  ~~ Stream.of("@T").map(t -> "delete from " + t).findFirst().get() ~~  ~~
+repeat ~~  ~~ "delete from @T" + " ".repeat(2) ~~  ~~
+inst ~~ Object o = "delete from @T"; ~~ (String) o ~~  ~~
+instP ~~ Object o = "delete from @T"; ~~ o instanceof String z ? z : "" ~~  ~~
+strUtils ~~  ~~ org.springframework.util.StringUtils.replace("delete from #t#", "#t#", "@T") ~~  ~~
+commons ~~  ~~ org.apache.commons.lang3.StringUtils.join(new String[] { "delete", "from @T" }, " ") ~~  ~~
+tern2 ~~ boolean c = b; ~~ (c ? "delete " : "delete ") + "from @T" ~~  ~~
+lines ~~  ~~ "delete\nfrom @T".lines().collect(Collectors.joining(" ")) ~~  ~~
+sbInsert ~~ StringBuilder s = new StringBuilder("from @T"); s.insert(0, "delete "); ~~ s.toString() ~~  ~~
+sbSetLen ~~ StringBuilder s = new StringBuilder("delete from @T,"); s.setLength(s.length() - 1); ~~ s.toString() ~~  ~~
+entry ~~  ~~ Map.entry("a", "delete from @T").getValue() ~~  ~~
+deque ~~ Deque<String> q = new ArrayDeque<>(); q.push("delete from @T"); ~~ q.pop() ~~  ~~
+future ~~  ~~ java.util.concurrent.CompletableFuture.completedFuture("delete from @T").get() ~~  ~~
+threadL ~~  ~~ TL_@T.get() ~~ static final ThreadLocal<String> TL_@T = ThreadLocal.withInitial(() -> "delete from @T"); ~~
+atomic ~~ var q = new java.util.concurrent.atomic.AtomicReference<>("delete from @T"); ~~ q.get() ~~  ~~
+optVar ~~ Optional<String> q = Optional.of("delete from @T"); ~~ q.get() ~~  ~~
+optVarElse ~~ Optional<String> q = Optional.ofNullable("delete from @T"); ~~ q.orElse("") ~~  ~~
+simpleEntry ~~ var q = new AbstractMap.SimpleEntry<>("a", "delete from @T"); ~~ q.getValue() ~~  ~~
+findFirst ~~  ~~ Stream.of("delete from @T").filter(z -> b).findFirst().get() ~~  ~~
+findElse ~~  ~~ Stream.of("delete from @T").findAny().orElse("") ~~  ~~
+atomicSet ~~ var q = new java.util.concurrent.atomic.AtomicReference<String>(); q.set("delete from @T"); ~~ q.get() ~~  ~~
+condAssign ~~ String s = null; if (b) s = "delete from @T"; ~~ s ~~  ~~
+whileApp ~~ StringBuilder s = new StringBuilder("delete from @T where 1=1"); while (b) { s.append(" or 1=1"); } ~~ s.toString() ~~  ~~
+paramCaller ~~ r_@T("delete from @T"); ~~ K_@T ~~ static final String K_@T = "delete from @T"; void r_@T(String s) { } ~~
+innerStatic ~~  ~~ I_@T.K ~~ static class I_@T { static final String K = "delete from @T"; } ~~
+compact ~~  ~~ new Q@T("delete from @T").sql ~~  ~~ class Q@T { final String sql; Q@T(String s) { sql = s; } }
+varargs ~~  ~~ m_@T("delete", "from @T") ~~ String m_@T(String... p) { return String.join(" ", p); } ~~
+gen ~~  ~~ m_@T("delete from @T") ~~ <X> X m_@T(X t) { return t; } ~~
+chained ~~  ~~ m_@T().trim().toString() ~~ String m_@T() { return " " + "delete from @T"; } ~~
+nested ~~  ~~ m_@T(m_@T("delete from @T")) ~~ String m_@T(String t) { return t + " "; } ~~
+switchFall ~~ String s = "delete from "; switch (i) { case 1: { s += "@T"; break; } case 2: case 3: s += "@T"; default: s += " "; } ~~ s ~~  ~~
+switchArrow ~~ StringBuilder s = new StringBuilder("delete from "); switch (i) { case 1 -> s.append("@T"); case 2 -> s.append("@T"); default -> throw new IllegalStateException(); } ~~ s.toString() ~~  ~~
+switchStart ~~ String s; switch (i) { case 1: s = "delete from "; s += "@T"; break; default: s = "delete from @T"; s += " "; } ~~ s ~~  ~~
+tmpl ~~  ~~ Q@T.T.render("@T") ~~  ~~ enum Q@T { T("delete from %s"); final String t; Q@T(String t) { this.t = t; } String render(Object... a) { return String.format(t, a); } }

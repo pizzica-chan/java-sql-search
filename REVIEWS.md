@@ -1817,3 +1817,16 @@
   - `Supplier<String> s = this::sql;` の `s.get()` を読む（警告には出ていた）
   - `GenerationType.TABLE` に、`@TableGenerator` の無い名前を書いたエンティティで、主キーの値を作るテーブルが出なかった
   - 直さないもの: `entrySet().iterator().next().getValue()`、`computeIfAbsent`、`IntStream.range(...).mapToObj(...)` で作る SQL（警告に出る）。`remove` のあとに残る古い要素と、ローカル変数に入れた無名クラスの「実装不明」の印（どちらも注意か印で分かる）
+
+## 2027-01-02 気づけない漏れを見つける仕組み（98785bc のあと）
+
+- 観点: 書き方を 1 つずつ足しても、知らない書き方は読む処理の中では気づけない。読む処理とは別に、ソースと結果を照らし合わせて残りを警告に出す
+- 範囲: 新しい `Ledger` と `Leftovers`、`ExprEvaluator`、`HeldValues`。実際のプロジェクトは前回と同じ 12 個。画面の表示はブラウザーでは確かめていない
+- モデル: Claude（エフォート: 不明）
+- 結果: 次のものを足して直した（`LeftoversTest`、`CombinationTest`）
+  - 読み込みの最後に、SQL の形をした文字列と、データベースのライブラリのメソッドの呼び出しをソースから集め、文にもほかの警告にも無いものを警告に出す。12 個のプロジェクトで、テストを除いて 30 か所ほど見つかった。OpenMRS の `outerSelect + ", " + innerQuery` のように `StringBuilder` をつないだ SQL、Flowable の `createNativeTaskQuery().sql(...)`、Cassandra の CQL、`@Formula` の SQL など。多くは実際に読めていない SQL で、使っていないものは少なかった
+  - SQL を渡す呼び出し 18 通りと、値の書き方 100 通り余りのすべての組み合わせを、`CombinationTest` で確かめる
+  - 組み合わせで見つかった読めない書き方を読む: 変数に入れながら渡す値（`update(last = "...")`）、`new String("...")`、`Objects.requireNonNull("...")`、commons-lang の `StringUtils.join`、`AtomicReference`、`ThreadLocal.withInitial`、`CompletableFuture.completedFuture`、`Map.entry`、ローカル変数の `Optional`、`findFirst()`、`String.lines()`、`if (o instanceof String sql)` の変数
+  - switch 文の case ごとに `t += "_a"` のように足すと、すべての case の文字列をつないだテーブルの名前になっていた。case ごとに分けて読み、break の無い case は次の case も続けて動くものとして読む
+  - 警告に書く場所を 3 か所から 10 か所に増やし、残りの数も書く
+  - 直さないもの: あとで `set` する `AtomicReference` と、無名クラスから呼ぶインターフェースの default メソッドの値（どちらも警告に出る）

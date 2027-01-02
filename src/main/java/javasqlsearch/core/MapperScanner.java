@@ -31,6 +31,7 @@ import javasqlsearch.javasrc.DeepStack;
 import javasqlsearch.javasrc.JavaMapperReader;
 import javasqlsearch.javasrc.VariableTracer;
 import javasqlsearch.javasrc.JavaSources;
+import javasqlsearch.javasrc.Leftovers;
 import javasqlsearch.javasrc.JdbcQueryReader;
 import javasqlsearch.javasrc.JpaEntities;
 import javasqlsearch.javasrc.JpaQueryReader;
@@ -290,6 +291,14 @@ public final class MapperScanner {
                         variables.getOrDefault(r, List.of()),
                         wrappers.get(qualify(r.namespace(), r.id()))))
                 .toList();
+
+        Set<String> reported = new HashSet<>();
+        unresolved.forEach(u -> reported.addAll(Leftovers.places(u.callers())));
+        for (List<Caller> calls : List.of(finder.undeterminedIdCalls(), finder.untypedCalls(), finder.failedCalls())) {
+            reported.addAll(Leftovers.places(calls));
+        }
+        report.accept("読めなかった SQL が無いか確かめ中");
+        Leftovers.report(sources, files.java(), statements, reported, warnings, notes);
 
         report.accept("読み込み完了");
         return new LoadResult(root, statements, mappers.size(), javaReader.mapperFileCount() + jpaReader.fileCount() + jdbcReader.fileCount(),

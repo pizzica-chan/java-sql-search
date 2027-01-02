@@ -28,6 +28,8 @@ import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.InstanceOfExpr;
+import com.github.javaparser.ast.expr.TypePatternExpr;
 import com.github.javaparser.ast.expr.IntegerLiteralExpr;
 import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.LiteralStringValueExpr;
@@ -418,6 +420,10 @@ final class ExprEvaluator {
         if (e instanceof MethodCallExpr m) {
             return evalCall(m, ctx);
         }
+        if (e instanceof AssignExpr a && a.getOperator() == AssignExpr.Operator.ASSIGN) {
+            // execute(last = "select ...") のように、変数に入れながら渡す値
+            return eval(a.getValue(), ctx);
+        }
         if (e instanceof ObjectCreationExpr o) {
             return evalCreation(o, ctx);
         }
@@ -495,6 +501,17 @@ final class ExprEvaluator {
                 if (parameter(outer, name).isPresent()) {
                     return evalName(name, e, ctx.withMethod(outer));
                 }
+            }
+        }
+        // if (o instanceof String sql) の sql は、調べた値 o と同じ
+        Expression tested = ctx.method() == null ? null : ctx.method().findAll(InstanceOfExpr.class).stream()
+                .filter(i -> i.getPattern().filter(p -> p instanceof TypePatternExpr t && t.getNameAsString().equals(name)).isPresent())
+                .map(InstanceOfExpr::getExpression).findFirst().orElse(null);
+        if (tested != null && visiting.add(tested)) {
+            try {
+                return eval(tested, ctx);
+            } finally {
+                visiting.remove(tested);
             }
         }
         Optional<String> field = fieldValue(name, e, ctx);
@@ -674,6 +691,13 @@ final class ExprEvaluator {
             if (SAME_VALUE_METHODS.contains(name) && args.isEmpty()) {
                 return eval(scope.get(), ctx);
             }
+            if (name.equals("join") && args.size() == 2 && REPLACE_UTILS.contains(s)) {
+                // commons-lang の StringUtils.join(list, ", ")
+                Optional<List<String>> list = listValues(args.get(0), ctx);
+                if (list.isPresent()) {
+                    return String.join(eval(args.get(1), ctx), list.get());
+                }
+            }
             // テーブル名の印を置き換える replace（Spring Batch の StringUtils.replace(base, "%PREFIX%", tablePrefix)）。
             // 置き換える文字列が分からないときは、置き換えずに分からない値にする
             if (name.equals("replace") && (args.size() == 2 && !REPLACE_UTILS.contains(s)
@@ -729,6 +753,9 @@ final class ExprEvaluator {
             if (value.isPresent()) {
                 return value.get();
             }
+        }
+        if (requiresNonNull(m) && !args.isEmpty()) {
+            return eval(args.get(0), ctx);
         }
         // SQL の一部を組み立てる補助のメソッド。同じクラスと外側のクラス、親クラス、static import したメソッドと、
         // SqlUtils.where(...) のように型の名前で呼ぶ、ほかのクラスの static メソッドを読む
@@ -2117,7 +2144,7 @@ final class ExprEvaluator {
         }
         return forks == null || branchesOf(n, name, ctx).stream().noneMatch(b -> decidable(b, name)
                 && (start == null || !Declarations.contains(b.top(), start))
-                && !decides(b, text) && b.index() != side(b.top(), name, b.count()));
+                && !decides(b, text) && !b.index().contains(side(b.top(), name, b.count())));
     }
 
     /** if の連なりの条件が、何回めかか、変数 name が空かで決まるかもしれないか */
@@ -2253,7 +2280,7 @@ final class ExprEvaluator {
                 }
             }
             if ((n instanceof MethodCallExpr && loses(before, value) && mayNotRun(n, use, ctx.method())
-                    || joinsName(before, value) && mayKeep(n, name, use, ctx)) && side(n, name + " skipped", 2) == 1) {
+                    || joinsName(before, value) && mayKeep(n, name, use, ctx)) && side(n, name + " skipped" + sharedSides(n, name, ctx), 2) == 1) {
                 // if やループの中で消す文字列は、消さずに実行することもある。名前のすぐ後ろに文字を足すと、前の名前が消える
                 value = before;
             }
@@ -2261,6 +2288,12 @@ final class ExprEvaluator {
             overrides.remove(name);
         }
         return value;
+    }
+
+    /** 続けて動く case のように、式 n が 2 つ以上の側で動くとき、いまの回で選んでいる側。側ごとに、n を通らないときの値も読む */
+    private String sharedSides(Node n, String name, Ctx ctx) {
+        return forks == null ? "" : branchesOf(n, name, ctx).stream().filter(b -> b.index().size() > 1)
+                .map(b -> " " + side(b.top(), name, b.count())).collect(java.util.stream.Collectors.joining());
     }
 
     /**
@@ -3147,9 +3180,7 @@ final class ExprEvaluator {
             for (int i = w.getEntries().size() - 1; i >= 0; i--) {
                 SwitchEntry entry = w.getEntries().get(i);
                 boolean own = entry.getStatements().stream().anyMatch(x -> assigns(x, name));
-                boolean falls = entry.getType() == SwitchEntry.Type.STATEMENT_GROUP && entry.getStatements().stream()
-                        .noneMatch(x -> x instanceof com.github.javaparser.ast.stmt.BreakStmt || x instanceof ReturnStmt);
-                last = own || falls && last;
+                last = own || falls(entry) && last;
                 if (!last) {
                     return false;
                 }
@@ -3280,21 +3311,24 @@ final class ExprEvaluator {
     private boolean onChosenBranch(Node n, String name, Ctx ctx, Node start) {
         for (Branch b : branchesOf(n, name, ctx)) {
             // 何回めかで決まる条件は値を足すときに調べる（runs）
-            if ((start == null || !Declarations.contains(b.top(), start)) && !decidable(b, name) && b.index() != side(b.top(), name, b.count())) {
+            if ((start == null || !Declarations.contains(b.top(), start)) && !decidable(b, name) && !b.index().contains(side(b.top(), name, b.count()))) {
                 return false;
             }
         }
         return true;
     }
 
-    /** 式を囲む if の連なり。top は先頭の if、count は変数を変える側の数、index はその中で式のある側の番号 */
-    private record Branch(IfStmt top, int index, int count) {
+    /**
+     * 式を囲む if の連なりか switch 文。top は先頭の if か switch 文、count は変数を変える側の数、index はその中で式の動く側の
+     * 番号。break の無い case の式は、前の case から始めた側でも動く
+     */
+    private record Branch(Statement top, Set<Integer> index, int count) {
     }
 
-    /** 分かれ道の側ごとに読むあいだ覚えておく、式を囲む if の連なり */
+    /** 分かれ道の側ごとに読むあいだ覚えておく、式を囲む if の連なりと switch 文 */
     private final Map<Fork, List<Branch>> branchCache = new HashMap<>();
 
-    /** n を囲む if の連なりのうち、2 つ以上の側で変数 name を変えるもの。内側の側は外側の側で決まるので、外側から並べる */
+    /** n を囲む if の連なりと switch 文のうち、2 つ以上の側で変数 name を変えるもの。内側の側は外側の側で決まるので、外側から並べる */
     private List<Branch> branchesOf(Node n, String name, Ctx ctx) {
         Fork key = new Fork(n, name);
         List<Branch> known = branchCache.get(key);
@@ -3312,6 +3346,16 @@ final class ExprEvaluator {
         Node child = n;
         for (Node p = n.getParentNode().orElse(null); p != null && p != ctx.method(); child = p,
                 p = p.getParentNode().orElse(null)) {
+            if (p instanceof com.github.javaparser.ast.stmt.SwitchStmt w && child instanceof SwitchEntry) {
+                List<Set<Node>> sides = caseSides(w, changing);
+                Node entry = child;
+                Set<Integer> mine = java.util.stream.IntStream.range(0, sides.size()).filter(i -> sides.get(i).contains(entry))
+                        .boxed().collect(java.util.stream.Collectors.toSet());
+                if (sides.size() > 1 && !mine.isEmpty()) {
+                    out.add(0, new Branch(w, mine, sides.size()));
+                }
+                continue;
+            }
             if (!(p instanceof IfStmt ifs) || child == ifs.getCondition()
                     || ifs.getElseStmt().orElse(null) == child && child instanceof IfStmt) {
                 // else if の先頭の if は、その else if の側として数える
@@ -3332,11 +3376,39 @@ final class ExprEvaluator {
                 side = side instanceof IfStmt i ? i.getElseStmt().orElse(null) : null;
             }
             if (count > 1 && mine >= 0) {
-                out.add(0, new Branch(top, mine, count));
+                out.add(0, new Branch(top, Set.of(mine), count));
             }
         }
         branchCache.put(key, out);
         return out;
+    }
+
+    /** switch 文のどの case から始めるかごとに、続けて動く case のうち、changing に入っているもの。1 つも無い側は除く */
+    private static List<Set<Node>> caseSides(com.github.javaparser.ast.stmt.SwitchStmt w, Set<Node> changing) {
+        List<Set<Node>> out = new ArrayList<>();
+        for (int first = 0; first < w.getEntries().size(); first++) {
+            Set<Node> run = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (int i = first; i < w.getEntries().size(); i++) {
+                SwitchEntry entry = w.getEntry(i);
+                if (changing.contains(entry)) {
+                    run.add(entry);
+                }
+                if (!falls(entry)) {
+                    break;
+                }
+            }
+            if (!run.isEmpty() && !out.contains(run)) {
+                out.add(run);
+            }
+        }
+        return out;
+    }
+
+    /** break の無い case で、次の case も続けて動くか */
+    private static boolean falls(SwitchEntry entry) {
+        return entry.getType() == SwitchEntry.Type.STATEMENT_GROUP && entry.getStatements().stream()
+                .flatMap(x -> x instanceof BlockStmt b ? b.getStatements().stream() : java.util.stream.Stream.of(x))
+                .noneMatch(x -> x.isBreakStmt() || x.isReturnStmt() || x.isThrowStmt() || x.isContinueStmt() || x.isYieldStmt());
     }
 
     /**
@@ -3426,6 +3498,9 @@ final class ExprEvaluator {
                 if (inner.isPresent()) {
                     return inner;
                 }
+            }
+            if (name.equals("lines") && args.isEmpty()) {
+                return Optional.of(eval(scope, ctx).lines().toList());
             }
             if (name.equals("keySet") && args.isEmpty()) {
                 return held.mapKeys(scope, ctx);

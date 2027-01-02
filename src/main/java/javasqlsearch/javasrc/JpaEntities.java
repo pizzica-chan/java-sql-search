@@ -993,11 +993,13 @@ public final class JpaEntities {
         String delete = text(own, "SQLDelete", "sql", ctx);
         if (delete != null) {
             sqlDeletes.put(className, delete);
+            sources.ledger().sql(delete);
         }
         idGenerator(chain, loc, className, ctx);
         Map<String, String> custom = customSqls(own, ctx);
         if (!custom.isEmpty()) {
             customSqls.put(className, custom);
+            custom.values().forEach(sources.ledger()::sql);
         }
         List<AnnotationExpr> written = new ArrayList<>(own.stream()
                 .filter(a -> !custom.containsKey(a.getName().getIdentifier())).toList());

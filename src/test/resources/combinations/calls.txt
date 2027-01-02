@@ -1,0 +1,19 @@
+# CombinationTest で試す、SQL を渡す呼び出し。名前 ~~ 呼び出し（%s が SQL の式）
+jtUpdate ~~ jt.update(%s);
+jtQuery ~~ jt.queryForList(%s);
+jtExec ~~ jt.execute(%s);
+jtBatch ~~ jt.batchUpdate(%s);
+np ~~ np.queryForList(%s, Map.of());
+jc ~~ jc.sql(%s).update();
+dc ~~ dc.sql(%s).then();
+ps ~~ cn.prepareStatement(%s);
+pc ~~ cn.prepareCall(%s);
+stq ~~ st.executeQuery(%s);
+stu ~~ st.executeUpdate(%s);
+stx ~~ st.execute(%s);
+stb ~~ st.addBatch(%s);
+emn ~~ em.createNativeQuery(%s);
+ssn ~~ ss.createNativeQuery(%s, String.class);
+qr ~~ qr.update(%s);
+su ~~ new SqlUpdate(ds, %s).update();
+rd ~~ rd.setSql(%s);

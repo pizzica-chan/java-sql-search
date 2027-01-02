@@ -63,6 +63,13 @@ public final class JavaSources {
         this.parser = new JavaParser(WithoutValidation.configure(new ParserConfiguration().setAttributeComments(false)));
     }
 
+    private final Ledger ledger = new Ledger();
+
+    /** 文にした SQL と、警告に出した所の控え */
+    public Ledger ledger() {
+        return ledger;
+    }
+
     /** 設定ファイルの値の引き方（core.SettingValues）を渡す。渡さなければ、設定ファイルの値は分からないことにする */
     public void settings(java.util.function.Function<String, List<String>> lookup) {
         settings = lookup;

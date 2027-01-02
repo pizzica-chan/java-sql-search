@@ -188,7 +188,10 @@ final class HeldValues {
             }
         }
         if (args.isEmpty() && Set.of("getKey", "getValue").contains(name) && scope instanceof NameExpr entry) {
-            return ofEntry(m, entry, ctx);
+            Optional<String> value = ofEntry(m, entry, ctx);
+            if (value.isPresent()) {
+                return value;
+            }
         }
         if (Set.of("get", "call").contains(name) && args.isEmpty() && functionIn(scope, ctx) instanceof MethodReferenceExpr ref) {
             // Supplier<String> sql = this::findSql; の sql.get() は findSql() と同じ
@@ -218,9 +221,55 @@ final class HeldValues {
                     : Optional.of(evaluator.eval(args.get(0), ctx));
         }
         if (Set.of("get", "orElseThrow").contains(name)) {
-            return optional(scope, ctx);
+            Optional<String> value = optional(scope, ctx);
+            if (value.isPresent()) {
+                return value;
+            }
         }
-        return Optional.empty();
+        return BOX_READERS.contains(name) ? boxed(scope, ctx, 0) : Optional.empty();
+    }
+
+    /** 値を 1 つ入れる入れ物から、その値を取り出すメソッド */
+    private static final Set<String> BOX_READERS = Set.of("get", "getPlain", "getAcquire", "join", "getNow", "getValue", "getRight");
+    /** 値を 1 つ入れる入れ物の値を変えるメソッド */
+    private static final java.util.regex.Pattern BOX_WRITERS = java.util.regex.Pattern.compile(
+            "set\\w*|getAnd\\w+|\\w+AndGet|compareAnd\\w+|weakCompareAnd\\w+|complete\\w*|remove|lazySet");
+
+    /** 値を 1 つ入れた入れ物（AtomicReference、ThreadLocal、CompletableFuture、Map.entry など）の中身。あとで入れ直すものは空 */
+    private Optional<String> boxed(Expression e, ExprEvaluator.Ctx ctx, int depth) {
+        if (e instanceof NameExpr || e instanceof FieldAccessExpr) {
+            VariableDeclarator v = evaluator.variable(e, ctx);
+            ExprEvaluator.Ctx at = v == null || depth > 5 ? null : unchanged(v, ctx);
+            return at == null ? Optional.empty() : boxed(v.getInitializer().get(), at, depth + 1);
+        }
+        if (e instanceof ObjectCreationExpr o && o.getAnonymousClassBody().isEmpty()) {
+            String type = o.getType().getNameAsString();
+            int at = type.equals("AtomicReference") ? 0 : Set.of("SimpleEntry", "SimpleImmutableEntry").contains(type) ? 1 : -1;
+            return at < 0 || o.getArguments().size() != at + 1 ? Optional.empty() : Optional.of(evaluator.eval(o.getArgument(at), ctx));
+        }
+        if (!(e instanceof MethodCallExpr m) || m.getScope().isEmpty() || m.getArguments().isEmpty()) {
+            return Optional.empty();
+        }
+        Expression last = m.getArgument(m.getArguments().size() - 1);
+        return switch (m.getScope().get().toString().replaceFirst("^(?:[a-z]\\w*\\.)+", "") + "." + m.getNameAsString()) {
+            case "CompletableFuture.completedFuture", "Map.entry", "Pair.of" -> Optional.of(evaluator.eval(last, ctx));
+            case "ThreadLocal.withInitial", "CompletableFuture.supplyAsync" -> m.getArgument(0) instanceof LambdaExpr l
+                    ? result(l, List.of(), ctx) : Optional.empty();
+            default -> Optional.empty();
+        };
+    }
+
+    /** 変数 v の初期値を読む所。初期値が無いか、あとで入れ直すものは null */
+    private ExprEvaluator.Ctx unchanged(VariableDeclarator v, ExprEvaluator.Ctx ctx) {
+        boolean local = v.getParentNode().orElse(null) instanceof com.github.javaparser.ast.expr.VariableDeclarationExpr;
+        TypeDeclaration<?> type = v.findAncestor(TypeDeclaration.class).orElse(null);
+        Node in = local ? ctx.method() : type;
+        String name = local ? v.getNameAsString() : ExprEvaluator.FIELD + v.getNameAsString();
+        boolean changed = v.getInitializer().isEmpty() || in == null || in.findFirst(Expression.class, x -> ExprEvaluator.isVar(x, name)
+                && (x.getParentNode().orElse(null) instanceof com.github.javaparser.ast.expr.AssignExpr a && a.getTarget() == x
+                        || x.getParentNode().orElse(null) instanceof MethodCallExpr m && (m.getScope().orElse(null) != x
+                                || BOX_WRITERS.matcher(m.getNameAsString()).matches()))).isPresent();
+        return changed ? null : local ? ctx : new ExprEvaluator.Ctx(v.findCompilationUnit().orElse(null), type, null);
     }
 
     /** map.entrySet() の要素を 1 つずつ受け取る変数 entry の、キーか値のどれか */
@@ -313,8 +362,13 @@ final class HeldValues {
         if (e instanceof NameExpr n) {
             Parameter p = ctx.method() instanceof com.github.javaparser.ast.body.CallableDeclaration<?> c
                     ? c.getParameterByName(n.getNameAsString()).orElse(null) : null;
-            // 渡した中の値は、引数の値として覚えている
-            return p == null || !wraps(p) ? Optional.empty() : Optional.of(evaluator.eval(n, ctx));
+            if (p != null) {
+                // 渡した中の値は、引数の値として覚えている
+                return !wraps(p) ? Optional.empty() : Optional.of(evaluator.eval(n, ctx));
+            }
+            VariableDeclarator v = evaluator.variable(n, ctx);
+            ExprEvaluator.Ctx at = v == null || v.getInitializer().filter(i -> i instanceof MethodCallExpr).isEmpty() ? null : unchanged(v, ctx);
+            return at == null ? Optional.empty() : optional(v.getInitializer().get(), at);
         }
         if (!(e instanceof MethodCallExpr m) || m.getScope().isEmpty()) {
             return Optional.empty();
@@ -326,6 +380,9 @@ final class HeldValues {
         if (m.getNameAsString().equals("map") && m.getArguments().size() == 1 && m.getArgument(0) instanceof LambdaExpr l
                 && l.getParameters().size() == 1) {
             return result(l, List.of(optional(m.getScope().get(), ctx).orElseGet(() -> evaluator.unknown(m.getScope().get()))), ctx);
+        }
+        if (Set.of("findFirst", "findAny").contains(m.getNameAsString()) && m.getArguments().isEmpty()) {
+            return evaluator.listValues(m.getScope().get(), ctx).filter(items -> !items.isEmpty()).map(items -> one(m, items));
         }
         return m.getNameAsString().equals("filter") ? optional(m.getScope().get(), ctx) : Optional.empty();
     }

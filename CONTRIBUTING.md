@@ -7,6 +7,7 @@
 - 読めない書き方、1 つに決められない型や値、上限で打ち切ったものは、結果から落とすだけにせず、読み込みの警告（`MapperScanner` などが `warnings` に足す）か、画面の注記（「ここに入っていません」、API の `truncated`、`${...}` の値の `open`）に出す
 - 文の「注意」に書く漏れは、「列は入っていません」「入っていないことがあります」のように書き、テーブルの名前が分かれば書く。`search.Unread` がこの言葉と名前を探して、検索に一致しなかった文を「条件に合うかもしれない文」に数える。注意が詳細にしか出ないと、検索で外れた文の漏れに気づけない
 - 件数の上限（`MAX_HITS`、`MAX_IMPACT_STATEMENTS` など）を足すときは、打ち切ったことが分かる値（`truncated` や全体の数）も API で返し、画面に出す
+- SQL を読む処理の中で気づけない漏れは、読み込みの最後に `javasrc.Leftovers` が見つける。SQL の形をした文字列と、データベースのライブラリのメソッドの呼び出しをソースから集めて、文の SQL と `javasrc.Ledger`（読んだ SQL と、警告に出した所の控え）にあるものを引き、残りを警告に出す。SQL を読む処理を足すときは、読んだ SQL を `Ledger.sql` に、読まないと決めた所を `Ledger.place` に渡し、警告に書く場所は `Ledger.places` で作る。読めなかった値を `Ledger.sql` に渡すと、その SQL が警告から消える
 - 型が 1 つに決まらないときは、候補をすべて返すほうを選ぶ。誤った候補は画面で見て外せるが、漏れには気づけない。ただし、名指しの import がほかの型を指しているときのように、Java の規則で決まる候補は外す
 - JavaParser は、想定していない値を渡すと `RuntimeException` ではなく `AssertionError` を投げる。1 か所の例外で読み込み全体が止まらないように、ソースを読む処理は `RuntimeException | StackOverflowError | AssertionError` を捕まえ、読めなかった所を警告に出す
 
@@ -106,6 +107,8 @@ JPA の `EntityManager` の `createQuery` などを呼んだ場所は `JpaQueryR
 - 呼び出し元、型の決め方、`${...}` の値の読み方を変えたら、`@TempDir` に小さな Java と XML を書いて `MapperScanner.load` で読み込むテストを足す（例: `ImportPrecedenceTest`）。呼び出しの木も変わるときは、`CallGraph.build` の結果も確かめる
 - SQL の展開を変えたら、実際の MyBatis で組み立てた SQL と比べるテスト（`RealMyBatisTest`、`MyBatisCompatTest`）で確かめる
 - `samples/` は、画面で動作を確かめるためのサンプルの mapper と Java のコード。`samples/README.md` に書いた件数と経路は、`SamplesTest` でも確かめる。サンプルを足したときや結果が変わったときは、README とテストの両方を直す
+
+- SQL の値の書き方（`ExprEvaluator`、`HeldValues` など）を読めるようにしたら、`src/test/resources/combinations/values.txt` に 1 行足す。SQL を渡すメソッドを足したら `calls.txt` に 1 行足す。`CombinationTest` が、すべての組み合わせで文になることと、読めない書き方が警告に出ることを確かめる
 
 ## コメントと文言
 
