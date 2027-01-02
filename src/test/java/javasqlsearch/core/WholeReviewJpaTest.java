@@ -367,4 +367,71 @@ class WholeReviewJpaTest {
             assertEquals(!s.plainSql().contains("nd_t"), s.plainSql().contains("FOR UPDATE"), s.plainSql());
         }
     }
+
+    /**
+     * Hibernate が実行しない、親の @SQLUpdate（SINGLE_TABLE と TABLE_PER_CLASS）と、同じテーブルの 2 つ目の @SQLUpdate は、注意に書く。
+     * 親の SQL を子に使わないことと、1 つ目か table を書いたものを使うことは、Hibernate 6.6.4 を動かして確かめた
+     */
+    @Test
+    void customSqlsHibernateDoesNotUse() throws Exception {
+        write("P", """
+                @Entity @Table(name = "p_t") @SQLUpdate(sql = "update p_v set m = ? where id = ?")
+                public class P { @Id Long id; String m; }
+                """);
+        write("C", "@Entity public class C extends P { String n; }");
+        write("Q", """
+                @Entity @Table(name = "q_t") @SQLUpdates({@SQLUpdate(sql = "update q_v1 set m = ? where id = ?"),
+                    @SQLUpdate(sql = "update q_v2 set m = ? where id = ?")})
+                public class Q { @Id Long id; String m; }
+                """);
+        write("F", """
+                @Entity @Table(name = "f_t") @SQLUpdate(sql = "update f_v1 set m = ? where id = ?")
+                @SQLUpdate(sql = "update f_v2 set m = ? where id = ?", table = "f_t")
+                public class F { @Id Long id; String m; }
+                """);
+        write("S", """
+                class S { StatelessSession t; void p(P x) { t.update(x); } void c(C x) { t.update(x); }
+                  void q(Q x) { t.update(x); } void f(F x) { t.update(x); } }
+                """);
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("{c={p_t=U}, f={f_v2=U}, p={p_t=U, p_v=U}, q={q_v1=U}}", tables(r));
+        Map<String, String> notes = new java.util.TreeMap<>();
+        r.statements().forEach(s -> notes.put(s.id().substring(0, 1), s.notes().toString()));
+        assertTrue(notes.get("c").contains("親の P に書いた @SQLUpdate は、Hibernate が子の C には使わない"), notes.get("c"));
+        assertTrue(notes.get("q").contains("1 つだけ") && notes.get("q").contains("q_v2"), notes.get("q"));
+        assertTrue(notes.get("f").contains("1 つだけ") && notes.get("f").contains("f_v1"), notes.get("f"));
+    }
+
+    /** 名前付きクエリと orm.xml に書いたロック、自分の定数で名前を書いたヒント、buildLockRequest */
+    @Test
+    void locksOfNamedQueries() throws Exception {
+        write("N", """
+                @Entity @Table(name = "n_t") @NamedQuery(name = "mode", query = "select n from N n", lockMode = LockModeType.PESSIMISTIC_WRITE)
+                @NamedQuery(name = "hint", query = "select n from N n", hints = @QueryHint(name = "org.hibernate.lockMode", value = "UPGRADE"))
+                @NamedQuery(name = "none", query = "select n from N n", hints = @QueryHint(name = "org.hibernate.lockMode", value = "read"))
+                @NamedQuery(name = "called", query = "select n from N n")
+                public class N { @Id Long id; }
+                """);
+        write("S", """
+                class S { EntityManager em; Session s; static final String H = "org.hibernate.lockMode";
+                  void own() { em.createNativeQuery("select a from na_t").setHint(H, LockModeType.PESSIMISTIC_WRITE).getResultList(); }
+                  void low() { em.createNativeQuery("select a from nb_t").setHint("org.hibernate.lockMode", "upgrade-nowait").getResultList(); }
+                  void req(N n) { s.buildLockRequest(LockOptions.UPGRADE).setTimeOut(1).lock(n); }
+                  void run() { em.createNamedQuery("called").setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList(); } }
+                """);
+        Files.writeString(dir.resolve("orm.xml"), """
+                <entity-mappings xmlns="https://jakarta.ee/xml/ns/persistence/orm">
+                <named-query name="xmode"><query>select n from N n</query><lock-mode>PESSIMISTIC_WRITE</lock-mode></named-query>
+                <named-native-query name="xhint"><query>select a from nx_t</query><hint name="org.hibernate.lockMode" value="pessimistic_read"/></named-native-query>
+                <named-query name="xnone"><query>select n from N n</query><lock-mode>NONE</lock-mode></named-query>
+                </entity-mappings>
+                """);
+        Map<String, Boolean> locked = new java.util.TreeMap<>();
+        for (var s : MapperScanner.load(dir, null, true).statements()) {
+            locked.put(s.id().replaceAll("@.*", ""), s.plainSql().contains("FOR UPDATE"));
+            assertEquals(s.id().equals("called"), s.notes().toString().contains(" では、ロックを指定して実行します"), s.notes().toString());
+        }
+        assertEquals("{called=false, hint=true, low=true, mode=true, none=false, own=true, req=true, xhint=true, xmode=true, xnone=false}",
+                locked.toString());
+    }
 }

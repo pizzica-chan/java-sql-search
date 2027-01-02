@@ -62,6 +62,14 @@ public final class SqlShape {
             + "|drop\\s+(?:trigger|index|policy|rule)\\s+(?:if\\s+exists\\s+)?" + NAME + "\\s+on\\s+" + NAME + "\\s*(?:$|;|cascade)"
             + "|comment\\s+on\\s+(?:table|column|view|materialized\\s+view|index|sequence)\\s+" + NAME + "\\s+is\\s+(?:'|null\\b|\\?|" + GAP + ")"
             + "|(?:grant|revoke)\\s+(?:all|select|insert|update|delete|references|truncate|trigger|alter|index)\\b.*?\\son\\s+(?:table\\s+)?" + NAME + "\\s*(?:,.*)?\\s(?:to|from)\\s"
+            + "|(?:grant|revoke)\\s+[\\w\\s,()]+?\\son\\s+(?:all\\s+(?:tables|sequences|functions)\\s+in\\s+schema|database|schema|sequence|function|procedure|tablespace|directory|type)\\s+" + NAME + "\\s*(?:\\([^()]*\\)\\s*)?(?:,.*)?\\s(?:to|from)\\s"
+            + "|reindex\\s+(?:\\([^()]*\\)\\s*)?(?:index|table|schema|database|system)\\s+(?:concurrently\\s+)?" + NAME + "\\s*(?:$|;)"
+            + "|truncate\\s+(?:table\\s+)?only\\s+" + NAME
+            + "|prepare\\s+(?:" + NAME + "|" + GAP + ")\\s*(?:\\([^()]*\\)\\s*)?(?:from|as)\\s*(?:'|@|\\?|" + GAP + "|(?:select|insert|update|delete|with|values)\\b)"
+            + "|exec(?:ute)?\\s+(?:@\\w+\\s*=\\s*)?" + NAME + "\\s+(?:n?'|@\\w+|\\?|:\\w|" + GAP + "|\\d+\\s*(?:,|$))"
+            + "|exec(?:ute)?\\s*\\(\\s*n?'"
+            + "|unload\\s*\\(\\s*'?\\s*select\\b|update\\s+statistics\\s+" + NAME + "|msck\\s+repair\\s+table\\s+" + NAME
+            + "|alter\\s+(?:index|sequence|view|trigger)\\s+" + NAME + "\\s+(?:rebuild|compile|disable|enable|restart|increment|owner|coalesce)\\b"
             + "|copy\\s+" + NAME + "\\s*(?:\\([^()]*\\)\\s*)?(?:from|to)\\s+(?:stdin|stdout|program\\b|'|\\?|" + GAP + ")"
             + "|refresh\\s+materialized\\s+view\\s+(?:concurrently\\s+)?" + NAME
             + "|flashback\\s+table\\s+" + NAME + "\\s+to\\s"
@@ -87,6 +95,8 @@ public final class SqlShape {
             + "|(?:where|and|or|having)\\s+" + VALUE
             + "|values\\s*\\(\\s*(?:\\?|:\\w|" + GAP + ")"
             + "|order\\s+by\\s+[\\w.]+\\s+(?:asc|desc)\\s*(?:,|$)"
+            // 画面の文言の「Group by name」と見分けるため、前の文字列につなぐ空白から始まるものだけにする
+            + "|(?<=^\\s{1,20})(?:group|order)\\s+by\\s+[\\w.]+(?:\\s*,\\s*[\\w.]+)*\\s*$"
             + "|on\\s+(?:duplicate\\s+key\\s+update|conflict\\s*(?:\\(|do\\b|on\\b))"
             + "|(?:union|intersect|except|minus)\\s+(?:all\\s+)?" + SELECT + ")");
     /** 文のどこかに書いた副問い合わせ（exists (select ...)、where id in (select ...)） */
@@ -103,7 +113,7 @@ public final class SqlShape {
             + "|(?:select|values)\\s+(?:nextval|currval)\\s*(?:\\(\\s*'|for\\s+)|begin\\s+(?=[\\w.]+\\s*\\())"
             + "(" + NAME + ")(.*)$");
     /** {@link #COMMAND} の名前の後ろに書けるもの */
-    private static final Pattern COMMAND_END = Pattern.compile("(?is)\\s*(?:\\(.*|'.*|;.*|,.*|(?:compute|estimate|extended|quick|fast|medium|cascade|restrict|restart|start|increment|in"
+    private static final Pattern COMMAND_END = Pattern.compile("(?is)\\s*(?:\\(.*|'.*|;.*|,.*|(?:purge|compute|estimate|extended|quick|fast|medium|cascade|restrict|restart|start|increment|in"
             + "|read|write|partition|with|using|continue|as|minvalue|maxvalue|validate)\\b.*|@?\\w+\\s*=.*|[?:'\\d].*|)");
     /** 「Delete Users」のような、画面の文言の書き出し。SQL は delete か DELETE と書く */
     private static final Pattern TITLE = Pattern.compile("^\\s*[A-Z][a-z]");
@@ -142,6 +152,9 @@ public final class SqlShape {
                 && (given || NAME_LIKE.matcher(command.group(1)).matches() || !TITLE.matcher(sql).find() && known.contains(simple(command.group(1)).toLowerCase(Locale.ROOT)))) {
             return true;
         }
+        if (command(sql, known, given)) {
+            return true;
+        }
         Matcher m = KNOWN.matcher(sql);
         if (!m.find()) {
             return false;
@@ -153,6 +166,73 @@ public final class SqlShape {
         boolean verb = first.startsWith("update") || first.startsWith("truncate");
         return (given || NAME_LIKE.matcher(name).matches() || known.contains(simple) || known.contains(simple.toLowerCase(Locale.ROOT))) && (!verb || first.endsWith("set"));
     }
+
+    /** データベースの文のほかにはほとんど使わない、文の始まりの語 */
+    private static final Pattern DATABASE_VERB = Pattern.compile("(?i)(?:truncate|reindex|vacuum|analy[sz]e|optimize|desc|describe|explain|grant|revoke"
+            + "|exec|execute|prepare|deallocate|call|checksum|flashback|purge|cluster|copy|unload|bulk|reassign|refresh|comment|pragma|dbcc|upsert|kill)");
+    /** ふつうの文言の始まりにも使う、文の始まりの語。SQL を渡す所に書いたときだけ調べる */
+    private static final Pattern VERB = Pattern.compile("(?i)(?:" + DATABASE_VERB.pattern().substring(4)
+            + "|create|alter|drop|rename|lock|unlock|check|repair|flush|show|load|import|export|attach|detach|backup|restore|declare|do|replace|merge|handler|use|listen|notify|audit|move|set|reset)");
+    /** 文の中で、名前のほかに書く語 */
+    private static final Set<String> KEYWORDS = Set.of((
+            "access add after all alter analyze and as before begin binary buffers by cascade column columns comment "
+            + "compute concurrently connect constraint continue create csv database default delete delimiter domain drop each "
+            + "end estimate exclusive execute exists extended extension fast for foreign format freeze from full function "
+            + "global group header identity if ignore in index indexes insert into is key limit local low_priority "
+            + "materialized medium mode not nowait null of on only option or order owned owner partition plan primary "
+            + "privileges procedure process public quick read references rename restart restrict role row rows schema select "
+            + "sequence session set settings share statistics status stdin stdout structure synonym system table tables "
+            + "tablespace temp temporary to trigger truncate type unique update usage user using validate values variables "
+            + "verbose view views where with write").split(" "));
+    private static final Pattern WORD = Pattern.compile("'(?:[^']|'')*'|[^\\s(),;='?:]+");
+
+    /**
+     * 始まりの語と、後ろに並ぶ語から見て、データベースの手入れなどの文らしいか。正規表現に書いていない変形（desc users name、
+     * truncate users restart identity）も見つけるため、語の並びは問わずに、名前でも SQL の語でもない語の数だけを調べる
+     */
+    private static boolean command(String sql, Set<String> known, boolean given) {
+        if (TableCommands.withoutTable(sql, true) || NOT_COMMAND.matcher(sql).find()) {
+            // SET search_path のように、テーブルを使わない文と、シェルのコマンドなど
+            return false;
+        }
+        List<String> words = new ArrayList<>();
+        Matcher m = WORD.matcher(COMMENT.matcher(sql).replaceAll(" "));
+        while (m.find()) {
+            words.add(m.group());
+        }
+        if (words.size() < 2 || !(given ? VERB : DATABASE_VERB).matcher(words.get(0)).matches() || sql.strip().matches("(?s).*[.!。]")) {
+            return false;
+        }
+        boolean upper = words.get(0).equals(words.get(0).toUpperCase(Locale.ROOT));
+        int names = 0;
+        int others = 0;
+        // exec java -jar app.jar のようなコマンドもあるので、プロシージャを呼ぶ文は、すぐ後ろの名前だけを見る
+        boolean call = !given && words.get(0).matches("(?i)exec(?:ute)?|call");
+        for (String w : call ? words.subList(1, 2) : words.subList(1, words.size())) {
+            if (w.startsWith("'") || KEYWORDS.contains(w.toLowerCase(Locale.ROOT)) || w.chars().noneMatch(Character::isLetter)) {
+                continue;
+            }
+            if (NAME_LIKE.matcher(w).matches() || known.contains(simple(w).toLowerCase(Locale.ROOT)) || w.startsWith("@")) {
+                names++;
+            } else {
+                others++;
+                // VACUUM users のように、語を大文字、名前を小文字で書いたもの
+                names += upper && w.equals(w.toLowerCase(Locale.ROOT)) ? 1 : 0;
+            }
+        }
+        return given ? names + others > 0 && others <= 3 && words.stream().noneMatch(w -> PROSE.contains(w.toLowerCase(Locale.ROOT)))
+                : names > 0 && others <= 2 && !TITLE.matcher(sql).find();
+    }
+
+    /** 始まりの語は同じでも、SQL ではないもの（kill -9 1234、?refresh=true、DESC with ...、comment for ...） */
+    private static final Pattern NOT_COMMAND = Pattern.compile(
+            "(?i)^\\s*(?:[^\\sa-z(/-]|kill\\s+-|desc(?:ribe)?\\s+(?:with|for|by|in)\\b|comment\\s+(?!on\\b)|refresh\\s*=)");
+
+    /** SQL に書かない、文言の語 */
+    private static final Set<String> PROSE = Set.of("the", "a", "an", "this", "that", "your", "my", "our", "its", "it", "of", "is",
+            "are", "was", "be", "not", "has", "have", "failed", "error", "please", "cannot", "could", "should", "will", "why", "how", "what");
+
+    private static final Pattern COMMENT = Pattern.compile("(?s)/\\*.*?\\*/|--[^\\n]*");
 
     private static String simple(String name) {
         return name.substring(name.lastIndexOf('.') + 1);
@@ -167,6 +247,14 @@ public final class SqlShape {
     public static boolean namesTable(String sql) {
         return TABLE.matcher(sql).find();
     }
+
+    /** FROM や INTO の後ろに、テーブルの名前を書いていない SQL（delete from where a = 1）か */
+    public static boolean lacksName(String sql) {
+        return NO_NAME.matcher(sql).find();
+    }
+
+    private static final Pattern NO_NAME = Pattern.compile(
+            "(?i)(?:\\b(?:from|into|join)|^\\s*update)\\s*(?:$|;|\\b(?:where|set|order\\s+by|group\\s+by|join|on)\\b)");
 
     /** 書いてあるテーブルの名前。変数から作る名前は入れない */
     public static List<String> tables(String sql) {

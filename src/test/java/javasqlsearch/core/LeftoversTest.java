@@ -351,4 +351,63 @@ class LeftoversTest {
         assertTrue(leftovers(r).size() == 1 && leftovers(r).get(0).contains("1 か所ありま") && leftovers(r).get(0).contains("A.java:6"),
                 r.warnings().toString());
     }
+
+    private static final String HEAD = "package a; class M { org.springframework.jdbc.core.JdbcTemplate j; void k() { j.update(\"delete from users\"); } } "
+            + "class A { org.springframework.jdbc.core.JdbcTemplate j; ";
+
+    /** 形を 1 つずつ決めていない、テーブルを使うコマンド */
+    @Test
+    void commandsGivenToUnknownCalls() throws Exception {
+        for (String sql : List.of("desc users name", "truncate only users", "truncate zz_t restart identity", "grant all privileges on database d to bob",
+                "grant usage on schema s to bob", "reindex index ix", "reindex (verbose) table users", "exec dbo.usp 1, 2", "exec sp_executesql N'x'",
+                "prepare st from 'select a from zz_t'", "prepare st (int) as select a from zz_t", "vacuum (full, analyze) users", "VACUUM zzt",
+                "analyze users (a, b)", "update statistics users", "msck repair table users", "alter index ix_users rebuild",
+                "flashback table users to before drop")) {
+            LoadResult r = load("a/A.java", HEAD + "void a(Engine e) { e.go(\"" + sql + "\"); } }");
+            assertEquals(1, leftovers(r).size(), sql + r.warnings());
+        }
+    }
+
+    /** SQL と同じ語で始まる、画面やログの文言 */
+    @Test
+    void messagesStartingWithSqlWords() throws Exception {
+        for (String text : List.of("Describe your problem", "Truncate log", "truncate the log file", "exec failed", "exec java -jar app.jar",
+                "Grant access to user", "Copy file to folder", "Call support", "optimize images", "Analyze results", "check table settings",
+                "refresh token expired", "prepare order from cart", "explain plan", "EXECUTE COMMAND", "drop the table from the list", "desc", "kill -TERM $p 2>/dev/null",
+                "?refresh=wait_for", "DESC with strategy '%s'", "comment for alarm ")) {
+            LoadResult r = load("a/A.java", HEAD + "void a(Ui u) { u.show(\"" + text + "\"); String queryError = \"" + text + "\"; } }");
+            assertEquals(List.of(), r.warnings(), text);
+        }
+    }
+
+    /** 始まりの語がどれでも、StringBuilder や String.join で組み立てて、知らない呼び出しに渡した SQL */
+    @Test
+    void assembledSqlOfAnyFirstWord() throws Exception {
+        for (String sql : List.of("vacuum+ users", "desc +zz_t", "truncate +only +users", " and +status = ?", " where +id = ?", "reindex table +zz_t",
+                "lock table +zz_t+ in share mode", "left join +zz_t+ z on z.a = b.a", "alter table +zz_t+ add a int")) {
+            List<String> parts = List.of(sql.split("\\+"));
+            String appends = String.join("", parts.stream().map(p -> "sb.append(\"" + p + "\"); ").toList());
+            String list = String.join(", ", parts.stream().map(p -> "\"" + p.trim() + "\"").toList());
+            for (String code : List.of("StringBuilder sb = new StringBuilder(); " + appends + "e.go(sb.toString());",
+                    "e.go(String.join(\" \", " + list + "));", "e.go(String.join(\" \", java.util.List.of(" + list + ")));")) {
+                LoadResult r = load("a/A.java", HEAD + "void a(Engine e) { " + code + " } }");
+                assertEquals(1, leftovers(r).size(), code + r.warnings());
+            }
+        }
+    }
+
+    /** SQL を渡した呼び出しの警告に出した値は、パターンの変数、ラムダの引数、for の変数で受け取っていても、もう 1 度は出さない */
+    @Test
+    void valuesBoundByPatternsAreWarnedOnce() throws Exception {
+        String sql = "\"delete from a_t where x = 1\"";
+        for (String body : List.of("Object o = " + sql + "; switch (o) { case String s -> j.update(ext.Lib.sign(s)); default -> { } }",
+                "Object o = " + sql + "; if (o instanceof String s) { j.update(ext.Lib.sign(s)); }",
+                "Object o = new R(" + sql + ", 1); if (o instanceof R(String s, int n)) { j.update(ext.Lib.sign(s)); }",
+                "for (String s : java.util.List.of(" + sql + ")) { j.update(ext.Lib.sign(s)); }",
+                "java.util.List.of(" + sql + ").forEach(s -> j.update(ext.Lib.sign(s)));")) {
+            LoadResult r = load("a/A.java", HEAD + "record R(String sql, int n) { } void a() {\n" + body + "\n} }");
+            assertEquals(List.of(), leftovers(r), body);
+            assertEquals(1, r.warnings().size(), body + r.warnings());
+        }
+    }
 }

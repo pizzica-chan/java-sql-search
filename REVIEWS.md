@@ -1917,3 +1917,25 @@
     - HTML、Markdown、JSON の先頭に、探し方、大文字と小文字、単語単位、文の種類と書き方、`${...}` の値をたどるか、並び順を、既定のままでも書く
     - 条件を組み立てる画面の入力欄から、「空欄なら、どれかのテーブル」などの説明を除き、例だけにした
 - 直さないもの: `listen` と `notify` のチャンネルの名前、`attach partition` だけの文字列（前に `alter table` を書いたものは読む）
+
+## 2027-01-03 フィールドの組み合わせと、データベースのコマンドの見分け方（7ef8ddc のあと）
+
+- 観点: 外部の再検証（7ef8ddc）で残った項目と、その形を変えたもの。Hibernate の動きは 6.6.4 を H2 で動かして確かめた
+- 範囲: `ExprEvaluator`、`FieldValues`、`SqlShape`、`Leftovers`、`WarnedNames`、`JpaEntities`、`SpringDataMethods`、`LockModes`、`JpaQueryReader`、`WebServer`、`Html`。フィールドと分かれ道の書き方の組み合わせ 1,868 通りと、データベースのコマンド 76 種、同じ語で始まる英語の文言 87 種を試した。実際のプロジェクトは前回と同じ 12 個で、消えた文とテーブルは無い。画面の表示はブラウザーでは確かめていない
+- モデル: Claude（エフォート: 不明）
+- 結果: 次のものを直した（`WholeReviewTest`、`WholeReviewJpaTest`、`LeftoversTest`、`WebServerTest`、`StatementExportTest`）
+  - 値の読み方
+    - `String f = "_a";` のあとに `f = x ? "_a" : "_b";` と入れるように、初期値と同じ値を分かれ道の片方に書くと、テーブルの名前を変える分かれ道とみなさず、ほかの分かれ道と組み合わせていなかった。注意には「すべてのテーブルと列を解析に含めています」と書いていた
+    - `String f = "";` のフィールドにほかのメソッドで値を入れるとき、空のままの側を読んでいなかった
+  - 照らし合わせの警告
+    - コマンドの書き方を 1 つずつ正規表現に足す方法では、`desc users name` や `truncate only users` のような変形が漏れ続けた。始まりの語と、後ろに並ぶ語が名前か SQL の語かで見分けるようにした
+    - `StringBuilder` や `String.join` で組み立てる SQL は `select` や `delete` などで始まるものだけを数えていた
+    - `switch` と `instanceof` のパターンの変数、ラムダの引数、`for` の変数で受け取った SQL は、同じ所が 2 つの警告に出ていた
+  - JPA
+    - 1 つのテーブルに `@SQLUpdate` を 2 つ書いたときの 2 つ目と、`SINGLE_TABLE` と `TABLE_PER_CLASS` の親に書いた `@SQLInsert`、`@SQLUpdate`、`@SQLDelete` は、どこにも出なかった。動かして確かめると、Hibernate は 2 つ目を実行せず、`table` を書いたものがあればそれを使い、親のものは子に使わない。文の SQL には入れず、注意に書くようにした
+    - `@NamedQuery` の `lockMode` と `hints`、orm.xml の `lock-mode`、自分の定数で名前を書いたヒント、`buildLockRequest(...).lock(...)` を読んでいなかった。`createNamedQuery(...).setLockMode(...)` は注意に書くようにした
+  - 出力と画面
+    - CRUD 表と列の使われ方の表の出力の先頭に、並び順を書いていなかった
+    - HTML の表のセルの改行を CSS だけで表示していたので、表計算ソフトなどに貼ると行がつながった。`<br>` にした
+    - databaseId の入力欄の説明を、例だけにした
+- 直さないもの: クエリをほかのメソッドに渡して、その中で指定するロック。`alter session set current_schema` と `create user` は、`runSql("...")` のように SQL を渡す名前の所に書いたときだけ警告に出す

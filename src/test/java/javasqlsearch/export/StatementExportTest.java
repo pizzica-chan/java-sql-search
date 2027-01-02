@@ -160,4 +160,12 @@ class StatementExportTest {
         String sql = "SELECT '" + "あ''".repeat(50_000) + "' /* " + "x\n".repeat(50_000) + " */";
         assertTrue(Html.sql(sql).contains("<span class=\"c\">/* x"));
     }
+
+    /** HTML の表のセルの改行は br にする。CSS を読まないメールや表計算ソフトに貼っても、行が分かれる */
+    @Test
+    void lineBreaksInCells() {
+        StringBuilder sb = new StringBuilder();
+        Html.table(sb, List.of("名前", "数"), List.of(false, true), List.of(List.of("a\nb\r\nc", "1")));
+        contains(sb.toString(), "<td>a<br>b<br>c</td><td class=\"n\">1</td>");
+    }
 }

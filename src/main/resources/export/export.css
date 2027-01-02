@@ -33,7 +33,7 @@ li { overflow-wrap: anywhere; }
 .scroll { overflow-x: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { padding: 6px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
-td { overflow-wrap: anywhere; white-space: pre-line; }
+td { overflow-wrap: anywhere; }
 th { background: var(--head); font-size: 13px; white-space: nowrap; }
 tbody tr:last-child td { border-bottom: 0; }
 .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }

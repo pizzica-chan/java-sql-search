@@ -15,6 +15,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.prefs.Preferences;
@@ -467,6 +468,12 @@ class WebServerTest {
         assertTrue(tables.contains("\"名前の絞り込み\":\"users\"") && tables.contains("\"create\":1,\"read\":2"), tables);
         String columns = get("/api/export?kind=columns&format=markdown&q=&table=departments", token).body();
         assertTrue(columns.contains("| departments.id | 0 | 1 | 0 |"), columns);
+        // 表の並べ替えも先頭に書く
+        for (var sort : Map.of("", "文が多い順", "&rowSort=c&desc=0", "C が少ない順", "&rowSort=name&desc=0", "名前の順", "&rowSort=name&desc=1",
+                "名前の順（逆順）").entrySet()) {
+            String sorted = get("/api/export?kind=tables&format=json&q=" + sort.getKey(), token).body();
+            assertTrue(sorted.contains("\"並び順\":\"" + sort.getValue() + "\""), sorted);
+        }
         assertEquals(400, get("/api/export?format=xlsx&q=", token).statusCode());
     }
 

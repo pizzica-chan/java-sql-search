@@ -19,6 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import javasqlsearch.sql.SqlShape;
 
 /**
  * JPA のエンティティ（@Entity のクラス）と、エンティティ名、テーブル名、フィールドと列の名前の対応。
@@ -172,6 +173,8 @@ public final class JpaEntities {
     private final Map<String, IdTable> idTables = new HashMap<>();
     /** @SQLInsert、@SQLUpdate、@SQLSelect、@Loader に書いた SQL（完全な名前から。中の Map はアノテーションの名前から） */
     private final Map<String, Map<String, String>> customSqls = new HashMap<>();
+    /** エンティティのクラスとアノテーションの名前ごとの、同じテーブルに 2 つ以上書いたので Hibernate が実行しない SQL */
+    private final Map<String, List<String>> spareSqls = new HashMap<>();
     /** @SQLDelete に書いた、1 件ずつの削除で DELETE の代わりに実行する SQL（完全な名前から） */
     /** @SoftDelete のエンティティ（完全な名前）から、削除したかを入れる列と、削除していない行の値 */
     private final Map<String, Discriminator> softDeletes = new HashMap<>();
@@ -1001,7 +1004,7 @@ public final class JpaEntities {
         }
         idGenerator(chain, loc, className, ctx);
         List<AnnotationExpr> unreadSqls = new ArrayList<>();
-        Map<String, String> custom = customSqls(own, ctx, unreadSqls);
+        Map<String, String> custom = customSqls(own, ctx, unreadSqls, className, table);
         if (!custom.isEmpty()) {
             customSqls.put(className, custom);
             custom.values().forEach(sources.ledger()::sql);
@@ -1091,8 +1094,10 @@ public final class JpaEntities {
      * 主なテーブルのためのもので、テーブルの名前を空にする
      *
      * @param unread SQL を読めないアノテーションを足す所
+     * @param main   エンティティの主なテーブル
      */
-    private Map<String, String> customSqls(List<AnnotationExpr> own, ExprEvaluator.Ctx ctx, List<AnnotationExpr> unread) {
+    private Map<String, String> customSqls(List<AnnotationExpr> own, ExprEvaluator.Ctx ctx, List<AnnotationExpr> unread,
+                                           String className, String main) {
         Map<String, String> out = new LinkedHashMap<>();
         for (String name : List.of("SQLInsert", "SQLUpdate", "SQLDelete", "SQLSelect")) {
             List<AnnotationExpr> all = new ArrayList<>(own.stream().filter(a -> a.getName().getIdentifier().equals(name)).toList());
@@ -1103,8 +1108,16 @@ public final class JpaEntities {
                 if (sql == null) {
                     unread.add(a);
                 } else {
-                    out.putIfAbsent(name + " " + (table == null ? "" : physical(table).toLowerCase(Locale.ROOT)), sql);
+                    String key = name + " " + (table == null ? "" : physical(table).toLowerCase(Locale.ROOT));
+                    if (out.putIfAbsent(key, sql) != null) {
+                        spareSqls.computeIfAbsent(className + " " + name, k -> new ArrayList<>()).add(sql);
+                    }
                 }
+            }
+            // Hibernate は、主なテーブルの名前を table に書いたものを先に使う
+            String named = main == null ? null : out.get(name + " " + simpleName(main));
+            if (named != null && out.containsKey(name + " ")) {
+                spareSqls.computeIfAbsent(className + " " + name, k -> new ArrayList<>()).add(out.put(name + " ", named));
             }
         }
         String loader = text(own, "Loader", "namedQuery", ctx);
@@ -1130,7 +1143,7 @@ public final class JpaEntities {
         Map<String, String> found = customSqls.getOrDefault(e.className(), Map.of());
         String name = "SQL" + kind.charAt(0) + kind.substring(1).toLowerCase(Locale.ROOT) + " ";
         String main = table.equals(e.table()) ? found.get(name) : null;
-        String simple = table.substring(table.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        String simple = simpleName(table);
         if (main == null && found.containsKey(name + simple)) {
             return found.get(name + simple);
         }
@@ -1141,6 +1154,39 @@ public final class JpaEntities {
                     .findFirst().orElse(null);
         }
         return main == null && kind.equals("SELECT") ? found.get("Loader") : main;
+    }
+
+    private static String simpleName(String table) {
+        return table.substring(table.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * エンティティか親に書いてあるのに、Hibernate が実行しない @SQLInsert などの SQL があることを知らせる注意。同じテーブルの 2 つめと、
+     * 継承の SINGLE_TABLE と TABLE_PER_CLASS の親に書いたもの（どちらも Hibernate 6.6 を動かして確かめた）
+     *
+     * @param kinds INSERT、UPDATE、DELETE のうち、文で実行するもの
+     */
+    public List<String> unusedSqls(Entity e, String... kinds) {
+        List<String> out = new ArrayList<>();
+        Map<String, List<String>> parents = new LinkedHashMap<>();
+        for (String kind : kinds) {
+            String name = "SQL" + kind.charAt(0) + kind.substring(1).toLowerCase(Locale.ROOT);
+            List<String> spare = spareSqls.getOrDefault(e.className() + " " + name, List.of());
+            if (!spare.isEmpty()) {
+                List<String> tables = spare.stream().flatMap(s -> SqlShape.tables(s).stream()).distinct().toList();
+                out.add("同じテーブルに 2 つ以上書いた @" + name + " のうち、Hibernate が実行するのは 1 つだけです。実行しない SQL"
+                        + (tables.isEmpty() ? "" : " のテーブル " + String.join("、", tables)) + " は入っていません。");
+            }
+            if (customSql(e, kind, e.table()) == null) {
+                byClass.values().stream().filter(p -> p != e && descendants(p).contains(e)
+                                && !joinedParents.getOrDefault(e.className(), Set.of()).contains(p.table())
+                                && customSql(p, kind, p.table()) != null)
+                        .forEach(p -> parents.computeIfAbsent(p.entityName(), k -> new ArrayList<>()).add("@" + name));
+            }
+        }
+        parents.forEach((parent, names) -> out.add("親の " + parent + " に書いた " + String.join(" と ", names)
+                + " は、Hibernate が子の " + e.entityName() + " には使わないので、Hibernate が作る SQL を出しています。"));
+        return out;
     }
 
     /** @SoftDelete に書いた（書いていなければ既定の）列と、削除していない行の値 */

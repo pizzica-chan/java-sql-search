@@ -220,6 +220,10 @@ final class EntityOperations {
                 // em.unwrap(Session.class).saveOrUpdate(...)
                 return known(c.getType().asString(), unit, scope);
             }
+            if (m.toString().contains("buildLockRequest(") && m.getScope().isPresent()) {
+                // session.buildLockRequest(LockOptions.UPGRADE).setTimeOut(10).lock(user)
+                return owner(m.getScope().get(), unit);
+            }
             String type = receivers.receiverTypeName(m);
             if (type != null && !type.isEmpty()) {
                 return known(type, unit, scope);

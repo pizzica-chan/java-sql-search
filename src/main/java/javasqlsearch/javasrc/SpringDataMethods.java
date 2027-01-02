@@ -192,6 +192,7 @@ public final class SpringDataMethods {
                 });
                 custom(e, entities, others.keySet(), sqls, notes, "INSERT", "@SQLInsert");
                 custom(e, entities, others.keySet(), sqls, notes, "UPDATE", "@SQLUpdate");
+                notes.addAll(entities.unusedSqls(e, "INSERT", "UPDATE"));
                 idTable(e, entities, sqls, notes);
                 joinTables(e, entities, sqls, notes, true);
                 audits(e, entities, sqls, notes, true);
@@ -231,6 +232,7 @@ public final class SpringDataMethods {
                 if (instead != null) {
                     notes.add("@SQLDelete か @SoftDelete があるので、DELETE の代わりに UPDATE などの SQL を実行します。");
                 }
+                notes.addAll(entities.unusedSqls(e, "DELETE"));
                 for (String other : deleted) {
                     String custom = entities.customSql(e, "DELETE", other);
                     sqls.add(custom != null ? custom : "DELETE FROM " + other + " WHERE " + equal(idsIn(e, other, entities))

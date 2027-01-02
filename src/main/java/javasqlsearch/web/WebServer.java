@@ -1653,6 +1653,10 @@ final class WebServer {
         return ExportHead.of(title, snap.result(), params.getOrDefault("q", ""), options(params), query, extra);
     }
 
+    /** 表の並べ替えの指定（rowSort）のうち、大文字にしただけでは見出しにならないもの */
+    private static final Map<String, String> ROW_SORTS = Map.of("total", "文", "group", "GROUP BY ", "order", "ORDER BY ", "value", "値",
+            "other", "ほかの句");
+
     private static String sheetExport(AppState.Snapshot snap, Map<String, String> params, SearchQuery query, ExportFormat format,
                                       Sheet sheet, Map<String, String> extra, String unit) {
         if (format == ExportFormat.CSV) {
@@ -1660,6 +1664,10 @@ final class WebServer {
         }
         Map<String, String> conditions = new LinkedHashMap<>(extra);
         conditions.put("名前の絞り込み", params.getOrDefault("filter", "").trim());
+        String key = params.getOrDefault("rowSort", "total");
+        String column = ROW_SORTS.getOrDefault(key, key.toUpperCase(Locale.ROOT) + " ");
+        boolean desc = !"0".equals(params.getOrDefault("desc", "1"));
+        conditions.put("並び順", key.equals("name") ? "名前の順" + (desc ? "（逆順）" : "") : column + (desc ? "が多い順" : "が少ない順"));
         return Sheet.write(format, exportHead(sheet.heading(), snap, params, query, conditions),
                 String.format("%,d ", sheet.rows().size()) + unit, List.of(sheet));
     }

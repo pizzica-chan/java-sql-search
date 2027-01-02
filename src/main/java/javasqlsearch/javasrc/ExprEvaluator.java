@@ -298,12 +298,12 @@ final class ExprEvaluator {
                         .min(Comparator.comparing(f -> f.getValue().count() > MANY_SIDES && VALUE_FORKS.contains(f.getKey().name().replaceFirst("[#@].*", ""))));
                 if (next.isEmpty()) {
                     combineNames(eval, values);
-                    return values;
+                    break;
                 }
                 planned = new HashMap<>(next.get().getValue().before());
                 planned.put(next.get().getKey(), next.get().getValue().tried().nextClearBit(0));
+                cutOff = run + 1 == MAX_IF_BRANCHES;
             }
-            cutOff = true;
         } finally {
             forks = null;
             combining = false;
@@ -319,7 +319,9 @@ final class ExprEvaluator {
             places.clear();
             planned = Map.of();
         }
-        return values;
+        // String table = ""; のまま使ったときの、名前の無い SQL は実行できない
+        List<String> complete = values.stream().filter(v -> !v.isBlank() && !SqlShape.lacksName(v)).toList();
+        return complete.isEmpty() ? values : new ArrayList<>(complete);
     }
 
     /**
@@ -343,8 +345,7 @@ final class ExprEvaluator {
         List<Fork> naming = new ArrayList<>();
         for (Fork f : all) {
             // はじめの回に出てこない分かれ道は、ほかの側の中にあるので、組み合わせる所に入れておく
-            if (!first.containsKey(f) || java.util.stream.IntStream.range(0, Math.min(forks.get(f).count(), MAX_COMBINATIONS))
-                    .filter(i -> i != first.get(f)).anyMatch(i -> replaced(base, SqlShape.tables(run(Map.of(f, i), eval))))) {
+            if (!first.containsKey(f) || names(f, Map.of(), first, base, eval, new int[] {0})) {
                 naming.add(f);
             }
         }
@@ -386,6 +387,35 @@ final class ExprEvaluator {
             }
             plan.put(path.get(last).getKey(), path.get(last).getValue() + 1);
         }
+    }
+
+    /**
+     * 分かれ道 f の側を変えると、テーブルの名前が変わるか。f = x ? "_a" : "_b"; でフィールドに入れる側のように、側の中に別の
+     * 分かれ道があれば、その側も変えて調べる（はじめの側が、いまの値と同じ "_a" でも、もう一方の側で変わる）
+     *
+     * @param before f に着くまでに通ることに決めた側
+     * @param known  before のとおりに読んだ回で着いた分かれ道と、その側
+     */
+    private boolean names(Fork f, Map<Fork, Integer> before, Map<Fork, Integer> known, List<String> base,
+                          java.util.function.Supplier<String> eval, int[] runs) {
+        for (int i = 0; i < Math.min(forks.get(f).count(), MAX_COMBINATIONS); i++) {
+            if (i == known.get(f)) {
+                continue;
+            }
+            if (++runs[0] > MAX_COMBINATIONS) {
+                return true;
+            }
+            Map<Fork, Integer> plan = new HashMap<>(before);
+            plan.put(f, i);
+            if (replaced(base, SqlShape.tables(run(plan, eval)))) {
+                return true;
+            }
+            Map<Fork, Integer> reached = new java.util.LinkedHashMap<>(taken);
+            if (reached.keySet().stream().filter(x -> !known.containsKey(x)).anyMatch(x -> names(x, plan, reached, base, eval, runs))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** テーブルの並びのどちらにも、もう一方に無いテーブルがあるか。JOIN を足すだけの側では、ほかの分かれ道と組み合わせなくてよい */

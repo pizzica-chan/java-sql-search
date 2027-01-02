@@ -87,7 +87,7 @@ final class Html {
         for (List<String> row : rows) {
             sb.append("<tr>");
             for (int i = 0; i < row.size(); i++) {
-                sb.append(numbers.get(i) ? "<td class=\"n\">" : "<td>").append(row.get(i)).append("</td>");
+                sb.append(numbers.get(i) ? "<td class=\"n\">" : "<td>").append(row.get(i).replaceAll("\\R", "<br>")).append("</td>");
             }
             sb.append("</tr>\n");
         }

@@ -7,7 +7,6 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.ConstructorDeclaration;
 import com.github.javaparser.ast.body.EnumConstantDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
-import com.github.javaparser.ast.body.InitializerDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.RecordDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
@@ -355,7 +354,10 @@ final class FieldValues {
         // オブジェクトを入れたフィールドを使う、ほかのメソッドで変える値
         List<List<Done>> others = self == null || self.type().type() != chain.get(0).type() ? List.of() : self.others().stream()
                 .map(o -> o.stream().filter(d -> changesField(d, v, name)).toList()).filter(o -> !o.isEmpty()).toList();
-        int count = methods.size() + (first ? 1 : 0) + outside.size() + others.size();
+        int set = methods.size() + (first ? 1 : 0) + outside.size() + others.size();
+        // String suffix = ""; の空の文字列も、名前や条件を足さないときの値になる
+        boolean empty = set > 0 && !first && v.getInitializer().filter(StringLiteralExpr.class::isInstance).isPresent();
+        int count = set + (empty ? 1 : 0);
         if (count == 0) {
             Optional<String> passed = lombokArgument(v, chain);
             if (passed.isPresent()) {
@@ -367,7 +369,7 @@ final class FieldValues {
         if (count > 1) {
             evaluator.markSkipped();
         }
-        if (first && side == 0) {
+        if (first && side == 0 || empty && side == set) {
             return constructed(v, name, chain, null);
         }
         int at = side - (first ? 1 : 0);

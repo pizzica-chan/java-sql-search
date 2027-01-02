@@ -53,6 +53,7 @@ public final class Leftovers {
     private static final Pattern QUICK = Pattern.compile("(?i)\"(?:\\\\[nrt]|[\\s({])*(?:/\\*|--|,|(?:select|insert|update|delete|merge|replace|truncate|with|call|"
             + "create|alter|drop|from|join|left|right|inner|full|cross|natural|union|intersect|except|minus|explain|show|lock|rename|load|declare|begin"
             + "|upsert|grant|revoke|comment|copy|refresh|flashback|flush|set|dbcc|pragma|handler|values|analy[sz]e|optimize|check|checksum|repair|reindex|purge"
+            + "|prepare|deallocate|unload|bulk|reassign|kill|unlock|import|export|attach|detach|backup|restore|audit|move|do|use|listen|notify|reset"
             + "|vacuum|desc|describe|cluster|table|exec|execute|straight_join|into|where|and|or|having|on|order|\\?\\s*=\\s*call)\\b)|\"\"\"|\\(\\s*select\\b");
 
     /** ほかのライブラリにはほとんど無い名前の、SQL か文の id を渡すメソッド */
@@ -142,16 +143,18 @@ public final class Leftovers {
             }
             for (Pieces p : groups.values()) {
                 // append("delete ").append("from users") のように、どの 1 つも SQL の形をしていないもの
-                String sql = p.shaped().stream().noneMatch(e -> SqlShape.starts(text(e))) && p.all().size() > 1 ? p.all().stream().map(Leftovers::text).collect(Collectors.joining(p.separator())) : "";
+                String sql = p.shaped().stream().noneMatch(e -> SqlShape.starts(text(e))) && p.all().size() > 1
+                        ? p.all().stream().map(Leftovers::text).collect(Collectors.joining(p.separator())) : "";
+                boolean shaped = !sql.isEmpty() && SqlShape.matches(sql, known, p.all().stream().anyMatch(Leftovers::given));
                 Expression first = p.all().get(0);
                 // List.of("select", "from", "where") のような、語の一覧は数えない
-                boolean words = p.separator().equals(" ") && p.all().stream().map(Leftovers::text).noneMatch(t -> t.strip().contains(" "));
+                boolean words = p.list() && p.all().stream().map(Leftovers::text).noneMatch(t -> t.strip().contains(" "));
                 List<Expression> recorded = p.all().stream().filter(e -> Ledger.records(text(e))).toList();
                 boolean seen = recorded.isEmpty() ? read.has(sql) : recorded.stream().allMatch(e -> readHere(e, sources));
                 Literal part = firsts.get(p.key());
-                if (SqlShape.starts(sql) && part != null) {
+                if (shaped && part != null) {
                     SqlShape.tables(sql).stream().filter(t -> !part.tables().contains(t)).forEach(part.tables()::add);
-                } else if (SqlShape.starts(sql) && !words && !seen) {
+                } else if (shaped && !words && !seen) {
                     (p.all().stream().anyMatch(e -> reported(e, relative, warned) || names.has(e, relative)) ? elsewhere : literals)
                             .add(new Literal(relative + ":" + line(first), SqlShape.tables(sql)));
                 }
@@ -218,7 +221,7 @@ public final class Leftovers {
             String name = n instanceof MethodCallExpr m ? m.getNameAsString() : n instanceof VariableDeclarator v ? v.getNameAsString()
                     : n instanceof AssignExpr a ? a.getTarget().toString() : null;
             if (name != null) {
-                return SQL_NAME.matcher(name).find();
+                return SQL_NAME.matcher(name).find() && !TEXT_NAME.matcher(name).find();
             }
             if (!(n instanceof Expression)) {
                 return false;
@@ -227,20 +230,24 @@ public final class Leftovers {
         return false;
     }
 
+    /** sqlError や showQueryHelp のように、文言を入れる名前 */
+    private static final Pattern TEXT_NAME = Pattern.compile("(?i)err|msg|message|text|title|label|name|help|hint|tip|desc|caption|log|warn|info|fail|key|type|url|path");
     private static final Pattern SQL_NAME = Pattern.compile("(?i)sql|query|exec|ddl|dml|statement|stmt|batch|jdbc");
 
     /**
      * 続けてつなぐ文字列のまとまり
      *
+     * @param list   つながずに並べただけかもしれない List.of と asList か
      * @param shaped all のうち、1 つだけで SQL の形をしているもの
      */
-    private record Pieces(String key, String separator, List<Expression> all, List<Expression> shaped) {
+    private record Pieces(String key, String separator, boolean list, List<Expression> all, List<Expression> shaped) {
     }
 
     /** 文字列 e を、ほかの文字列とつなぐまとまり（同じ変数への append、"a".concat("b")、String.join(" ", "a", "b") など）。つながなければ null */
     private static Pieces pieces(Expression e, Map<String, Pieces> groups) {
         String builder = builder(e);
         String separator = "";
+        boolean list = false;
         if (builder == null) {
             Node call = e.getParentNode().orElse(null);
             while (call instanceof MethodCallExpr m && m.getNameAsString().equals("concat")
@@ -253,9 +260,12 @@ public final class Leftovers {
             }
             builder = m.getNameAsString() + m.getBegin();
             separator = m.getNameAsString().equals("concat") ? "" : " ";
+            list = !m.getNameAsString().matches("concat|join") && !(m.getParentNode().orElse(null) instanceof MethodCallExpr outer
+                    && outer.getNameAsString().equals("join"));
         }
         String between = separator;
-        return groups.computeIfAbsent(builder, k -> new Pieces(k, between, new ArrayList<>(), new ArrayList<>()));
+        boolean only = list;
+        return groups.computeIfAbsent(builder, k -> new Pieces(k, between, only, new ArrayList<>(), new ArrayList<>()));
     }
 
     private static final Set<String> JOINS = Set.of("concat", "join", "of", "asList");

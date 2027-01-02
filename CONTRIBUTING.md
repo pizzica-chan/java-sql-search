@@ -54,10 +54,10 @@
 | 引数で受け取った SQL を `super(ds, sql)` で親クラスに渡すコンストラクターの、SQL の引数の番号（引数の数の同じコンストラクターが 2 つ以上あれば、2 つ以上になる） | `javasrc.MemberTypes.sqlParameters` |
 | Wrapper に足した条件を、自分で書いた SQL の `${ew.customSqlSegment}` などに入れる | `javasrc.WrapperColumns` の `Segment` |
 | `Db`、`SimpleQuery`、ActiveRecord のように、mapper を通さずにエンティティの文を実行する MyBatis-Plus のメソッド | `javasrc.DirectEntities`。エンティティは `javasrc.LibraryMappers` の `entities` と `directEntities` で探す |
-| 文字列の形から、SQL か、その一部らしいかを見分ける正規表現と、書いてあるテーブルの名前 | `sql.SqlShape`。`Leftovers` と、テーブルの名前を変える分かれ道を選ぶ `ExprEvaluator.combineNames` が使う |
+| 文字列の形から、SQL か、その一部らしいかを見分ける正規表現と、書いてあるテーブルの名前 | `sql.SqlShape`。データベースのコマンドは書き方を 1 つずつ足さずに、始まりの語と後ろの語から `command` で見分ける。`Leftovers` と、テーブルの名前を変える分かれ道を選ぶ `ExprEvaluator.combineNames` が使う |
 | `execute` や `update` のように、データベースを使わない型にも多い名前の呼び出しが、SQL を渡しているかもしれないか | `javasrc.LooseCalls` |
 | SHOW、EXPLAIN、VACUUM、COPY などの、ふつうの SELECT と DML と DDL のほかの文のテーブルと、テーブルを使わない接続の設定の文（`SET`、`COMMIT`） | `sql.TableCommands`。`SqlAnalyzer` と `JdbcQueryReader` の両方から使う |
-| エンティティを読むときのロックの種類（`LockModeType`、`LockMode`、`LockOptions`、`@Lock`） | `javasrc.LockModes` |
+| エンティティとクエリの結果を読むときのロックの種類（`LockModeType`、`LockMode`、`LockOptions`、`@Lock`、ヒント、orm.xml の `lock-mode`） | `javasrc.LockModes` |
 | INSERT と UPDATE で書かない列（`@Generated`、`@TenantId`、`@NaturalId` など） | `javasrc.JpaEntities` の `put` と `generated`。Hibernate の `EntityMetamodel` と `PropertyBinder` に合わせる |
 | エンティティグラフに書いた関連 | `javasrc.EntityGraphs`。関連を読む JPQL にして、`JpaQueryReader` が文の SQL に足す |
 | Hibernate Envers の履歴のテーブルと列 | `javasrc.JpaEntities.audit`。書き込む SQL は `SpringDataMethods.audits` |

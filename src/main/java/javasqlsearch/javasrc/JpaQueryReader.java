@@ -114,9 +114,13 @@ public final class JpaQueryReader {
         return outsideRepository.contains(statement);
     }
 
-    /** 名前付きクエリ（エンティティに書いた @NamedQuery と、orm.xml の named-query）。entity は orm.xml で決まらなければ null */
+    /**
+     * 名前付きクエリ（エンティティに書いた @NamedQuery と、orm.xml の named-query）。entity は orm.xml で決まらなければ null
+     *
+     * @param lock クエリに書いたロックの種類（lockMode と hints）
+     */
     private record Named(String name, String query, boolean nativeQuery, Path file, int start, int end, String raw,
-                         JpaEntities.Entity entity) {
+                         JpaEntities.Entity entity, LockModes.Lock lock) {
     }
 
     /**
@@ -206,8 +210,8 @@ public final class JpaQueryReader {
                     + (n.entity() != null ? "エンティティのクラスにしました。" : "名前の最後の . の前にしました。")
                     + "呼び出し元は EntityManager の createNamedQuery にこの名前を渡している所です。");
             namedKeys.put(n.name(), namespace + "." + id);
-            ResolvedStatement s = statement(n.file(), namespace, id, n.query(), n.nativeQuery(), null, n.entity(),
-                    n.start(), n.end(), n.raw(), notes);
+            ResolvedStatement s = withLock(statement(n.file(), namespace, id, n.query(), n.nativeQuery(), null, n.entity(),
+                    n.start(), n.end(), n.raw(), notes), n.lock(), n.entity() == null ? List.of() : List.of(n.entity()));
             outsideRepository.add(s);
             out.add(s);
             files.add(n.file());
@@ -514,6 +518,7 @@ public final class JpaQueryReader {
                 unknownNames.add(sources.relative(file) + ":" + line);
             } else {
                 callers.computeIfAbsent(key, k -> new ArrayList<>()).add(caller);
+                noteLock(key, lockAt(call, unit), sources.relative(file) + ":" + line, out);
             }
             return;
         }
@@ -570,12 +575,12 @@ public final class JpaQueryReader {
             s = withVariants(s, variants, notes);
         }
         if (!nativeQuery && !storedProcedure && s.type().equals("SELECT")) {
-            s = withLock(withGraphs(s, graphsAt(call, unit)), LockModes.ofQuery(call), List.of());
+            s = withLock(withGraphs(s, graphsAt(call, unit)), lockAt(call, unit), List.of());
         } else if (nativeQuery && !storedProcedure) {
             if (LockModes.refusedByNative(call) != LockModes.Lock.NONE) {
                 s.notes().add(LockModes.NATIVE_NOTE);
             } else {
-                s = withLock(s, LockModes.ofQuery(call), List.of());
+                s = withLock(s, lockAt(call, unit), List.of());
             }
         }
         outsideRepository.add(s);
@@ -807,6 +812,23 @@ public final class JpaQueryReader {
 
     private final EntityGraphs graphs;
 
+    /** クエリを作る呼び出しに続けて、setLockMode やヒントで指定するロックの種類 */
+    private LockModes.Lock lockAt(com.github.javaparser.ast.expr.MethodCallExpr call, CompilationUnit unit) {
+        ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, call.findAncestor(TypeDeclaration.class).orElse(null),
+                ExprEvaluator.callableOf(call));
+        return LockModes.ofQuery(call, e -> evaluator.eval(e, ctx));
+    }
+
+    /** 名前付きクエリを、ロックを指定して実行する所があれば注意に書く。ほかの所はロックなしで実行するので、SQL は変えない */
+    private static void noteLock(String key, LockModes.Lock lock, String place, List<ResolvedStatement> out) {
+        if (lock == LockModes.Lock.NONE) {
+            return;
+        }
+        String note = place + " では、ロックを指定して実行します。" + (lock.forUpdate() ? "そのときの SQL には FOR UPDATE が付きます。" : "")
+                + (lock.increments() ? "バージョンの列も増やします。その列の UPDATE は入っていません。" : "");
+        out.stream().filter(s -> (s.namespace() + "." + s.id()).equals(key)).forEach(s -> s.notes().add(note));
+    }
+
     /** リポジトリのメソッドに @EntityGraph があれば、そのグラフの関連を一緒に読む SQL を足す */
     private ResolvedStatement withGraph(ResolvedStatement s, MethodDeclaration m, CompilationUnit unit,
                                         JpaEntities.Entity entity) {
@@ -819,7 +841,8 @@ public final class JpaQueryReader {
         if (read != null && nativeQuery && LockModes.ofMethod(m) != LockModes.Lock.NONE) {
             read.notes().add(LockModes.NATIVE_NOTE);
         }
-        LockModes.Lock hint = LockModes.ofHints(m);
+        LockModes.Lock hint = LockModes.ofHints(m, e -> evaluator.eval(e, new ExprEvaluator.Ctx(unit,
+                m.findAncestor(TypeDeclaration.class).orElse(null), null)));
         return read == null || nativeQuery && hint == LockModes.Lock.NONE ? read
                 : withLock(read, hint != LockModes.Lock.NONE ? hint : LockModes.ofMethod(m), entity == null ? List.of() : List.of(entity));
     }
@@ -1093,8 +1116,9 @@ public final class JpaQueryReader {
                     : "エンティティ " + (n.entity() != null ? n.entity().entityName() : "")) + " に書いた名前付き"
                     + (procedure(n) ? "のストアドプロシージャ " : "クエリ ")
                     + n.name() + " を実行するメソッドです（" + sources.relative(n.file()) + ":" + n.start() + "）。");
-            return statement(file, namespace, id, n.query(), n.nativeQuery(), null, entity, start, end,
-                    raw + "\n\n// ---- " + sources.relative(n.file()) + ":" + n.start() + " ----\n" + n.raw(), notes);
+            return withLock(statement(file, namespace, id, n.query(), n.nativeQuery(), null, entity, start, end,
+                    raw + "\n\n// ---- " + sources.relative(n.file()) + ":" + n.start() + " ----\n" + n.raw(), notes),
+                    n.lock(), entity == null ? List.of() : List.of(entity));
         }
         if (query.isPresent() || procedureAnnotation.isPresent() || entity == null) {
             return null;
@@ -1264,7 +1288,7 @@ public final class JpaQueryReader {
                     e = entities.byName(name.substring(0, name.lastIndexOf('.')), null, file);
                 }
                 Named n = new Named(name, query, element.equals("named-native-query"), file,
-                        XmlSource.startLine(lines, q), q.endLine(), XmlSource.source(lines, q), e);
+                        XmlSource.startLine(lines, q), q.endLine(), XmlSource.source(lines, q), e, lockOf(q));
                 if (named.putIfAbsent(name, n) == null) {
                     order.add(n);
                 } else {
@@ -1283,8 +1307,16 @@ public final class JpaQueryReader {
                 e = entities.byName(name.substring(0, name.lastIndexOf('.')), null, file);
             }
             addNamed(named, order, new Named(name, callSql(procedure, q.childElements("parameter").size()), true, file,
-                    XmlSource.startLine(lines, q), q.endLine(), XmlSource.source(lines, q), e));
+                    XmlSource.startLine(lines, q), q.endLine(), XmlSource.source(lines, q), e, LockModes.Lock.NONE));
         }
+    }
+
+    /** orm.xml の名前付きクエリに書いたロックの種類 */
+    private static LockModes.Lock lockOf(javasqlsearch.xml.XNode query) {
+        return java.util.stream.Stream.concat(
+                query.childElements("lock-mode").stream().map(n -> LockModes.ofXml(null, textOf(n))),
+                query.childElements("hint").stream().map(n -> LockModes.ofXml(String.valueOf(n.attr("name")),
+                        String.valueOf(n.attr("value"))))).filter(l -> l != LockModes.Lock.NONE).findFirst().orElse(LockModes.Lock.NONE);
     }
 
     private void addNamed(Map<String, Named> named, List<Named> order, Named n) {
@@ -1336,7 +1368,8 @@ public final class JpaQueryReader {
                     break;
                 }
             }
-            Named n = new Named(key, query, true, file, line, line, key + "=" + query, null);
+            Named n = new Named(key, query, true, file, line, line, key + "=" + query, null,
+                    LockModes.Lock.NONE);
             if (named.putIfAbsent(key, n) != null) {
                 warn.accept(sources.relative(file) + ":" + line + ": 名前付きクエリの名前が重複しています: " + key);
             }
@@ -1415,7 +1448,7 @@ public final class JpaQueryReader {
             int start = a.getBegin().map(p -> p.line).orElse(1);
             int end = a.getEnd().map(p -> p.line).orElse(start);
             addNamed(named, order, new Named(name, query, !kind.equals("NamedQuery"), file, start, end,
-                    JavaMapperReader.extract(lines, a), entity));
+                    JavaMapperReader.extract(lines, a), entity, LockModes.ofNamed(a, e -> evaluator.eval(e, ctx))));
         }
     }
 

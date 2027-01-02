@@ -1,5 +1,6 @@
 package javasqlsearch.core;
 
+import java.util.LinkedHashMap;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -376,5 +377,32 @@ class WholeReviewTest {
         write("S.java", "package a; import static java.lang.String.*; class S { org.springframework.jdbc.core.JdbcTemplate j; "
                 + "void a() { j.update(format(\"delete from %s\", \"n\")); } String format(String a, String b) { return \"delete from own\"; } }");
         assertEquals("[own]", MapperScanner.load(dir, n -> { }).statements().get(0).analysis().tables().keySet().toString());
+    }
+
+    /** 初期値と同じ値を片方に持つ条件式、空の初期値、ほかのオブジェクトのフィールドも、もう 1 つの分かれ道とすべて組み合わせる */
+    @Test
+    void forksOfFieldsAreCrossed() throws Exception {
+        Map<String, String> first = new LinkedHashMap<>();
+        first.put("String f = \"_a\"; void i(boolean b) { f = b ? \"_a\" : \"_b\"; } ", "f");
+        first.put("String f = \"_a\"; void i(boolean b) { if (b) { f = \"_a\"; } else { f = \"_b\"; } } ", "this.f");
+        first.put("String f = \"_a\"; String h(boolean b) { return b ? \"_a\" : \"_b\"; } void i(boolean b) { f = h(b); } ", "f");
+        first.put("String f = \"_a\"; void i() { f = \"_b\"; } String get() { return f; } ", "get()");
+        Map<String, String> second = new LinkedHashMap<>();
+        second.put("String g = \"_x\"; void k(boolean b) { g = b ? \"_x\" : \"_y\"; } ", "g");
+        second.put("C c; ", "c.v");
+        second.put("boolean t; ", "(t ? \"_x\" : \"_y\")");
+        second.put("boolean t; String m() { if (t) { return \"_x\"; } return \"_y\"; } ", "m()");
+        for (var a : first.entrySet()) {
+            for (var b : second.entrySet()) {
+                String source = "class C { String v = \"_x\"; void u() { v = \"_y\"; } } class S { JdbcTemplate j; " + a.getKey() + b.getKey();
+                assertEquals("[n_a_x n_a_y n_b_x n_b_y]", tablesOf(source + "void q() { j.update(\"delete from n\" + " + a.getValue() + " + "
+                        + b.getValue() + "); } }"), source);
+                assertEquals("[n_a_x n_a_y n_b_x n_b_y]", tablesOf(source + "void q() { StringBuilder z = new StringBuilder(\"delete from n\"); z.append("
+                        + a.getValue() + ").append(" + b.getValue() + "); j.update(z.toString()); } }"), source);
+            }
+        }
+        assertEquals("[n n_b]", tablesOf("class S { JdbcTemplate j; String f = \"\"; void i() { f = \"_b\"; } void q() { j.update(\"delete from n\" + f); } }"));
+        // 空の初期値でテーブルの名前が無くなる側は、文にならないので入れない
+        assertEquals("[n]", tablesOf("class S { JdbcTemplate j; String f = \"\"; void i() { f = \"n\"; } void q() { j.update(\"delete from \" + f + \" where a = 1\"); } }"));
     }
 }

@@ -1381,7 +1381,7 @@ const OTHER_KINDS = {
   },
   parse: { label: '構文解析', values: [['ok', 'できた', '構文解析できた文'], ['ng', 'できなかった', '構文解析できなかった文']] },
   called: { label: '呼び出し元', values: [['yes', '見つかった', '呼び出し元が見つかった文'], ['no', '見つからない', '呼び出し元が見つからない文']] },
-  db: { label: 'databaseId', text: 'databaseId', placeholder: '例: mysql。none で databaseId の無い文' },
+  db: { label: 'databaseId', text: 'databaseId', placeholder: '例: mysql、none' },
   file: { label: 'ファイル', text: 'ファイルかフォルダのパス', placeholder: '例: com/example/UserMapper.xml、com/example、*User*' },
 };
 

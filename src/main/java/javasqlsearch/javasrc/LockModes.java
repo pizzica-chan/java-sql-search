@@ -11,6 +11,7 @@ import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -55,6 +56,8 @@ final class LockModes {
 
     private static final Set<String> TYPES = Set.of("LockModeType", "LockMode", "LockOptions");
     private static final Pattern CONSTANT = Pattern.compile("(?:\\w+\\.)*(?:LockModeType|LockMode|LockOptions)\\.\\w+");
+    /** ヒントに文字列で渡すロックの種類のうち、SELECT の変わらないもの */
+    private static final Set<String> PLAIN = Set.of("NONE", "READ", "WRITE", "OPTIMISTIC");
     /** クエリにロックの種類を渡すメソッド */
     private static final Set<String> SETTERS = Set.of("setLockMode", "setLockOptions", "setHibernateLockMode");
 
@@ -63,7 +66,11 @@ final class LockModes {
 
     /** 引数に書いたロックの種類。ロックの引数でなければ NONE */
     private static Lock of(Expression arg, Function<Expression, String> typeOf) {
-        String text = arg.toString();
+        String text = arg.isStringLiteralExpr() ? arg.asStringLiteralExpr().asString().toUpperCase(Locale.ROOT).replace('-', '_')
+                : arg.toString();
+        if (arg.isStringLiteralExpr() && PLAIN.contains(text)) {
+            return Lock.NONE;
+        }
         if (text.contains("PESSIMISTIC_FORCE_INCREMENT")) {
             return Lock.PESSIMISTIC_INCREMENT;
         }
@@ -104,20 +111,22 @@ final class LockModes {
     /**
      * em.createQuery("...").setLockMode(LockModeType.PESSIMISTIC_WRITE) のロック。クエリを変数に入れてから呼ぶ
      * q.setLockMode(...) も読む
+     *
+     * @param value 式の文字列の値。ヒントの名前を自分の定数で渡しているときに使う
      */
-    static Lock ofQuery(MethodCallExpr create) {
-        return ofQuery(create, SETTERS);
+    static Lock ofQuery(MethodCallExpr create, Function<Expression, String> value) {
+        return ofQuery(create, SETTERS, value);
     }
 
     /** ネイティブのクエリでは例外になる、setLockMode で渡すロック */
     static Lock refusedByNative(MethodCallExpr create) {
-        return ofQuery(create, Set.of("setLockMode"));
+        return ofQuery(create, Set.of("setLockMode"), Expression::toString);
     }
 
     /** ネイティブのクエリに setLockMode か @Lock でロックを指定したときの注意 */
     static final String NATIVE_NOTE = "ネイティブのクエリに、setLockMode か @Lock でロックを指定しています。Hibernate では実行すると例外になるので、FOR UPDATE は付けていません。";
 
-    private static Lock ofQuery(MethodCallExpr create, Set<String> setters) {
+    private static Lock ofQuery(MethodCallExpr create, Set<String> setters, Function<Expression, String> value) {
         List<Expression> args = new ArrayList<>();
         List<Expression> hints = new ArrayList<>();
         MethodCallExpr last = create;
@@ -125,7 +134,7 @@ final class LockModes {
             if (setters.contains(next.getNameAsString())) {
                 args.addAll(next.getArguments());
             }
-            hint(next, setters, hints);
+            hint(next, setters, hints, value);
             last = next;
         }
         Node parent = last.getParentNode().orElse(null);
@@ -141,7 +150,7 @@ final class LockModes {
                 }
                 if (scope instanceof NameExpr n && n.getNameAsString().equals(variable)) {
                     if (c.getNameAsString().equals("setHint")) {
-                        hint(c, setters, hints);
+                        hint(c, setters, hints, value);
                     } else {
                         args.addAll(c.getArguments());
                     }
@@ -158,18 +167,39 @@ final class LockModes {
     private static final Pattern HINT = Pattern.compile("org\\.hibernate\\.lockMode\\b|NATIVE_LOCK_?MODE\\b");
 
     /** setHint("org.hibernate.lockMode", LockModeType.PESSIMISTIC_WRITE) で渡すロックの種類を hints に足す */
-    private static void hint(MethodCallExpr call, Set<String> setters, List<Expression> hints) {
+    private static void hint(MethodCallExpr call, Set<String> setters, List<Expression> hints, Function<Expression, String> value) {
         if (setters == SETTERS && call.getNameAsString().equals("setHint") && call.getArguments().size() == 2
-                && HINT.matcher(call.getArgument(0).toString()).find()) {
+                && names(call.getArgument(0), value)) {
             hints.add(call.getArgument(1));
         }
     }
 
+    /** ロックの種類を渡すヒントの名前か */
+    private static boolean names(Expression name, Function<Expression, String> value) {
+        return HINT.matcher(name.toString()).find() || !name.isStringLiteralExpr() && HINT.matcher(value.apply(name)).find();
+    }
+
     /** リポジトリのメソッドに書いた @QueryHints の、ロックの種類のヒント */
-    static Lock ofHints(MethodDeclaration m) {
-        return any(m.getAnnotations().stream().flatMap(a -> a.findAll(AnnotationExpr.class).stream())
+    static Lock ofHints(MethodDeclaration m, Function<Expression, String> value) {
+        return ofHints(m.getAnnotations(), value);
+    }
+
+    /** @NamedQuery(lockMode = LockModeType.PESSIMISTIC_WRITE) と、@NamedQuery と @NamedNativeQuery の hints に書いたロックの種類 */
+    static Lock ofNamed(AnnotationExpr query, Function<Expression, String> value) {
+        Lock mode = JavaMapperReader.member(query, "lockMode").map(e -> of(e, x -> "LockModeType")).orElse(Lock.NONE);
+        return mode != Lock.NONE ? mode : ofHints(List.of(query), value);
+    }
+
+    /** orm.xml の named-query の lock-mode と、hint の value に書いたロックの種類。name は hint の name で、lock-mode なら null */
+    static Lock ofXml(String name, String value) {
+        return name != null && !HINT.matcher(name).find() ? Lock.NONE
+                : of(new com.github.javaparser.ast.expr.StringLiteralExpr(value.trim()), x -> "LockModeType");
+    }
+
+    private static Lock ofHints(List<AnnotationExpr> annotations, Function<Expression, String> value) {
+        return any(annotations.stream().flatMap(a -> a.findAll(AnnotationExpr.class).stream())
                 .filter(a -> a.getName().getIdentifier().equals("QueryHint")
-                        && HINT.matcher(JavaMapperReader.member(a, "name").map(Object::toString).orElse("")).find())
+                        && JavaMapperReader.member(a, "name").filter(n -> names(n, value)).isPresent())
                 .flatMap(a -> JavaMapperReader.member(a, "value").stream()).toList(), x -> "LockModeType");
     }
 
