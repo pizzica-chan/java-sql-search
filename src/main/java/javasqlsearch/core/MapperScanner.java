@@ -298,13 +298,17 @@ public final class MapperScanner {
             reported.addAll(Leftovers.places(calls));
         }
         report.accept("読めなかった SQL が無いか確かめ中");
+        // 一覧に出す SQL のほか、分かれ道の側ごとの SQL と、引数と ${...} に呼び出し元が渡す値も、読めた SQL として照らし合わせる
+        resolved.forEach(r -> r.resolved().variants().forEach(sources.ledger()::sql));
+        variables.values().stream().flatMap(List::stream).flatMap(v -> v.sites().stream()).flatMap(s -> s.values().stream())
+                .forEach(sources.ledger()::sql);
         Leftovers.report(sources, files.java(), statements, reported, jpaEntities.names(), warnings, notes);
 
         report.accept("読み込み完了");
         return new LoadResult(root, statements, mappers.size(), javaReader.mapperFileCount() + jpaReader.fileCount() + jdbcReader.fileCount(),
                 new ArrayList<>(warnings), List.copyOf(notes), List.copyOf(files.java()), List.copyOf(xmlBeans), files.all(), unresolved,
                 library.exampleClasses().size(), files.kotlin().size(),
-                LibraryReport.libraryTypes(library, made, serviceMappers));
+                LibraryReport.libraryTypes(library, made, serviceMappers), traceVariables);
     }
 
     /**

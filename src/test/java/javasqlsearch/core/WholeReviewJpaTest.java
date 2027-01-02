@@ -329,4 +329,42 @@ class WholeReviewJpaTest {
             assertEquals(refused, s.notes().toString().contains("例外になる"), s.notes().toString());
         }
     }
+
+    /** 書き換える列の無い主なテーブルと、継承の JOINED の親に書いた @SQLUpdate */
+    @Test
+    void customUpdateOfMainTable() throws Exception {
+        write("B", """
+                @Entity @Table(name = "b_t") @SecondaryTable(name = "b_s") @SQLUpdate(sql = "update b_v set n = ? where id = ?")
+                public class B { @Id Long id; @Column(table = "b_s") String z; }
+                """);
+        write("P", """
+                @Entity @Inheritance(strategy = InheritanceType.JOINED) @Table(name = "p_t") @SQLUpdate(sql = "update p_v set m = ? where id = ?")
+                public class P { @Id Long id; String m; }
+                """);
+        write("C", "@Entity @Table(name = \"c_t\") public class C extends P { String n; }");
+        write("S", "class S { EntityManager em; StatelessSession t; void mer(B b) { em.merge(b); } void per(B b) { em.persist(b); } void upd(C c) { t.update(c); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("{mer={b_s=CRU, b_t=CR, b_v=U}, per={b_s=C, b_t=C}, upd={c_t=U, p_v=U}}", tables(r));
+        assertTrue(r.statements().stream().filter(s -> s.id().startsWith("mer")).findFirst().orElseThrow().notes().toString()
+                .contains("書き換える列の無いテーブル（b_t）"));
+    }
+
+    /** ロックの種類をヒントで渡すネイティブのクエリ */
+    @Test
+    void locksGivenAsHints() throws Exception {
+        write("R", """
+                interface R extends Repository<B, Long> {
+                  @QueryHints(@QueryHint(name = "org.hibernate.lockMode", value = "PESSIMISTIC_WRITE"))
+                  @Query(value = "select a from nc_t", nativeQuery = true) Object c(); }
+                """);
+        write("S", """
+                class S { EntityManager em;
+                  void a() { em.createNativeQuery("select a from na_t").setHint("org.hibernate.lockMode", LockModeType.PESSIMISTIC_WRITE).getResultList(); }
+                  void b() { Query q = em.createNativeQuery("select a from nb_t"); q.setHint(HibernateHints.HINT_NATIVE_LOCK_MODE, "PESSIMISTIC_WRITE"); q.getResultList(); }
+                  void d() { em.createNativeQuery("select a from nd_t").setHint("org.hibernate.timeout", 1).getResultList(); } }
+                """);
+        for (var s : MapperScanner.load(dir, null, true).statements()) {
+            assertEquals(!s.plainSql().contains("nd_t"), s.plainSql().contains("FOR UPDATE"), s.plainSql());
+        }
+    }
 }

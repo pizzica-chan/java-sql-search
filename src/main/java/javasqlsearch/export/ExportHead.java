@@ -19,7 +19,7 @@ import javasqlsearch.search.SearchQuery;
  * @param title      表の名前（SQL の一覧、CRUD 表など）
  * @param folder     読み込んだフォルダの名前。パスには利用者の名前が入ることがあるので、最後の名前だけにする
  * @param time       書き出した日時
- * @param conditions 検索の条件の名前と値
+ * @param conditions 検索の条件と、結果に影響する設定の、名前と値。既定のままの設定も入れる
  * @param notes      結果に入っていないかもしれないもの
  */
 public record ExportHead(String title, String folder, String time, Map<String, String> conditions, List<String> notes) {
@@ -35,31 +35,19 @@ public record ExportHead(String title, String folder, String time, Map<String, S
                                 Map<String, String> extra) {
         Map<String, String> conditions = new LinkedHashMap<>();
         conditions.put("検索語", text.isBlank() ? "（なし。すべての文）" : text);
-        if (!text.isBlank()) {
-            List<String> how = new ArrayList<>();
-            how.add(switch (options.mode()) {
-                case ALL -> "すべての語を含む";
-                case ANY -> "いずれかの語を含む";
-                case REGEX -> "正規表現";
-            });
-            if (options.caseSensitive()) {
-                how.add("大文字と小文字を区別");
-            }
-            if (options.wholeWord()) {
-                how.add("単語単位");
-            }
-            if (options.includeIds()) {
-                how.add("namespace、id、ファイル名も検索");
-            }
-            conditions.put("探し方", String.join("、", how));
-        }
-        if (options.types().size() < ALL_TYPES) {
-            conditions.put("文の種類", options.types().isEmpty() ? "（なし）" : String.join("、", options.types()));
-        }
-        if (!options.withoutSources().isEmpty()) {
-            conditions.put("除いた書き方", options.withoutSources().stream().map(SqlStatement.SourceGroup::label)
-                    .collect(Collectors.joining("、")));
-        }
+        conditions.put("探し方", switch (options.mode()) {
+            case ALL -> "すべての語を含む";
+            case ANY -> "いずれかの語を含む";
+            case REGEX -> "正規表現";
+        });
+        conditions.put("大文字・小文字を区別", yes(options.caseSensitive()));
+        conditions.put("単語単位", yes(options.wholeWord()));
+        conditions.put("ID・ファイル名も検索", yes(options.includeIds()));
+        conditions.put("文の種類", options.types().size() >= ALL_TYPES ? "すべて" : options.types().isEmpty() ? "なし"
+                : String.join("、", options.types()));
+        conditions.put("文の書き方", options.withoutSources().isEmpty() ? "すべて" : options.withoutSources().stream()
+                .map(SqlStatement.SourceGroup::label).collect(Collectors.joining("、")) + " を除く");
+        conditions.put("${...} の値を呼び出し元からたどる", yes(result.tracesVariables()));
         extra.forEach((name, value) -> {
             if (!value.isBlank()) {
                 conditions.put(name, value);
@@ -67,6 +55,10 @@ public record ExportHead(String title, String folder, String time, Map<String, S
         });
         return new ExportHead(title, folderName(result), DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(LocalDateTime.now()),
                 conditions, notes(result, query));
+    }
+
+    private static String yes(boolean on) {
+        return on ? "する" : "しない";
     }
 
     private static String folderName(LoadResult result) {

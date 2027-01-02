@@ -328,7 +328,8 @@ public final class SqlAnalyzer {
     /** Oracle の DUAL や DB2 の SYSIBM.SYSDUMMY1 は、FROM を書くためだけの表なので、テーブルに数えない。 */
     private static boolean isDummyTable(String name) {
         String k = key(name);
-        return k.equals("dual") || k.equals("sys.dual") || k.equals("sysibm.sysdummy1");
+        // String t = null; のあとで値を入れる変数は、はじめの null も値の 1 つとして読む
+        return k.equals("null") || k.equals("dual") || k.equals("sys.dual") || k.equals("sysibm.sysdummy1");
     }
 
     private static final Pattern FOLLOWING_PLACEHOLDER = Pattern.compile("(__MBV\\d+__)(\\s+__MBV\\d+__)+");

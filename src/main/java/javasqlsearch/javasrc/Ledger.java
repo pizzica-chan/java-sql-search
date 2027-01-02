@@ -32,7 +32,7 @@ public final class Ledger {
     private static final int MAX_PLACES = 10;
 
     /** 読んだ SQL か JPQL の、置き換える前の文字列 */
-    void sql(String text) {
+    public void sql(String text) {
         sqls.add(text);
     }
 
@@ -65,13 +65,18 @@ public final class Ledger {
      * 空白の無い短い文字列は、SQL の文ではないので控えない
      */
     void seen(Node literal, String text, JavaSources sources) {
-        if (text.length() > 8 && !literal.containsData(SEEN) && text.chars().anyMatch(c -> c <= ' ' || c == '(' || c == '*')) {
+        if (records(text) && !literal.containsData(SEEN)) {
             literal.setData(SEEN, true);
             String key = key(literal, sources);
             if (key != null) {
                 seen.add(key);
             }
         }
+    }
+
+    /** {@link #seen} で控える文字列か */
+    static boolean records(String text) {
+        return text.length() > 4 && text.chars().anyMatch(c -> c <= ' ' || c == '(' || c == '*');
     }
 
     boolean seen(Node literal, JavaSources sources) {
@@ -88,6 +93,12 @@ public final class Ledger {
     /** 警告に出した所か（実行しないと分かった所は含めない） */
     boolean warned(String place) {
         return warned.contains(place);
+    }
+
+    /** 警告に出した所のあるファイル。others は、ほかの警告に出した所 */
+    Set<String> warnedFiles(Collection<String> others) {
+        return java.util.stream.Stream.concat(warned.stream(), others.stream()).map(p -> p.substring(0, Math.max(0, p.lastIndexOf(':'))))
+                .collect(java.util.stream.Collectors.toSet());
     }
 
     Set<String> sqls() {

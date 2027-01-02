@@ -17,7 +17,7 @@ public final class SqlShape {
     public static final char GAP = '\u0001';
 
     /** 英語の文の中の from the のような語は、テーブルの名前ではない */
-    private static final String NAME = "(?!(?:the|an|this|that|these|those|your|our|their|its|each|any|here|there)\\b(?!\\.))[\\w.$#@\"`\\[\\]\\u0080-\\uFFFF" + GAP + "%{}:-]+";
+    private static final String NAME = "(?!(?:the|an|this|that|these|those|your|our|their|its|each|any|here|there|where|limit|order|group|having|union|fetch|offset)\\b(?!\\.))[\\w.$#@\"`\\[\\]\\u0080-\\uFFFF" + GAP + "%{}:-]+";
     /** 語と名前の間。引用符か括弧で囲んだ名前は、空白を入れずに続けて書ける */
     private static final String SEP = "(?:\\s+|(?=[`\"\\[" + GAP + "]))";
     private static final String FROM = "\\bfrom(?:" + SEP + "|\\s*\\()[\\s(]*" + NAME;
@@ -27,6 +27,9 @@ public final class SqlShape {
     private static final String JOIN = "(?:left|right|inner|cross|natural|full|join|straight_join)\\b";
     /** 条件の始まり（id = 、id in (、id is null） */
     private static final String CONDITION = "[\\w.$#`\"\\[\\]" + GAP + "]+\\s*(?:[=<>!]|\\b(?:in|like|is|not|between)\\b)";
+
+    /** 列に値を入れるか、値と比べる式（name = ?、u.id = :id、status in (、name = '...） */
+    private static final String VALUE = "[\\w.$#`\"\\[\\]]+\\s*(?:(?:=|<>|!=|[<>]=?)\\s*(?:\\?|:\\w|'|#\\{|" + GAP + "|\\d+\\b)|(?:not\\s+)?in\\s*\\(|(?:not\\s+)?like\\s+['?:]|is\\s+(?:not\\s+)?null\\b)[^,]*?";
 
     /** 文の始まり */
     private static final Pattern STATEMENT = Pattern.compile("(?is)^\\s*(?:/\\*.*?\\*/\\s*|--[^\\n]*\\n\\s*)*[({]*\\s*"
@@ -47,13 +50,26 @@ public final class SqlShape {
             + "|delete\\s+(?:top\\s*\\(?\\d+\\)?\\s+)?" + NAME + ALIAS + "\\s+where\\s+" + CONDITION
             + "|merge\\s+into\\s+" + NAME
             + "|merge\\s+" + NAME + ALIAS + "\\s+using\\s+[\\w(]"
-            + "|replace\\s+into\\s+" + NAME
+            + "|replace\\s+(?:(?:low_priority|delayed)\\s+)?into\\s+" + NAME
+            + "|(?:replace\\s+(?:(?:low_priority|delayed)\\s+)?|upsert\\s+into\\s+)" + NAME + "\\s*(?:\\([^()]*\\)\\s*(?:values|select\\s)|values\\s*\\(|select\\s.*?\\sfrom\\s|set\\s+" + CONDITION + ")"
             + "|truncate\\s+table\\s+" + NAME
             + "|with\\s+(?:recursive\\s+)?\\w+\\s*(?:\\([^)]*\\)\\s*)?as\\s*(?:(?:not\\s+)?materialized\\s*)?\\("
             + "|(?:\\?\\s*=\\s*)?call\\s+" + NAME + "\\s*\\("
             + "|drop\\s+(?:table|view)\\s+(?:if\\s+exists\\s+)?" + NAME + "\\s*(?:$|;)"
-            + "|(?:create|alter|drop)\\s+(?:(?:or|replace|global|local|temporary|temp|unlogged|unique|materialized|external)\\s+){0,4}(?:table|view|index|sequence)\\s+"
+            + "|(?:create|alter|drop)\\s+(?:(?:or|replace|global|local|temporary|temp|unlogged|unique|materialized|external)\\s+){0,4}(?:table|view|index|sequence)\\s+(?:concurrently\\s+)?(?:only\\s+)?"
             + "(?:if\\s+(?:not\\s+)?exists\\s+)?" + NAME + "\\s*(?:[(;" + GAP + "]|(?:as|add|drop|alter|modify|rename|change|cascade|on|engine)\\b)"
+            + "|create\\s+(?:or\\s+replace\\s+)?trigger\\s+" + NAME + "\\s+(?:before|after|instead\\s+of)\\s.*?\\son\\s+" + NAME
+            + "|drop\\s+(?:trigger|index|policy|rule)\\s+(?:if\\s+exists\\s+)?" + NAME + "\\s+on\\s+" + NAME + "\\s*(?:$|;|cascade)"
+            + "|comment\\s+on\\s+(?:table|column|view|materialized\\s+view|index|sequence)\\s+" + NAME + "\\s+is\\s+(?:'|null\\b|\\?|" + GAP + ")"
+            + "|(?:grant|revoke)\\s+(?:all|select|insert|update|delete|references|truncate|trigger|alter|index)\\b.*?\\son\\s+(?:table\\s+)?" + NAME + "\\s*(?:,.*)?\\s(?:to|from)\\s"
+            + "|copy\\s+" + NAME + "\\s*(?:\\([^()]*\\)\\s*)?(?:from|to)\\s+(?:stdin|stdout|program\\b|'|\\?|" + GAP + ")"
+            + "|refresh\\s+materialized\\s+view\\s+(?:concurrently\\s+)?" + NAME
+            + "|flashback\\s+table\\s+" + NAME + "\\s+to\\s"
+            + "|set\\s+identity_insert\\s+" + NAME + "\\s+(?:on|off)\\b"
+            + "|dbcc\\s+\\w+\\s*\\(\\s*n?'"
+            + "|pragma\\s+(?:\\w+\\.)?(?:table_info|table_xinfo|index_list|foreign_key_list|foreign_key_check)\\s*[(=]"
+            + "|handler\\s+" + NAME + "\\s+(?:open|read|close)\\b"
+            + "|values\\s*(?:row\\s*)?\\(.*\\)\\s*union\\s+(?:all\\s+)?" + SELECT
             + "|lock\\s+tables?\\s+" + NAME + "\\s+(?:in|read|write)\\b"
             + "|rename\\s+table\\s+" + NAME + "\\s+to\\s"
             + "|load\\s+data\\s.*?\\sinto\\s+table\\s+" + NAME
@@ -62,20 +78,49 @@ public final class SqlShape {
             + "|show\\s+create\\s+(?:table|view)\\s+" + NAME + ")");
     /** あとからつなぐ SQL の一部（" left join orders o on ..."、" from users where "） */
     private static final Pattern PART = Pattern.compile("(?is)^[\\s()" + GAP + "]*(?:"
-            + "(?:(?:natural|left|right|inner|full|cross|outer)\\s+|(?<=[\\s" + GAP + "]))+join\\s+(?:fetch\\s+)?" + NAME + "(?:\\s+(?:as\\s+)?\\w+)?\\s*(?:$|on\\b|using\\b|" + GAP + "|,|where\\b|(?:left|right|inner|join|cross)\\b)"
+            + "(?:(?:natural|left|right|inner|full|cross|outer)\\s+|(?<=[\\s" + GAP + "])|^(?=join\\s+" + NAME + "\\s+(?:(?:as\\s+)?\\w+\\s+)?(?:on|using)\\b))+join\\s+(?:fetch\\s+)?" + NAME + "(?:\\s+(?:as\\s+)?\\w+)?\\s*(?:$|on\\b|using\\b|" + GAP + "|,|where\\b|(?:left|right|inner|join|cross)\\b)"
             + "|from\\s+" + NAME + "(?:\\s+(?:as\\s+)?\\w+)?\\s*(?:,\\s*\\w+|where\\b|(?:left|right|inner|join|cross|natural)\\b|order\\s+by\\b|group\\s+by\\b)"
+            + "|straight_join\\s+" + NAME
+            + "|,\\s*" + NAME + "(?:\\s+(?:as\\s+)?\\w+)?\\s+where\\s+" + CONDITION
+            + "|into\\s+" + NAME + "\\s*\\([^()]*\\)\\s*(?:values|select)\\b"
+            + "|set\\s+" + VALUE + "(?:\\s*,\\s*" + VALUE + ")*\\s*(?:where\\b|,?\\s*$)"
+            + "|(?:where|and|or|having)\\s+" + VALUE
+            + "|values\\s*\\(\\s*(?:\\?|:\\w|" + GAP + ")"
+            + "|order\\s+by\\s+[\\w.]+\\s+(?:asc|desc)\\s*(?:,|$)"
+            + "|on\\s+(?:duplicate\\s+key\\s+update|conflict\\s*(?:\\(|do\\b|on\\b))"
             + "|(?:union|intersect|except|minus)\\s+(?:all\\s+)?" + SELECT + ")");
     /** 文のどこかに書いた副問い合わせ（exists (select ...)、where id in (select ...)） */
     private static final Pattern SUBQUERY = Pattern.compile("(?is)\\(\\s*" + SELECT);
+    /**
+     * 語とテーブルの名前だけの、手入れなどの文（analyze table users、desc users、truncate users）。「Check table settings」のような
+     * 文言と見分けられないので、名前が分かっているか、SQL を渡す所に書いたか、users_log のような名前のときだけ SQL とする
+     */
+    private static final Pattern COMMAND = Pattern.compile("(?is)^\\s*(?:/\\*.*?\\*/\\s*)*(?:"
+            + "(?:analy[sz]e|optimize|check|checksum|repair|flush|lock|reindex|purge|drop|truncate)\\s+(?:(?:local|no_write_to_binlog|temporary)\\s+)?(?:tables?|view|index|sequence)\\s+(?:concurrently\\s+|if\\s+exists\\s+|only\\s+)?"
+            + "|(?:create|alter)\\s+(?:sequence|synonym)\\s+(?:\\w+\\s+for\\s+)?"
+            + "|(?:analy[sz]e|vacuum)\\s+(?:(?:full|freeze|verbose|analy[sz]e)\\s+|\\([^)]*\\)\\s*)*"
+            + "|(?:desc|describe|explain|truncate|cluster|table|delete|exec|execute|lock)\\s+"
+            + "|(?:select|values)\\s+(?:nextval|currval)\\s*(?:\\(\\s*'|for\\s+)|begin\\s+(?=[\\w.]+\\s*\\())"
+            + "(" + NAME + ")(.*)$");
+    /** {@link #COMMAND} の名前の後ろに書けるもの */
+    private static final Pattern COMMAND_END = Pattern.compile("(?is)\\s*(?:\\(.*|'.*|;.*|,.*|(?:compute|estimate|extended|quick|fast|medium|cascade|restrict|restart|start|increment|in"
+            + "|read|write|partition|with|using|continue|as|minvalue|maxvalue|validate)\\b.*|@?\\w+\\s*=.*|[?:'\\d].*|)");
+    /** 「Delete Users」のような、画面の文言の書き出し。SQL は delete か DELETE と書く */
+    private static final Pattern TITLE = Pattern.compile("^\\s*[A-Z][a-z]");
+    /** users_log や "users" のように、ふつうの文言には書かない形の名前 */
+    private static final Pattern NAME_LIKE = Pattern.compile("(?s).*(?:[_$`\"\\[" + GAP + "]|\\w\\.\\w).*");
+
     /** テーブルの名前だけを続けるもの。英語の文言と見分けられないので、読めた SQL のテーブルかエンティティの名前のときだけ、SQL とする */
     private static final Pattern KNOWN = Pattern.compile("(?is)^[\\s(]*(?:(?:delete\\s+)?from|(?:left\\s+|inner\\s+)?join|insert\\s+into|update|truncate)\\s+(" + NAME
             + ")(?:\\s+(?:as\\s+)?\\w{1,3})?(?:\\s+set)?\\s*[),;]*\\s*$");
 
     /** テーブルの名前の前に書く語 */
-    private static final Pattern TABLE = Pattern.compile("(?i)(?:\\b(?:from|join|into|update|table|insert|using|overwrite)[\\s(]+(?:only\\s+|if\\s+(?:not\\s+)?exists\\s+)?"
-            + "|^\\s*delete\\s+(?=\\S+\\s+where\\b))(" + NAME + ")");
+    private static final Pattern TABLE = Pattern.compile("(?i)(?:\\b(?:from|join|into|references|(?<!\\bkey )update|tables?|insert|using|overwrite|view|sequence|straight_join)[\\s(]+(?:only\\s+|low_priority\\s+|concurrently\\s+|if\\s+(?:not\\s+)?exists\\s+)?"
+            + "|^\\s*(?:delete\\s+(?=\\S+\\s*(?:$|;|\\s(?:\\w+\\s+)?where\\b))|(?:desc|describe|explain|truncate|cluster|replace|copy|handler|merge|exec|execute|call|(?:analy[sz]e|vacuum)(?:\\s+(?:full|freeze|verbose|analy[sz]e))*)\\s+)"
+            + "|^[\\s{?=]*call\\s+|^\\s*,\\s*|\\bidentity_insert\\s+|\\bdbcc\\s+\\w+\\s*\\(\\s*n?'|\\btable_x?info\\s*[(=]\\s*'?|\\bcomment\\s+on\\s+column\\s+"
+            + "|^\\s*(?:grant|revoke|create|drop)\\b.*?\\son\\s+(?:table\\s+)?)(" + NAME + ")");
     /** {@link #TABLE} の後ろに来る、テーブルの名前ではない語 */
-    private static final Set<String> WORDS = Set.of("select", "into", "ignore", "only", "table", "if", "overwrite", "low_priority",
+    private static final Set<String> WORDS = Set.of("select", "from", "into", "ignore", "only", "table", "if", "overwrite", "low_priority",
             "high_priority", "delayed", "set", "values", "lateral", "unnest", "dual", "top", "where", "fetch", "exists", "not", "with");
 
     private SqlShape() {
@@ -86,9 +131,15 @@ public final class SqlShape {
      *
      * @param sql   文字列。文字列ではない所は {@link #GAP} にしたもの
      * @param known 読めた SQL のテーブルの名前（小文字）と、エンティティの名前
+     * @param given SQL を渡す名前のメソッドか変数に書いた文字列か
      */
-    public static boolean matches(String sql, Set<String> known) {
+    public static boolean matches(String sql, Set<String> known, boolean given) {
         if (STATEMENT.matcher(sql).find() || PART.matcher(sql).find() || SUBQUERY.matcher(sql).find()) {
+            return true;
+        }
+        Matcher command = COMMAND.matcher(sql);
+        if (command.find() && COMMAND_END.matcher(command.group(2)).matches()
+                && (given || NAME_LIKE.matcher(command.group(1)).matches() || !TITLE.matcher(sql).find() && known.contains(simple(command.group(1)).toLowerCase(Locale.ROOT)))) {
             return true;
         }
         Matcher m = KNOWN.matcher(sql);
@@ -97,10 +148,14 @@ public final class SqlShape {
         }
         String first = sql.strip().toLowerCase(Locale.ROOT);
         String name = m.group(1);
-        String simple = name.substring(name.lastIndexOf('.') + 1);
+        String simple = simple(name);
         // 「Update user」「Truncate log」のような画面の文言は多いので、SET まで書いたものだけにする
         boolean verb = first.startsWith("update") || first.startsWith("truncate");
-        return (known.contains(simple) || known.contains(simple.toLowerCase(Locale.ROOT))) && (!verb || first.endsWith("set"));
+        return (given || NAME_LIKE.matcher(name).matches() || known.contains(simple) || known.contains(simple.toLowerCase(Locale.ROOT))) && (!verb || first.endsWith("set"));
+    }
+
+    private static String simple(String name) {
+        return name.substring(name.lastIndexOf('.') + 1);
     }
 
     /** 文の始まりから書いた文字列か。違えば、ほかの文字列につなぐ一部 */

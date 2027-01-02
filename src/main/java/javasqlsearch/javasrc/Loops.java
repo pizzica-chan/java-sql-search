@@ -86,6 +86,11 @@ final class Loops {
         return active.stream().anyMatch(a -> a.count() > 0 && Declarations.contains(a.node(), n) && Declarations.contains(a.node(), use));
     }
 
+    /** ループ loop を、分かっている要素の数だけ繰り返して読んでいるか */
+    boolean exact(Node loop) {
+        return active.stream().anyMatch(a -> a.node() == loop && a.exact());
+    }
+
     static boolean repeats(Node n) {
         return n instanceof com.github.javaparser.ast.stmt.ForStmt || n instanceof com.github.javaparser.ast.stmt.ForEachStmt
                 || n instanceof com.github.javaparser.ast.stmt.WhileStmt || n instanceof com.github.javaparser.ast.stmt.DoStmt

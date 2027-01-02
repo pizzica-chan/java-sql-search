@@ -1890,3 +1890,30 @@
   - 出力
     - SQL に絵文字の半分だけの文字（対にならないサロゲート）があると、`--out` が例外で終わっていた。書けないファイルを指定したときも、理由を表示する
 - 変わったこと: ThingsBoard の `queryForList("EXPLAIN " + sql)` は、テーブルが `${sql}` の文にせず、値の分からない SQL の警告に出す。Fineract の 2 つの文で減ったテーブル（`m_loan` など）は、switch のほかの case の値が混じっていたもの
+
+## 2027-01-03 テーブルの名前の組み合わせと、照らし合わせの残り（e8210b5 のあと）
+
+- 観点: 外部の再検証（e8210b5）で残った項目と、その形を変えたもの。利用者の依頼で、出力するファイルに書く設定と、条件を組み立てる画面の文言も直した。Hibernate の動きは 6.6.4 のソースで確かめた
+- 範囲: `ExprEvaluator`、`HeldValues`、`Overloads`、`FieldValues`、`TableExtractor`、`SqlShape`、`Leftovers`、`LooseCalls`、`PassedSql`、`JpaEntities`、`SpringDataMethods`、`LockModes`、`ExportHead`。実際のプロジェクトは前回と同じ 12 個。画面の表示はブラウザーでは確かめていない
+- モデル: Claude（エフォート: 不明）
+- 結果: 次のものを直した（`LeftoversTest`、`WholeReviewTest`、`WholeReviewJpaTest`、`StatementExportTest`）
+  - 値の読み方
+    - enum の定数と Map の値をテーブルの名前の組み合わせに入れていなかった。`"n" + kind.suffix + (x ? "_1" : "_2")` は対角の 2 つだけを出し、注意には「すべてのテーブルと列を解析に含めています」と書いていた
+    - `suffix(a) + suffix(b)` のように、同じメソッドを違う引数で 2 回呼ぶと、2 回とも同じ側だけを読んでいた
+    - 側が 3 つ以上ある分かれ道で、はじめの 2 つの側が同じ名前だと、テーブルの名前を変える分かれ道とみなしていなかった
+    - ループの中で名前を足し続けるときに、2 回目から後ろの名前が無いことを注意に出していなかった
+    - 次の 3 つは、実際のプロジェクトとの比較で 1 つの文のテーブルが減ったので調べて見つけた。可変長の引数を取るコンストラクターで値を入れる enum の定数は読めないか、`this(...)` で別のコンストラクターの値になっていた。`import static java.lang.String.format` で取り込んだ `format` を読んでいなかった。構文解析できない `CREATE TABLE` からは、作るテーブルも `REFERENCES` のテーブルも推定していなかった。直したあとの ThingsBoard では、テーブルの名前を enum に書いた 7 つの文が新しく出た
+  - 照らし合わせの警告
+    - `analyze table`、`desc`、`TABLE` の無い `truncate`、`INTO` の無い `replace`、`grant`、`copy`、`vacuum`、`comment on`、トリガーなどの文と、`" and status = ?"`、`" set a = ?"`、`" order by a desc"` のような一部を数えていなかった
+    - `sb.append("delete ").append("from users")` や `String.join(" ", "delete", "from users")` のように、どの 1 つも SQL の形をしていない文字列をつなぐものを数えていなかった
+    - 変数か定数に入れた行と、渡した行が違うと、同じ SQL が 2 つの警告に出ていた
+    - 分かれ道の側ごとの SQL と、呼び出し元が渡す値は照らし合わせに使っていなかったので、読めているのに警告に出るものがあった
+    - 型の書いてある相手の `query(sql)`、ライブラリを継承した自分の型、`Db.builder().query(sql)` は、何も出なかった。検索、URL、スクリプトを受け取る型と分かる名前のときだけ除く
+  - 呼び出し元と JPA
+    - `(f ? p : q).run(sql)` の `q` が、渡した SQL を使わずに自分の SQL を実行するクラスの型だと、その文の呼び出し元に入らなかった
+    - 書き換える列の無いテーブルの `@SQLUpdate` はどこにも出なかった。Hibernate 6.6 は実行しないので、文に入れたうえで、実行しないことがあると注意に書く。継承の JOINED の親に書いた `@SQLInsert` と `@SQLUpdate` を、子を保存するときに使っていなかった
+    - `setHint("org.hibernate.lockMode", ...)` と `@QueryHint` で渡すロックを読んでいなかった
+  - 出力と画面
+    - HTML、Markdown、JSON の先頭に、探し方、大文字と小文字、単語単位、文の種類と書き方、`${...}` の値をたどるか、並び順を、既定のままでも書く
+    - 条件を組み立てる画面の入力欄から、「空欄なら、どれかのテーブル」などの説明を除き、例だけにした
+- 直さないもの: `listen` と `notify` のチャンネルの名前、`attach partition` だけの文字列（前に `alter table` を書いたものは読む）

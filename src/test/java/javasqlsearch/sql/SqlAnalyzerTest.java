@@ -504,6 +504,16 @@ class SqlAnalyzerTest {
         assertEquals(EnumSet.of(Clause.SELECT), arr.columns().get("t.arr"));
     }
 
+    /** 構文解析できない CREATE TABLE の、作るテーブルと、外部キーで参照するテーブル */
+    @Test
+    void createTableThatCannotBeParsed() {
+        SqlAnalysis a = analyze("CREATE TABLE IF NOT EXISTS t2 (id INT, , KEY k (id)), FOREIGN KEY (b) REFERENCES t (id)) ENGINE= ;;x", "UPDATE");
+        assertFalse(a.parsed());
+        assertEquals("{t2=[C], t=[R]}", a.tables().toString());
+        assertEquals("{log_${ym}=[C], ${p}_user=[R]}", analyze("CREATE TABLE log_${ym} (id INT, , KEY k (id)), FOREIGN KEY (b) "
+                + "REFERENCES ${p}_user (id)) ;;x", "UPDATE").tables().toString());
+    }
+
     @Test
     void tablesCreatedBySelectIntoAndCreateTable() {
         assertEquals("{new_t=[C], t=[R]}", analyze("SELECT * INTO new_t FROM t WHERE f = 1", "SELECT").tables().toString());

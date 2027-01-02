@@ -360,12 +360,19 @@ final class PassedSql {
         Set<Runner> out = new java.util.LinkedHashSet<>();
         boolean unsure = false;
         boolean same = true;
+        List<Expression> unrelated = new ArrayList<>();
         for (Expression side : sides) {
             int others = ignoring.size();
             List<Runner> found = calledOn(call, side, candidates);
             unsure |= found == null;
             same &= out.isEmpty() && side == sides.get(0) || found != null && out.equals(new HashSet<>(found)) && others == ignoring.size();
             out.addAll(found == null ? List.of() : found);
+            if (found != null && found.isEmpty()) {
+                unrelated.add(side);
+            }
+        }
+        if (!out.isEmpty()) {
+            unrelated.forEach(side -> ignoreOwn(call, side));
         }
         if (same) {
             return List.copyOf(out);
@@ -374,8 +381,30 @@ final class PassedSql {
         return out.isEmpty() && unsure ? null : out.stream().map(Runner::asMaybe).distinct().toList();
     }
 
-    /** 候補のうち、式 scope の値を相手に call で呼ぶもの。呼ぶ相手の型が分からなければ null */
-    private List<Runner> calledOn(MethodCallExpr call, Expression scope, List<Runner> candidates) {
+    /** 渡した SQL を実行するメソッドの無い型の scope で call を呼んだときに動くメソッドを、{@link #ignoring} に足す */
+    private void ignoreOwn(MethodCallExpr call, Expression scope) {
+        String full = projectType(call, scope);
+        for (String t : full == null ? List.<String>of() : members.lineage(full)) {
+            JavaSources.TypeLocation at = type(t).orElse(null);
+            List<MethodDeclaration> own = at == null ? List.of() : Overrides.methods(at.type(), call.getNameAsString(),
+                    call.getArguments().size());
+            for (MethodDeclaration m : own) {
+                if (m.getBody().isPresent()) {
+                    ignoring.putIfAbsent(where(m), true);
+                }
+                if (Overrides.overridable(m) && !(scope instanceof ObjectCreationExpr)) {
+                    Overrides.find(sources, at.file(), t, m).stream().filter(o -> members.lineage(o.body()).contains(full))
+                            .forEach(o -> ignoring.putIfAbsent(where(o.method()), true));
+                }
+            }
+            if (!own.isEmpty()) {
+                return;
+            }
+        }
+    }
+
+    /** 式 scope の型のうち、読み込んだフォルダのもの。無ければ null */
+    private String projectType(MethodCallExpr call, Expression scope) {
         String type = declarations.receiverTypeName(scope);
         String full = type == null || type.isEmpty() ? null : members.projectType(call, type.replaceAll("<.*", ""));
         String written = full == null ? declarations.expressionTypeName(scope) : null;
@@ -388,7 +417,14 @@ final class PassedSql {
             // SqlUtils.find(...) のように、型の名前で呼ぶ static メソッド
             full = members.projectType(call, scope.toString());
         }
+        return full;
+    }
+
+    /** 候補のうち、式 scope の値を相手に call で呼ぶもの。呼ぶ相手の型が分からなければ null */
+    private List<Runner> calledOn(MethodCallExpr call, Expression scope, List<Runner> candidates) {
+        String full = projectType(call, scope);
         if (full == null) {
+            String type = declarations.receiverTypeName(scope);
             return type == null || type.isEmpty() || type.equals(Declarations.VAR_UNKNOWN) ? null : List.of();
         }
         List<Runner> own = nearest(call, candidates, members.lineage(full));

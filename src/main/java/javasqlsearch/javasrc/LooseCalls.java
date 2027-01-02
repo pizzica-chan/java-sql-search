@@ -37,7 +37,11 @@ final class LooseCalls {
             + "|(?:^|[^a-z])(?:db|em|dao|conn(?:ection)?)(?![a-z])|(?-i:[a-z](?:Db|DB|Dao|DAO|Conn|Connection)(?![a-z]))");
 
     /** SQL ではない文字列を入れた変数の名前（RestTemplate.execute(url, ...) など） */
-    private static final Pattern NOT_SQL = Pattern.compile("(?i)ur[il]$|^(?:path|endpoint|host|key|topic|script|command|cmd)$");
+    private static final Pattern NOT_SQL = Pattern.compile("(?i)ur[il]$|^(?:path|endpoint|host|key|topic|script|command|cmd|code|expression|expr|keyword|text|message)$");
+
+    /** SQL ではない文字列を受け取る型と変数の名前 */
+    private static final Pattern NOT_DATABASE = Pattern.compile("(?i)solr|lucene|elastic|opensearch|search|vector|ur[il]|http|rest|web|graphql|prometheus"
+            + "|influx|ldap|dns|redis|request|\\breq\\b|script|evaluator|expression|parser|shell|ssh|process|command|executor|template|digest|cache|mongo|neo4j|cypher|xpath|json");
 
     /** SQL ではない文字列の始まり（"port="、"id:"、"http://"） */
     private static final Pattern NOT_SQL_START = Pattern.compile("^(?:[\\w.-]+[=:&]|[/?#&])(?!\\*)");
@@ -88,9 +92,7 @@ final class LooseCalls {
             receiver = scope.toString();
         }
         if (receiver == null || receiver.isEmpty() || receiver.equals(Declarations.VAR_UNKNOWN)) {
-            // SearchRequest.builder().query(text) は、検索などの条件を組み立てるライブラリに多い
-            return named || known && !(call.getNameAsString().equals("query")
-                    && !scope.findAll(MethodCallExpr.class, m -> m.getNameAsString().matches("builder|newBuilder")).isEmpty());
+            return named || known && !otherLanguage(scope.toString(), sql);
         }
         String simple = receiver.replaceAll("<.*", "");
         String own = members.projectType(call, simple);
@@ -99,14 +101,19 @@ final class LooseCalls {
             List<String> lineage = members.lineage(own);
             return lineage.stream().noneMatch(t -> members.declares(t, call.getNameAsString(), call.getArguments().size()))
                     && lineage.stream().anyMatch(t -> !members.isProjectType(t) && !t.startsWith("java."))
-                    && (named || lineage.stream().anyMatch(t -> RECEIVER.matcher(t.substring(t.lastIndexOf('.') + 1)).find()));
+                    && (named || known && lineage.stream().noneMatch(t -> otherLanguage(t, sql))
+                            || lineage.stream().anyMatch(t -> RECEIVER.matcher(t.substring(t.lastIndexOf('.') + 1)).find()));
         }
         if (ofJdk(call, simple)) {
             return false;
         }
-        // Solr の query のように、SQL ではない文字列を渡す query は多い
-        return named || known && !call.getNameAsString().equals("query") && !NOT_SQL.matcher(name(sql)).find()
+        return named || known && !otherLanguage(scope + " " + simple, sql)
                 || RECEIVER.matcher(name(scope)).find() || RECEIVER.matcher(simple.substring(simple.lastIndexOf('.') + 1)).find();
+    }
+
+    /** 相手 receiver か、渡す値の名前から、SQL ではない文字列（検索の言葉、URL、スクリプト、計算式など）を渡すと分かるか */
+    private static boolean otherLanguage(String receiver, Expression value) {
+        return NOT_DATABASE.matcher(receiver).find() && !RECEIVER.matcher(receiver).find() || NOT_SQL.matcher(name(value)).find();
     }
 
     /** 必ず文字列を返す、String と StringBuilder などのメソッドの呼び出しか */

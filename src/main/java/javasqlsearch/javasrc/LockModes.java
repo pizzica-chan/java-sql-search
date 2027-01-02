@@ -4,6 +4,7 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.CallableDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
+import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.MethodCallExpr;
@@ -118,11 +119,13 @@ final class LockModes {
 
     private static Lock ofQuery(MethodCallExpr create, Set<String> setters) {
         List<Expression> args = new ArrayList<>();
+        List<Expression> hints = new ArrayList<>();
         MethodCallExpr last = create;
         for (MethodCallExpr next = chained(create); next != null; next = chained(next)) {
             if (setters.contains(next.getNameAsString())) {
                 args.addAll(next.getArguments());
             }
+            hint(next, setters, hints);
             last = next;
         }
         Node parent = last.getParentNode().orElse(null);
@@ -130,19 +133,44 @@ final class LockModes {
                 : parent instanceof AssignExpr a && a.getTarget() instanceof NameExpr n ? n.getNameAsString() : null;
         Node method = create.findAncestor(CallableDeclaration.class).orElse(null);
         if (variable != null && method != null) {
-            for (MethodCallExpr c : method.findAll(MethodCallExpr.class, c -> setters.contains(c.getNameAsString()))) {
+            for (MethodCallExpr c : method.findAll(MethodCallExpr.class, c -> setters.contains(c.getNameAsString())
+                    || c.getNameAsString().equals("setHint"))) {
                 Expression scope = c.getScope().orElse(null);
                 while (scope instanceof MethodCallExpr inner) {
                     scope = inner.getScope().orElse(null);
                 }
                 if (scope instanceof NameExpr n && n.getNameAsString().equals(variable)) {
-                    args.addAll(c.getArguments());
+                    if (c.getNameAsString().equals("setHint")) {
+                        hint(c, setters, hints);
+                    } else {
+                        args.addAll(c.getArguments());
+                    }
                 }
             }
         }
         // setLockMode("u", LockMode.PESSIMISTIC_WRITE) の 1 つ目は、クエリの別名
         args.removeIf(Expression::isStringLiteralExpr);
+        args.addAll(hints);
         return any(args, a -> "LockModeType");
+    }
+
+    /** ロックの種類を渡すヒントの名前（org.hibernate.lockMode、org.hibernate.lockMode.別名と、その定数） */
+    private static final Pattern HINT = Pattern.compile("org\\.hibernate\\.lockMode\\b|NATIVE_LOCK_?MODE\\b");
+
+    /** setHint("org.hibernate.lockMode", LockModeType.PESSIMISTIC_WRITE) で渡すロックの種類を hints に足す */
+    private static void hint(MethodCallExpr call, Set<String> setters, List<Expression> hints) {
+        if (setters == SETTERS && call.getNameAsString().equals("setHint") && call.getArguments().size() == 2
+                && HINT.matcher(call.getArgument(0).toString()).find()) {
+            hints.add(call.getArgument(1));
+        }
+    }
+
+    /** リポジトリのメソッドに書いた @QueryHints の、ロックの種類のヒント */
+    static Lock ofHints(MethodDeclaration m) {
+        return any(m.getAnnotations().stream().flatMap(a -> a.findAll(AnnotationExpr.class).stream())
+                .filter(a -> a.getName().getIdentifier().equals("QueryHint")
+                        && HINT.matcher(JavaMapperReader.member(a, "name").map(Object::toString).orElse("")).find())
+                .flatMap(a -> JavaMapperReader.member(a, "value").stream()).toList(), x -> "LockModeType");
     }
 
     /** リポジトリのメソッドに書いた @Lock */

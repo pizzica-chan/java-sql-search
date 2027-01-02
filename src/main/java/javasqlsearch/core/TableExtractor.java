@@ -10,15 +10,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * SQL からテーブル名を推定する。FROM / JOIN / INTO / UPDATE / ALTER TABLE / DROP TABLE / TRUNCATE の直後の名前を拾うだけの簡易な処理なので、
+ * SQL からテーブル名を推定する。FROM / JOIN / INTO / UPDATE / REFERENCES / CREATE TABLE / ALTER TABLE / DROP TABLE / TRUNCATE の直後の名前を拾うだけの簡易な処理なので、
  * サブクエリの中や、方言による特殊な書き方では、拾い漏れや誤りがある。
  */
 public final class TableExtractor {
 
-    private static final String PART = "(?:\\$\\{[^}]+\\}|\"[^\"]+\"|\\[[^\\]]+\\]|`[^`]+`|[\\p{L}_][\\p{L}\\p{N}_$#]*)";
+    private static final String PART = "(?:\"[^\"]+\"|\\[[^\\]]+\\]|`[^`]+`|(?:\\$\\{[^}]+\\}|[\\p{L}_])(?:\\$\\{[^}]+\\}|[\\p{L}\\p{N}_$#])*)";
     private static final String NAME = PART + "(?:\\." + PART + ")*";
     private static final Pattern KEYWORD = Pattern.compile(
-            "(?i)(?<![\\p{L}\\p{N}_])(FROM|JOIN|INTO|UPDATE)\\s+(" + NAME + ")");
+            "(?i)(?<![\\p{L}\\p{N}_])(FROM|JOIN|INTO|UPDATE|REFERENCES)\\s+(" + NAME + ")");
     private static final Pattern FROM_LIST_END = Pattern.compile(
             "(?i)(?<![\\p{L}\\p{N}_])(WHERE|GROUP|ORDER|HAVING|UNION|INTERSECT|EXCEPT|MINUS|LIMIT|OFFSET|FETCH"
                     + "|JOIN|INNER|LEFT|RIGHT|FULL|CROSS|NATURAL|ON|USING|WINDOW|FOR|CONNECT|START|SET|VALUES"
@@ -27,7 +27,7 @@ public final class TableExtractor {
     private static final Set<String> NOT_TABLES = Set.of(
             "SELECT", "WITH", "LATERAL", "TABLE", "ONLY", "UNNEST", "DUAL", "NULL",
             // 構文解析できない SQL の FROM の直後に、別の文や句が続くことがある（FROM delete from a）
-            "INSERT", "UPDATE", "DELETE", "FROM", "INTO", "JOIN", "WHERE", "OUTFILE", "DUMPFILE");
+            "INSERT", "UPDATE", "DELETE", "ON", "FROM", "INTO", "JOIN", "WHERE", "OUTFILE", "DUMPFILE");
 
     private TableExtractor() {
     }
@@ -35,6 +35,7 @@ public final class TableExtractor {
     public static String extract(String sql) {
         sql = maskCommentsAndStrings(sql);
         Map<String, String> found = new LinkedHashMap<>();
+        CREATE_TABLE.matcher(sql).results().forEach(r -> add(found, r.group(1)));
         Matcher m = KEYWORD.matcher(sql);
         while (m.find()) {
             if (notTableUpdate(sql, m)) {
@@ -64,7 +65,7 @@ public final class TableExtractor {
 
     /**
      * テーブルの名前（大文字にしたもの）ごとに、直前の語から推定した書き込みの操作。INTO の直後は「C」（MERGE INTO は「CU」）、
-     * UPDATE と ALTER TABLE の直後は「U」、DELETE FROM の直後は「D」。書き込まないテーブルは含まない
+     * CREATE TABLE の直後も「C」、UPDATE と ALTER TABLE の直後は「U」、DELETE FROM の直後は「D」。書き込まないテーブルは含まない
      */
     public static Map<String, String> writeTargets(String sql) {
         sql = maskCommentsAndStrings(sql);
@@ -89,10 +90,16 @@ public final class TableExtractor {
         for (String name : droppedTables(sql)) {
             out.merge(name.toUpperCase(Locale.ROOT), "D", (a, b) -> a.contains(b) ? a : a + b);
         }
+        CREATE_TABLE.matcher(sql).results().forEach(r -> out.merge(r.group(1).toUpperCase(Locale.ROOT), "C",
+                (a, b) -> a.contains(b) ? a : a + b));
         ALTER_TABLE.matcher(sql).results().forEach(r -> out.merge(r.group(1).toUpperCase(Locale.ROOT), "U",
                 (a, b) -> a.contains(b) ? a : a + b));
         return out;
     }
+
+    /** CREATE TABLE a で作るテーブル */
+    private static final Pattern CREATE_TABLE = Pattern.compile("(?i)(?<![\\p{L}\\p{N}_])CREATE\\s+(?:GLOBAL\\s+|LOCAL\\s+|TEMP(?:ORARY)?\\s+"
+            + "|UNLOGGED\\s+)*TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(" + NAME + ")");
 
     /** ALTER TABLE a で定義を変えるテーブル */
     private static final Pattern ALTER_TABLE = Pattern.compile(

@@ -9,11 +9,13 @@ import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
+import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
@@ -218,11 +220,37 @@ public final class JavaSources {
      */
     private ParseResult<CompilationUnit> parseText(String text) {
         try {
-            return parseSource(text);
+            ParseResult<CompilationUnit> r = parseSource(text);
+            r.getResult().ifPresent(JavaSources::spellOutString);
+            return r;
         } catch (RuntimeException | StackOverflowError | AssertionError e) {
             // 構文解析器が例外を投げるファイルも、読めないファイルとして警告に出す
             String message = e instanceof StackOverflowError ? "式やブロックの入れ子が深すぎます" : e.toString();
             return new ParseResult<>(null, List.of(new com.github.javaparser.Problem(message, null, e)), null);
+        }
+    }
+
+    /**
+     * import static java.lang.String.format; で取り込んだ format("...", a) を、String.format("...", a) に直す。
+     * String のメソッドは、どの処理も String と書いた呼び出しとして読む
+     */
+    private static void spellOutString(CompilationUnit unit) {
+        Imports imports = Imports.of(unit);
+        boolean all = imports.staticStars().contains("java.lang.String");
+        if (!all && imports.staticSingles().stream().noneMatch(i -> i.startsWith("java.lang.String."))) {
+            return;
+        }
+        for (MethodCallExpr m : unit.findAll(MethodCallExpr.class, c -> c.getScope().isEmpty())) {
+            String name = m.getNameAsString();
+            // 同じ名前の自分のメソッドがあれば、そちらを呼ぶ
+            if ((all || imports.staticSingles().contains("java.lang.String." + name))
+                    && Set.of("format", "join", "valueOf", "copyValueOf").contains(name)
+                    && unit.findFirst(MethodDeclaration.class, d -> d.getNameAsString().equals(name)).isEmpty()) {
+                NameExpr string = new NameExpr("String");
+                m.getName().getRange().ifPresent(string::setRange);
+                string.getName().setRange(string.getRange().orElse(null));
+                m.setScope(string);
+            }
         }
     }
 

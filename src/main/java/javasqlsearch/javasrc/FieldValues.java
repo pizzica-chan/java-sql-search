@@ -17,6 +17,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NullLiteralExpr;
+import com.github.javaparser.ast.expr.NameExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.SuperExpr;
@@ -461,7 +462,7 @@ final class FieldValues {
         ExplicitConstructorInvocationStmt call = invocation(step.constructor());
         String out = null;
         if (call != null && call.isThis() && depth < 5) {
-            ConstructorDeclaration other = first(matching(owner, call.getArguments()));
+            ConstructorDeclaration other = first(matching(owner, call.getArguments(), step.constructor()));
             if (other != null) {
                 out = run(name, chain, owner, new Step(other, bind(other, arguments(call, owner, step))), value, depth + 1);
             }
@@ -620,7 +621,7 @@ final class FieldValues {
         List<String> passed = self != null && self.arguments() != null && self.type().type() == first.type()
                 ? self.arguments().get() : null;
         List<ConstructorDeclaration> possible = passed != null
-                ? matching(first, self.written())
+                ? matching(first, self.written(), null)
                 : all.stream().filter(c -> !c.isPrivate() || all.size() == 1 || !delegated(c, all)).toList();
         if (passed == null && self == null && possible.stream().anyMatch(FieldValues::receivesText)) {
             // どこで作ったか分からなければ、読み込んだフォルダの new Task("select ...") で渡す値を使う
@@ -633,7 +634,7 @@ final class FieldValues {
                     evaluator.markSkipped();
                 }
                 if (side < made.size()) {
-                    possible = matching(first, made.get(side).getArguments());
+                    possible = matching(first, made.get(side).getArguments(), null);
                     passed = created(made.get(side));
                 }
             }
@@ -659,11 +660,11 @@ final class FieldValues {
                     written = call.getArguments();
                     break;
                 }
-                ConstructorDeclaration other = first(matching(chain.get(i - 1), call.getArguments()));
+                ConstructorDeclaration other = first(matching(chain.get(i - 1), call.getArguments(), from.constructor()));
                 from = other == null ? null : new Step(other, bind(other, args));
                 args = List.of();
             }
-            ConstructorDeclaration parent = first(matching(chain.get(i), written));
+            ConstructorDeclaration parent = first(matching(chain.get(i), written, null));
             step = parent == null ? null : new Step(parent, bind(parent, args));
             out.add(step);
         }
@@ -732,11 +733,18 @@ final class FieldValues {
                 && s.getArguments().size() == c.getParameters().size());
     }
 
-    /** args を渡して呼ぶコンストラクター。引数の型で決まらなければ、2 つ以上になる */
-    private static List<ConstructorDeclaration> matching(JavaSources.TypeLocation type, List<Expression> args) {
-        List<ConstructorDeclaration> same = type.type().getConstructors().stream()
-                .filter(c -> c.getParameters().size() == args.size()).toList();
-        return same.size() < 2 ? same : Overloads.choose(same, MemberTypes::parameterTypes, new Declarations().argumentTypes(args));
+    /** args を渡して呼ぶコンストラクター。from は、this(...) で呼ぶ側のコンストラクター（無ければ null）。引数の型で決まらなければ、2 つ以上になる */
+    private List<ConstructorDeclaration> matching(JavaSources.TypeLocation type, List<Expression> args, ConstructorDeclaration from) {
+        Declarations declarations = new Declarations();
+        declarations.withInheritedFields(sources.members());
+        List<String> types = new ArrayList<>(declarations.argumentTypes(args));
+        for (int i = 0; i < types.size(); i++) {
+            // static import した enum の定数とフィールド
+            if (types.get(i) == null && args.get(i) instanceof NameExpr n && declarations.importedField(n, n.getNameAsString()) != null) {
+                types.set(i, MemberTypes.simpleName(declarations.importedField(n, n.getNameAsString())));
+            }
+        }
+        return Overloads.constructors(type.type(), types, from);
     }
 
     private static ConstructorDeclaration first(List<ConstructorDeclaration> found) {

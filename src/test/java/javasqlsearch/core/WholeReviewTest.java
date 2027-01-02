@@ -289,4 +289,92 @@ class WholeReviewTest {
             assertEquals("[S.a, S.b]", s.callers().stream().map(c -> c.method()).toList().toString(), s.fullId());
         }
     }
+
+    /** enum の定数と Map の値で決まる名前も、ほかの分かれ道と組み合わせる。同じ変数から取り出す値は、同じ組にする */
+    @Test
+    void namesDecidedByConstantsAndMaps() throws Exception {
+        String k = "class S { JdbcTemplate j; enum K { A(\"_a\", \"ca\"), B(\"_b\", \"cb\"); final String s, c; K(String s, String c) { this.s = s; this.c = c; } } ";
+        assertEquals("[n_a_1 n_a_2 n_b_1 n_b_2]", tablesOf(k + "void a(K k, int x) { j.update(\"delete from n\" + k.s + (x > 1 ? \"_1\" : \"_2\")); } }"));
+        assertEquals("[n_a_a n_a_b n_b_a n_b_b]", tablesOf(k + "void a(K k, K m) { j.update(\"delete from n\" + k.s + m.s); } }"));
+        assertEquals("[n_a_c n_a_d n_b_c n_b_d]", tablesOf(k + "String f = \"_c\"; void u() { f = \"_d\"; } void a(K k) { j.update(\"delete from n\" + k.s + f); } }"));
+        assertEquals("[n_a_1 n_a_2 n_b_1 n_b_2]", tablesOf("class S { JdbcTemplate j; static final Map<String, String> M = Map.of(\"a\", \"_a\", \"b\", \"_b\"); "
+                + "void a(String k, int x) { j.update(\"delete from n\" + M.get(k) + (x > 1 ? \"_1\" : \"_2\")); } }"));
+        write("S.java", "package a; " + k.replace("JdbcTemplate", "org.springframework.jdbc.core.JdbcTemplate")
+                + "void a(K k) { j.update(\"delete from n\" + k.s + \" where \" + k.c + \" = 1\"); } }");
+        LoadResult r = MapperScanner.load(dir, n -> { });
+        assertEquals("n_a.ca n_b.cb", columns(r, r.statements().get(0).id()));
+    }
+
+    /** 同じメソッドを違う引数で 2 回呼ぶときは、回ごとに違う側を通れる。同じ引数なら同じ側 */
+    @Test
+    void sameMethodCalledWithOtherArguments() throws Exception {
+        String f = "class S { JdbcTemplate j; String f(int x) { return x > 1 ? \"_a\" : \"_b\"; } ";
+        assertEquals("[n_a_a n_a_b n_b_a n_b_b]", tablesOf(f + "void a(int x, int y) { j.update(\"delete from n\" + f(x) + f(y)); } }"));
+        assertEquals("[n_a_a n_b_b]", tablesOf(f + "void a(int x) { j.update(\"delete from n\" + f(x) + f(x)); } }"));
+    }
+
+    /** ループの中で名前を足し続けるとき、2 回目から後ろの名前が無いことを注意に出す */
+    @Test
+    void notesNamesGrownInLoops() throws Exception {
+        for (String body : List.of("for (int i = 0; i < x; i++) { t += \"_x\"; j.update(\"delete from \" + t); }",
+                "while (x-- > 0) { j.update(\"delete from \" + t); t = t + \"_x\"; }")) {
+            write("S.java", "package a; class S { org.springframework.jdbc.core.JdbcTemplate j; void a(int x) { String t = \"n\"; " + body + " } }");
+            String notes = MapperScanner.load(dir, n -> { }).statements().get(0).notes().toString();
+            assertTrue(notes.contains("2 回目から後ろでできるテーブルと列は入っていないことがあります") && !notes.contains("すべてのテーブルと列"), notes);
+        }
+        for (String body : List.of("for (int i = 0; i < x; i++) { String u = \"n\"; u += \"_x\"; j.update(\"delete from \" + u); }",
+                "for (String s : java.util.List.of(\"_a\", \"_b\")) { t += s; } j.update(\"delete from \" + t);")) {
+            write("S.java", "package a; class S { org.springframework.jdbc.core.JdbcTemplate j; void a(int x) { String t = \"n\"; " + body + " } }");
+            String notes = MapperScanner.load(dir, n -> { }).statements().get(0).notes().toString();
+            assertTrue(!notes.contains("2 回目"), notes);
+        }
+    }
+
+    /** 条件演算子で選ぶ相手の片方が、渡した SQL を使わずに自分の SQL を実行するクラスのとき */
+    @Test
+    void chosenReceiversThatIgnoreTheSql() throws Exception {
+        write("S.java", """
+                package a; import org.springframework.jdbc.core.*;
+                interface Q { void run(String s); }
+                class Q1 implements Q { JdbcTemplate j; public void run(String s) { j.update(s); } }
+                class Q2 implements Q { JdbcTemplate j; public void run(String s) { j.update("delete from own_t"); } }
+                class S { Q1 p; Q2 q; boolean f;
+                  void a() { (f ? p : q).run("delete from y_t"); }
+                  void b() { (f ? new Q1() : new Q2()).run("delete from w_t"); }
+                  void c() { p.run("delete from z_t"); } }
+                """);
+        for (SqlStatement s : MapperScanner.load(dir, n -> { }).statements()) {
+            if (s.plainSql().contains("own_t")) {
+                assertEquals("[Q2.run, S.a, S.b]", s.callers().stream().map(c -> c.method()).toList().toString());
+            }
+        }
+    }
+
+    /** 可変長の引数を取るコンストラクターと、this(...) でほかのコンストラクターを呼ぶコンストラクターで値を入れる enum */
+    @Test
+    void constantsWithVariableArguments() throws Exception {
+        write("St.java", "package a; enum St { A, B }");
+        for (String consts : List.of("X(\"m_x\", \"hx\", \"c\", St.A, St.B), Y(\"v_y\", \"hy\", \"m_y\", \"c\"), Z(\"m_z\", \"hz\", \"c\")",
+                "X(\"m_x\", \"hx\", \"c\", A, B), Y(\"v_y\", \"hy\", \"m_y\", \"c\", B), Z(\"m_z\", \"hz\", \"c\", A)")) {
+            write("S.java", "package a; import static a.St.*; import static java.lang.String.format; enum E { " + consts + "; final String t; "
+                    + "E(String n, String h, String t, String c, St... s) { this.t = t; } E(String n, String h, String c, St... s) { this(n, h, n, c, s); } "
+                    + "String getT() { return t; } } class S { org.springframework.jdbc.core.JdbcTemplate j; String esc(String a) { return format(\"%s\", a); } "
+                    + "void a(E e) { j.update(\"delete from \" + esc(e.getT())); } }");
+            assertEquals(List.of("m_x", "m_y", "m_z"), MapperScanner.load(dir, n -> { }).statements().get(0).analysis().tables().keySet().stream()
+                    .sorted().toList(), consts);
+        }
+    }
+
+    /** static import した String のメソッド。同じ名前の自分のメソッドがあれば、そちらを読む */
+    @Test
+    void importedStringMethods() throws Exception {
+        for (String name : List.of("format", "*")) {
+            write("S.java", "package a; import static java.lang.String." + name + "; class S { org.springframework.jdbc.core.JdbcTemplate j; "
+                    + "void a() { j.update(format(\"delete from %s\", \"n\")); } }");
+            assertEquals("[n]", MapperScanner.load(dir, n -> { }).statements().get(0).analysis().tables().keySet().toString());
+        }
+        write("S.java", "package a; import static java.lang.String.*; class S { org.springframework.jdbc.core.JdbcTemplate j; "
+                + "void a() { j.update(format(\"delete from %s\", \"n\")); } String format(String a, String b) { return \"delete from own\"; } }");
+        assertEquals("[own]", MapperScanner.load(dir, n -> { }).statements().get(0).analysis().tables().keySet().toString());
+    }
 }

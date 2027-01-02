@@ -20,11 +20,12 @@ import java.util.regex.Pattern;
  * @param exampleClasses  MyBatis Generator の Example のクラスの数（Example で書く条件の列は数えられない）
  * @param kotlinFiles     読まなかった Kotlin のソースの数
  * @param libraryTypes    継承するだけで文を作るライブラリ（MyBatis-Plus など）の型を継承した mapper とサービスのクラス
+ * @param tracesVariables SQL に残った ${...} の値を、呼び出し元からたどったか
  */
 public record LoadResult(Path root, List<SqlStatement> statements, int mapperFiles, int javaFiles,
                          List<String> warnings, List<String> notes, List<Path> sourceFiles, List<XmlBean> xmlBeans,
                          List<Path> allFiles, List<UnresolvedCall> unresolvedCalls,
-                         int exampleClasses, int kotlinFiles, List<LibraryType> libraryTypes) {
+                         int exampleClasses, int kotlinFiles, List<LibraryType> libraryTypes, boolean tracesVariables) {
 
     /** ライブラリの型を継承した mapper かサービスのクラスがある、ライブラリの名前（名前の順） */
     public List<String> libraries() {

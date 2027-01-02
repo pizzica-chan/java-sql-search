@@ -3,6 +3,7 @@ package javasqlsearch.javasrc;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.CallableDeclaration;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -48,9 +50,10 @@ public final class Leftovers {
     /** String.format の書式など、あとで値を入れる所 */
     private static final Pattern HOLE = Pattern.compile("%(?:\\d+\\$)?[-\\d]*[sdn](?![\\w%])|%\\w+%|\\{\\d*\\}|" + GAP);
     /** 構文解析をするかを決める、ファイルの文字列の早い確かめ */
-    private static final Pattern QUICK = Pattern.compile("(?i)\"(?:\\\\[nrt]|[\\s({])*(?:/\\*|--|select|insert|update|delete|merge|replace|truncate|with|call|"
+    private static final Pattern QUICK = Pattern.compile("(?i)\"(?:\\\\[nrt]|[\\s({])*(?:/\\*|--|,|(?:select|insert|update|delete|merge|replace|truncate|with|call|"
             + "create|alter|drop|from|join|left|right|inner|full|cross|natural|union|intersect|except|minus|explain|show|lock|rename|load|declare|begin"
-            + "|\\?\\s*=\\s*call)\\b|\"\"\"|\\(\\s*select\\b");
+            + "|upsert|grant|revoke|comment|copy|refresh|flashback|flush|set|dbcc|pragma|handler|values|analy[sz]e|optimize|check|checksum|repair|reindex|purge"
+            + "|vacuum|desc|describe|cluster|table|exec|execute|straight_join|into|where|and|or|having|on|order|\\?\\s*=\\s*call)\\b)|\"\"\"|\\(\\s*select\\b");
 
     /** ほかのライブラリにはほとんど無い名前の、SQL か文の id を渡すメソッド */
     private static final Set<String> CALLS = Set.of("prepareStatement", "prepareCall", "executeQuery", "executeUpdate",
@@ -80,6 +83,18 @@ public final class Leftovers {
         List<Literal> elsewhere = new ArrayList<>();
         List<String> calls = new ArrayList<>();
         LooseCalls loose = new LooseCalls(sources);
+        Predicate<String> warned = p -> accounted.contains(p) || ledger.warned(p);
+        WarnedNames names = new WarnedNames();
+        Set<String> warnedFiles = ledger.warnedFiles(accounted);
+        for (Path file : javaFiles) {
+            if (warnedFiles.contains(sources.relative(file))) {
+                try {
+                    sources.parseOnce(file).ifPresent(u -> names.read(u, sources.relative(file), warned));
+                } catch (RuntimeException | StackOverflowError | AssertionError e) {
+                    // 読めないファイルは、ほかの警告に出している
+                }
+            }
+        }
         for (Path file : javaFiles) {
             String text = sources.textOnce(file);
             boolean mayCall = CALLS.stream().anyMatch(text::contains) || LooseCalls.NAMES.stream().anyMatch(n -> text.contains(n + "("));
@@ -98,13 +113,22 @@ public final class Leftovers {
             String relative = sources.relative(file);
             loose.clear();
             Map<String, Literal> firsts = new HashMap<>();
+            Map<String, Pieces> groups = new java.util.LinkedHashMap<>();
             for (Expression e : unit.findAll(Expression.class, Leftovers::isString)) {
                 String sql = text(e);
-                if (!SqlShape.matches(sql, known) || read.has(sql) && readHere(e, sources) || onlyText(e)) {
+                Pieces pieces = onlyText(e) ? null : pieces(e, groups);
+                if (pieces != null) {
+                    pieces.all().add(e);
+                }
+                boolean shaped = SqlShape.matches(sql, known, given(e));
+                if (shaped && pieces != null) {
+                    pieces.shaped().add(e);
+                }
+                if (!shaped || read.has(sql) && readHere(e, sources) || onlyText(e)) {
                     continue;
                 }
                 Literal found = new Literal(relative + ":" + line(e), SqlShape.tables(sql));
-                String builder = builder(e);
+                String builder = pieces == null ? null : pieces.key();
                 Literal first = builder == null || SqlShape.starts(sql) ? null : firsts.get(builder);
                 if (first != null) {
                     // sb.append("select ..."); sb.append(" join ...") の 2 つめから先は、はじめの所にまとめる
@@ -114,7 +138,23 @@ public final class Leftovers {
                 if (builder != null) {
                     firsts.put(builder, found);
                 }
-                (reported(e, relative, p -> accounted.contains(p) || ledger.warned(p)) ? elsewhere : literals).add(found);
+                (reported(e, relative, warned) || names.has(e, relative) ? elsewhere : literals).add(found);
+            }
+            for (Pieces p : groups.values()) {
+                // append("delete ").append("from users") のように、どの 1 つも SQL の形をしていないもの
+                String sql = p.shaped().stream().noneMatch(e -> SqlShape.starts(text(e))) && p.all().size() > 1 ? p.all().stream().map(Leftovers::text).collect(Collectors.joining(p.separator())) : "";
+                Expression first = p.all().get(0);
+                // List.of("select", "from", "where") のような、語の一覧は数えない
+                boolean words = p.separator().equals(" ") && p.all().stream().map(Leftovers::text).noneMatch(t -> t.strip().contains(" "));
+                List<Expression> recorded = p.all().stream().filter(e -> Ledger.records(text(e))).toList();
+                boolean seen = recorded.isEmpty() ? read.has(sql) : recorded.stream().allMatch(e -> readHere(e, sources));
+                Literal part = firsts.get(p.key());
+                if (SqlShape.starts(sql) && part != null) {
+                    SqlShape.tables(sql).stream().filter(t -> !part.tables().contains(t)).forEach(part.tables()::add);
+                } else if (SqlShape.starts(sql) && !words && !seen) {
+                    (p.all().stream().anyMatch(e -> reported(e, relative, warned) || names.has(e, relative)) ? elsewhere : literals)
+                            .add(new Literal(relative + ":" + line(first), SqlShape.tables(sql)));
+                }
             }
             for (MethodCallExpr call : mayCall ? unit.findAll(MethodCallExpr.class) : List.<MethodCallExpr>of()) {
                 String place = relative + ":" + line(call);
@@ -172,20 +212,74 @@ public final class Leftovers {
                         .anyMatch(x -> sources.ledger().seen(x, sources));
     }
 
+    /** SQL を渡す名前のメソッドか、SQL を入れる名前の変数に書いた文字列か */
+    private static boolean given(Expression e) {
+        for (Node n = e.getParentNode().orElse(null); n != null; n = n.getParentNode().orElse(null)) {
+            String name = n instanceof MethodCallExpr m ? m.getNameAsString() : n instanceof VariableDeclarator v ? v.getNameAsString()
+                    : n instanceof AssignExpr a ? a.getTarget().toString() : null;
+            if (name != null) {
+                return SQL_NAME.matcher(name).find();
+            }
+            if (!(n instanceof Expression)) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static final Pattern SQL_NAME = Pattern.compile("(?i)sql|query|exec|ddl|dml|statement|stmt|batch|jdbc");
+
+    /**
+     * 続けてつなぐ文字列のまとまり
+     *
+     * @param shaped all のうち、1 つだけで SQL の形をしているもの
+     */
+    private record Pieces(String key, String separator, List<Expression> all, List<Expression> shaped) {
+    }
+
+    /** 文字列 e を、ほかの文字列とつなぐまとまり（同じ変数への append、"a".concat("b")、String.join(" ", "a", "b") など）。つながなければ null */
+    private static Pieces pieces(Expression e, Map<String, Pieces> groups) {
+        String builder = builder(e);
+        String separator = "";
+        if (builder == null) {
+            Node call = e.getParentNode().orElse(null);
+            while (call instanceof MethodCallExpr m && m.getNameAsString().equals("concat")
+                    && m.getParentNode().orElse(null) instanceof MethodCallExpr outer && outer.getNameAsString().equals("concat")) {
+                call = outer;
+            }
+            if (!(call instanceof MethodCallExpr m) || !JOINS.contains(m.getNameAsString())
+                    || m.getNameAsString().equals("join") && m.getArguments().size() > 2 && m.getArgument(0) == e) {
+                return null;
+            }
+            builder = m.getNameAsString() + m.getBegin();
+            separator = m.getNameAsString().equals("concat") ? "" : " ";
+        }
+        String between = separator;
+        return groups.computeIfAbsent(builder, k -> new Pieces(k, between, new ArrayList<>(), new ArrayList<>()));
+    }
+
+    private static final Set<String> JOINS = Set.of("concat", "join", "of", "asList");
+
     /** 文字列 e を足していく変数（sb.append(e)、sql += e）を、メソッドごとに見分ける名前。変数に足していなければ null */
     private static String builder(Expression e) {
         Node parent = e.getParentNode().orElse(null);
+        CallableDeclaration<?> method = e.findAncestor(CallableDeclaration.class).orElse(null);
+        // String s = "delete "; と new StringBuilder("delete ") のはじめの値
+        Node held = parent instanceof ObjectCreationExpr o && o.getType().getNameAsString().matches("StringBuilder|StringBuffer")
+                ? parent.getParentNode().orElse(null) : parent;
+        if (held instanceof VariableDeclarator v && method != null) {
+            return line(method) + " " + v.getNameAsString();
+        }
         Expression variable = parent instanceof AssignExpr a ? a.getTarget()
                 : parent instanceof MethodCallExpr m && m.getNameAsString().equals("append") ? m.getScope().orElse(null) : null;
         while (variable instanceof MethodCallExpr m && m.getScope().isPresent()) {
             variable = m.getScope().get();
         }
-        CallableDeclaration<?> method = e.findAncestor(CallableDeclaration.class).orElse(null);
         return variable == null || method == null ? null : line(method) + " " + variable;
     }
 
     /** SQL の文字列 e を渡した呼び出しを、ほかの警告に出しているか */
-    private static boolean reported(Expression e, String file, java.util.function.Predicate<String> places) {
+    private static boolean reported(Expression e, String file, Predicate<String> places) {
         for (Node n = e; n instanceof Expression; n = n.getParentNode().orElse(null)) {
             if (places.test(file + ":" + line(n))) {
                 return true;

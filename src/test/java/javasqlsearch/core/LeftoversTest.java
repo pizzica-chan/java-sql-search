@@ -238,4 +238,117 @@ class LeftoversTest {
                 """);
         assertTrue(r.notes().stream().anyMatch(n -> n.contains("A.java:4") && n.contains("SHOW TABLES")), r.notes().toString());
     }
+
+    /** 手入れの文など、語とテーブルの名前だけの文。名前が分かっているか、SQL を渡す所に書いたか、SQL の名前の形をしているもの */
+    @Test
+    void findsTableCommands() throws Exception {
+        for (String sql : List.of("analyze table s_t", "optimize table s_t", "desc s_t", "truncate s_t", "replace s_t (id) values (1)",
+                "grant select on s_t to bob", "copy s_t from stdin", "copy s_t (a, b) to stdout", "vacuum analyze s_t", "checksum table s_t",
+                "reindex table s_t", "refresh materialized view s_t", "comment on table s_t is 'x'", "create index concurrently ix on s_t (a)",
+                "create trigger tg before insert on s_t for each row execute function f()", "drop index ix on s_t", "drop view s_t",
+                "set identity_insert s_t on", "dbcc checkident ('s_t', reseed)", "pragma table_info(s_t)", "flashback table s_t to before drop",
+                "upsert into s_t (a) values (1)", "values (1) union select a from s_t", "/* x */ select a from s_t", "alter table only s_t add a int",
+                "into s_t (a) values (1)", ", s_t b where a = b", "join s_t t on t.a = b.a", "delete s_t", "explain s_t")) {
+            LoadResult r = load("a/A.java", "package a; class A { void a(Engine e) { e.go(\"" + sql + "\"); } }");
+            assertTrue(leftovers(r).size() == 1 && leftovers(r).get(0).contains("s_t"), sql + " " + r.warnings());
+        }
+        for (String sql : List.of("desc orders", "truncate orders", "analyze table orders", "vacuum orders")) {
+            LoadResult r = load("a/A.java", "package a; class A { void a(Engine e) { e.runSql(\"" + sql + "\"); } }");
+            assertTrue(leftovers(r).size() == 1 && leftovers(r).get(0).contains("orders"), sql + " " + r.warnings());
+        }
+        for (String text : List.of("Check table settings", "Analyze table structure", "Describe your problem", "Truncate log", "Table not found",
+                "delete user", "Lock screen", "On conflict, retry", "Set name = value", "Copy link to clipboard", "and so on",
+                "Grant access to user", "Comment on table reservations is closed", "Execute command", "Order by name", "Delete {0}",
+                "Table {} does not exist", "join the channel on slack", "where the file is null")) {
+            LoadResult r = load("a/A.java", "package a; class A { void a(Ui e) { e.show(\"" + text + "\"); } }");
+            assertEquals(List.of(), leftovers(r), text);
+        }
+    }
+
+    /** テーブルの名前の無い一部も、列が漏れるので数える */
+    @Test
+    void findsPartsWithoutTables() throws Exception {
+        for (String sql : List.of(" and status = ?", " where id in (", " set a = ?, b = :b where id = 1", " order by a.name desc", " values (?, ?)",
+                " on duplicate key update a = 1")) {
+            LoadResult r = load("a/A.java", "package a; class A { void a(Engine e) { e.go(\"" + sql + "\"); } }");
+            assertEquals(1, leftovers(r).size(), sql + " " + r.warnings());
+        }
+    }
+
+    /** どの 1 つも SQL の形をしていない文字列をつないで作る SQL */
+    @Test
+    void findsSqlMadeOfSmallPieces() throws Exception {
+        LoadResult r = load("a/A.java", """
+                package a;
+                class A {
+                    void a(Engine e) { StringBuilder sb = new StringBuilder("delete "); sb.append("from one"); e.go(sb.toString()); }
+                    void b(Engine e) { e.go(String.join(" ", "delete", "from two", "where a = 1")); }
+                    void c(Engine e) { e.go("delete ".concat("from three")); }
+                    void d(Engine e) { String s = "delete"; s += " from"; s += " four"; e.go(s); }
+                    void e() { java.util.List.of("select", "from", "where"); }
+                }
+                """);
+        assertTrue(leftovers(r).get(0).contains("4 か所"), r.warnings().toString());
+        for (String table : List.of("one", "two", "three", "four")) {
+            assertTrue(leftovers(r).get(0).contains(table), r.warnings().toString());
+        }
+    }
+
+    /** 変数か定数に入れてから渡した SQL は、渡した行を警告に出していれば、宣言の行を 2 つめの警告に出さない */
+    @Test
+    void doesNotRepeatWarningsForVariables() throws Exception {
+        LoadResult r = load("a/A.java", """
+                package a;
+                class A {
+                    org.springframework.jdbc.core.JdbcTemplate j;
+                    static final String K = "delete from k_t where a = 1";
+                    void a() {
+                        String s = "delete from a_t where x = 1";
+                        s = s + " and b = 1";
+                        j.update(ext.Lib.sign(s));
+                    }
+                    void b() { j.update(ext.Lib.sign(K));
+                        j.update(ext.Lib.sign(C.K2)); }
+                    void g() { String q = "delete from g_t where a = 1";
+                        h(q); }
+                    void h(String q) {
+                        j.update(ext.Lib.sign(q)); }
+                    void other(Engine e) { e.go("delete from o_t where a = 1"); }
+                }
+                class C { static final String K2 = "delete from k2_t where a = 1"; }
+                """);
+        assertTrue(leftovers(r).size() == 1 && leftovers(r).get(0).contains("1 か所") && leftovers(r).get(0).contains("o_t"), r.warnings().toString());
+        assertTrue(r.notes().stream().anyMatch(n -> n.contains("a_t、g_t、k2_t、k_t")), r.notes().toString());
+    }
+
+    /** 型の書いてある相手の query と、ライブラリを継承した自分の型、builder から作る相手 */
+    @Test
+    void warnsOfQueriesOnTypedReceivers() throws Exception {
+        String types = "class MyDb extends lib.Base { } class MyX extends lib.Engine { } ";
+        for (String call : List.of("e.query(s)", "MyDb.query(s)", "new MyDb().query(s)", "Db.builder().query(s).run()", "MyX.execute(s)", "m.query(s)")) {
+            LoadResult r = load("a/A.java", "package a; " + types + "class A { SomeEngine e; MyX m; void a(String s) {\n" + call + "; } }");
+            assertTrue(r.warnings().stream().anyMatch(w -> w.contains("A.java:2")), call + " " + r.warnings());
+        }
+        for (String call : List.of("c.query(s)", "SearchRequest.builder().query(s)", "AviatorEvaluator.execute(s)", "rest.query(s)", "e.query(keyword)")) {
+            LoadResult r = load("a/A.java", "package a; class A { SomeEngine e; org.x.SolrClient c; void a(String s, String keyword) {\n" + call + "; } }");
+            assertEquals(List.of(), r.warnings(), call);
+        }
+    }
+
+    /** 引数で受け取る部分に呼び出し元が渡す SQL の一部は、テーブルの名前が無くても、読めたものとする */
+    @Test
+    void partsPassedByCallersAreRead() throws Exception {
+        LoadResult r = load("a/A.java", """
+                package a;
+                class A {
+                    org.springframework.jdbc.core.JdbcTemplate j;
+                    void a(long id) { String w = " where l.client_id = ?"; q(w, id); }
+                    void b(long id) { String w = " where l.group_id = ? order by l.a desc"; q(w, id); }
+                    void c(ext.Lib lib) { String w = " where l.lost_id = ? order by l.a desc"; lib.q(w); }
+                    private void q(String w, Object... in) { j.update("delete from m_loan l" + w, in); }
+                }
+                """);
+        assertTrue(leftovers(r).size() == 1 && leftovers(r).get(0).contains("1 か所ありま") && leftovers(r).get(0).contains("A.java:6"),
+                r.warnings().toString());
+    }
 }

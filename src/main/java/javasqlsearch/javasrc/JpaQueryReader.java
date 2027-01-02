@@ -819,7 +819,9 @@ public final class JpaQueryReader {
         if (read != null && nativeQuery && LockModes.ofMethod(m) != LockModes.Lock.NONE) {
             read.notes().add(LockModes.NATIVE_NOTE);
         }
-        return read == null || nativeQuery ? read : withLock(read, LockModes.ofMethod(m), entity == null ? List.of() : List.of(entity));
+        LockModes.Lock hint = LockModes.ofHints(m);
+        return read == null || nativeQuery && hint == LockModes.Lock.NONE ? read
+                : withLock(read, hint != LockModes.Lock.NONE ? hint : LockModes.ofMethod(m), entity == null ? List.of() : List.of(entity));
     }
 
     /** EntityManager でエンティティを読む呼び出しと同じメソッドの中で、作るか受け取るエンティティグラフ */

@@ -1635,7 +1635,12 @@ final class WebServer {
                     }
                 }
                 sortMatches(matched, list, params.getOrDefault("sort", "file"));
-                yield StatementExport.write(format, exportHead("SQL の一覧", snap, params, query, Map.of()),
+                yield StatementExport.write(format, exportHead("SQL の一覧", snap, params, query, Map.of("並び順",
+                        switch (params.getOrDefault("sort", "file")) {
+                            case "id" -> "namespace.id の順";
+                            case "type" -> "種類の順";
+                            default -> "ファイルの順";
+                        })),
                         matched.stream().map(list::get).toList());
             }
         };

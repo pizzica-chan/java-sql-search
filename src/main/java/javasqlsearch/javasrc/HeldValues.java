@@ -727,7 +727,11 @@ final class HeldValues {
         if (count > 1) {
             evaluator.markSkipped();
         }
-        int side = evaluator.side(m, "entry", count);
+        // TABLES.get(kind) と COLUMNS.get(kind) のように、同じキーで、同じ並びのキーの Map から取り出すときは、同じ組にする
+        String keys = key.contains("${") && extra == 0 && ctx.method() != null ? found.stream().map(x -> evaluator.quietly(
+                () -> evaluator.eval(x.key(), x.ctx()))).collect(java.util.stream.Collectors.joining("\n")) : "${";
+        int side = keys.contains("${") ? evaluator.side(m, "entry", count)
+                : evaluator.side(ctx.method(), "entry#" + m.getArgument(0) + "\n" + keys, count);
         if (side < found.size()) {
             Entry x = found.get(side);
             return Optional.of(evaluator.eval(x.value(), x.ctx()));

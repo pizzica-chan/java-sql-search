@@ -189,6 +189,21 @@ final class ExprEvaluator {
     private final Map<Fork, Integer> taken = new java.util.LinkedHashMap<>();
     private Map<Fork, Integer> planned = Map.of();
 
+    /** いま読んでいるメソッドを呼んだ式の並び。引数か相手の違う呼び出しを見分ける */
+    private String place = "";
+    /** いまの回で着いた分かれ道ごとの、{@link #place}（着いた順） */
+    private final Map<Fork, List<String>> places = new HashMap<>();
+
+    private <T> T at(String called, java.util.function.Supplier<T> read) {
+        String before = place;
+        place = called;
+        try {
+            return read.get();
+        } finally {
+            place = before;
+        }
+    }
+
     /**
      * 分かれ道の、いまの回で通る側。通ることに決めてある側、まだ通っていない側、最後の側の順に選ぶ。
      * 1 つの値だけを読むときは、いつも 0 番目の側にする
@@ -198,6 +213,16 @@ final class ExprEvaluator {
             return 0;
         }
         Fork fork = new Fork(node, name);
+        // pick(a) + pick(b) のように、同じメソッドを違う値で 2 回呼ぶときは、回ごとに違う側を通れる
+        List<String> reached = places.computeIfAbsent(fork, k -> new ArrayList<>());
+        int nth = reached.indexOf(place);
+        if (nth < 0) {
+            nth = reached.size();
+            reached.add(place);
+        }
+        if (nth > 0) {
+            fork = new Fork(node, name + "@" + nth);
+        }
         Integer now = taken.get(fork);
         if (now != null) {
             return Math.min(now, count - 1);
@@ -257,9 +282,11 @@ final class ExprEvaluator {
         forks = new java.util.LinkedHashMap<>();
         cutOff = false;
         uncombined = false;
+        grows = false;
         try {
             for (int run = 0; run < MAX_IF_BRANCHES; run++) {
                 taken.clear();
+                places.clear();
                 String value = eval.get();
                 if (!values.contains(value)) {
                     values.add(value);
@@ -268,7 +295,7 @@ final class ExprEvaluator {
                 Optional<Map.Entry<Fork, Sides>> next = forks.entrySet().stream()
                         .filter(f -> f.getValue().tried().nextClearBit(0) < f.getValue().count())
                         // enum の定数や Map の値のように側の多い分かれ道は、上限まで使い切らないようにあとで読む
-                        .min(Comparator.comparing(f -> f.getValue().count() > MANY_SIDES && VALUE_FORKS.contains(f.getKey().name().replaceFirst("#.*", ""))));
+                        .min(Comparator.comparing(f -> f.getValue().count() > MANY_SIDES && VALUE_FORKS.contains(f.getKey().name().replaceFirst("[#@].*", ""))));
                 if (next.isEmpty()) {
                     combineNames(eval, values);
                     return values;
@@ -289,6 +316,7 @@ final class ExprEvaluator {
             remembered.clear();
             fields.clear();
             taken.clear();
+            places.clear();
             planned = Map.of();
         }
         return values;
@@ -300,7 +328,7 @@ final class ExprEvaluator {
      * ごとに側を 1 回ずつ通る
      */
     private void combineNames(java.util.function.Supplier<String> eval, List<String> values) {
-        List<Fork> all = forks.keySet().stream().filter(f -> !VALUE_FORKS.contains(f.name().replaceFirst("#.*", ""))).toList();
+        List<Fork> all = List.copyOf(forks.keySet());
         List<List<String>> tables = values.stream().map(SqlShape::tables).distinct().toList();
         if (all.size() < 2 || tables.stream().noneMatch(a -> tables.stream().anyMatch(b -> replaced(a, b)))) {
             return;
@@ -315,7 +343,8 @@ final class ExprEvaluator {
         List<Fork> naming = new ArrayList<>();
         for (Fork f : all) {
             // はじめの回に出てこない分かれ道は、ほかの側の中にあるので、組み合わせる所に入れておく
-            if (!first.containsKey(f) || replaced(base, SqlShape.tables(run(Map.of(f, first.get(f) == 0 ? 1 : 0), eval)))) {
+            if (!first.containsKey(f) || java.util.stream.IntStream.range(0, Math.min(forks.get(f).count(), MAX_COMBINATIONS))
+                    .filter(i -> i != first.get(f)).anyMatch(i -> replaced(base, SqlShape.tables(run(Map.of(f, i), eval))))) {
                 naming.add(f);
             }
         }
@@ -366,6 +395,7 @@ final class ExprEvaluator {
 
     private String run(Map<Fork, Integer> plan, java.util.function.Supplier<String> eval) {
         taken.clear();
+        places.clear();
         planned = plan;
         return eval.get();
     }
@@ -376,6 +406,8 @@ final class ExprEvaluator {
     private boolean combining;
     /** 前回の {@link #eachIfBranch} が、テーブルの名前になる組み合わせを残して打ち切ったか */
     private boolean uncombined;
+    /** 前回の {@link #eachIfBranch} で、ループの 2 回目から後ろに足す名前を読まなかったか */
+    private boolean grows;
 
     /** 前回の {@link #eachIfBranch} が、通っていない側を残して打ち切ったか */
     private boolean cutOff;
@@ -391,7 +423,7 @@ final class ExprEvaluator {
                     + "残りの組み合わせのテーブルと列は入っていないことがあります。";
         }
         return "if と else、条件演算子（条件 ? a : b）、switch、return、リストと Map の値、enum の定数、フィールドに値を入れる所、子クラスのオーバーライドで文字列が分かれるので、分かれ道の側ごとに " + n
-                + " 通りの SQL を作り、すべてのテーブルと列を解析に含めています。表示しているのは、それぞれの分かれ道の"
+                + " 通りの SQL を作り、" + (grows ? "その" : "すべての") + "テーブルと列を解析に含めています。表示しているのは、それぞれの分かれ道の"
                 + "最初の側の SQL です。";
     }
 
@@ -1065,7 +1097,8 @@ final class ExprEvaluator {
         if (callsOwnMethod(m)) {
             keepFields(bound);
         }
-        return withValues(bound, () -> fields.inside(on.apply(callee), () -> evalMethod(md, at.apply(callee))));
+        String called = args.isEmpty() && callsOwnMethod(m) ? place : place + " " + remember(m, "text", m::toString);
+        return at(called, () -> withValues(bound, () -> fields.inside(on.apply(callee), () -> evalMethod(md, at.apply(callee)))));
     }
 
     /**
@@ -1073,7 +1106,7 @@ final class ExprEvaluator {
      * 分からなければ、変数の型のメソッドと、それを子クラスでオーバーライドしたメソッドを読む
      */
     private String ofInstance(MethodCallExpr m, Expression scope, Ctx ctx) {
-        FieldValues.Instance object = constant(instance(scope, ctx, 0), scope);
+        FieldValues.Instance object = constant(instance(scope, ctx, 0), scope, ctx.method());
         if (object == null) {
             return unknown(m);
         }
@@ -1120,7 +1153,7 @@ final class ExprEvaluator {
 
     /** query.sql のように、ほかのオブジェクトのフィールドを読む値 */
     private Optional<String> fieldOfInstance(FieldAccessExpr f, Ctx ctx) {
-        FieldValues.Instance object = constant(instance(f.getScope(), ctx, 0), f.getScope());
+        FieldValues.Instance object = constant(instance(f.getScope(), ctx, 0), f.getScope(), ctx.method());
         return object == null ? Optional.empty() : fieldIn(object, f.getNameAsString());
     }
 
@@ -1130,7 +1163,7 @@ final class ExprEvaluator {
     }
 
     /** どの定数か分からない enum の変数なら、定数のどれか（定数ごとの分かれ道にする）。enum でなければそのまま */
-    private FieldValues.Instance constant(FieldValues.Instance object, Expression at) {
+    private FieldValues.Instance constant(FieldValues.Instance object, Expression at, Node within) {
         if (object == null || object.constant() != null || !(object.type().type() instanceof EnumDeclaration en)
                 || en.getEntries().isEmpty()) {
             return object;
@@ -1138,7 +1171,12 @@ final class ExprEvaluator {
         if (en.getEntries().size() > 1) {
             markSkipped();
         }
-        return constant(object.type(), en.getEntries().get(side(at, "constant", en.getEntries().size())));
+        // kind.table と kind.column は、同じ定数の値を使う
+        String text = at.toString();
+        boolean same = within != null && !(at instanceof MethodCallExpr) && remember(within, "assigned " + text,
+                () -> within.findFirst(AssignExpr.class, a -> a.getTarget().toString().equals(text)).isEmpty());
+        return constant(object.type(), en.getEntries().get(side(same ? within : at, same ? "constant#" + text : "constant",
+                en.getEntries().size())));
     }
 
     private FieldValues.Instance constant(JavaSources.TypeLocation type, EnumConstantDeclaration c) {
@@ -2369,8 +2407,13 @@ final class ExprEvaluator {
                             : value + piece;
                 }
             }
+            boolean joins = joinsName(before, value);
+            if (!before.isEmpty() && joins && endsWithName(value) && growsInLoop(n, name, ctx, start)) {
+                noteChange(n, LOOP_NOTE);
+                grows = true;
+            }
             boolean skipped = n instanceof MethodCallExpr && loses(before, value) && mayNotRun(n, use, ctx.method());
-            Node skip = skipped ? n : joinsName(before, value) ? keptBy(n, name, start, use, ctx) : null;
+            Node skip = skipped ? n : joins ? keptBy(n, name, start, use, ctx) : null;
             // switch のどの case も通らないことは、続けて動く case のどれを読むときも同じ
             String label = skip instanceof com.github.javaparser.ast.stmt.SwitchStmt ? " skipped"
                     : (skip == n ? name : "") + " skipped" + sharedSides(n, name, ctx);
@@ -2382,6 +2425,21 @@ final class ExprEvaluator {
             overrides.remove(name);
         }
         return value;
+    }
+
+    /**
+     * 変数 name に足す式 n が、変数を作り直さないループの中にあるか（for (...) { t += "_x"; exec(t); }）。要素の数だけ
+     * 繰り返して読んでいるループは除く
+     */
+    private boolean growsInLoop(Node n, String name, Ctx ctx, Node start) {
+        for (Node p = n.getParentNode().orElse(null); p != null && p != ctx.method(); p = p.getParentNode().orElse(null)) {
+            if (Loops.repeats(p)) {
+                Node loop = p;
+                return !loops.exact(loop) && !(start != null && Declarations.contains(loop, start)) && (name.startsWith(FIELD)
+                        || findLocal(name, ctx.method(), (Expression) n).filter(v -> Declarations.contains(loop, v)).isEmpty());
+            }
+        }
+        return false;
     }
 
     /** 続けて動く case のように、式 n が 2 つ以上の側で動くとき、いまの回で選んでいる側。側ごとに、n を通らないときの値も読む */
@@ -2612,7 +2670,18 @@ final class ExprEvaluator {
         return false;
     }
 
-    private static final java.util.regex.Pattern NAME_END = java.util.regex.Pattern.compile("(?s).*[\\p{L}_$][\\w$]*");
+    private static boolean endsWithName(String text) {
+        for (int i = text.length() - 1; i >= 0; i--) {
+            char c = text.charAt(i);
+            if (Character.isLetter(c) || c == '_' || c == '$') {
+                return true;
+            }
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return false;
+    }
 
     /** 名前のあとにつなぐ文字列（_history、2024）か、名前だけの文字列 */
     private static final java.util.regex.Pattern NAME_PIECE = java.util.regex.Pattern.compile("(?s)[_$#\\d][\\p{L}\\p{N}_$#]*(?:\\s.*)?|[\\p{L}_$#][\\p{L}\\p{N}_$#]*");
@@ -2622,7 +2691,7 @@ final class ExprEvaluator {
      * before が空で、名前の続きだけを入れたものも含める（"users" + suffix の suffix）
      */
     static boolean joinsName(String before, String after) {
-        return before.isEmpty() && NAME_PIECE.matcher(after).matches() || after.length() > before.length() && after.startsWith(before) && NAME_END.matcher(before).matches()
+        return before.isEmpty() && NAME_PIECE.matcher(after).matches() || after.length() > before.length() && after.startsWith(before) && endsWithName(before)
                 && Character.isJavaIdentifierPart(after.charAt(before.length()));
     }
 
@@ -2853,6 +2922,9 @@ final class ExprEvaluator {
             + "範囲の外かもしれないテーブルと列も含めています。";
     private static final String SPLIT_NOTE = "StringBuilder の insert の位置が、テーブルの名前の途中になる所があります（%s）。"
             + "名前のすぐ後ろに入れた SQL として読んでいます。";
+
+    private static final String LOOP_NOTE = "ループの中で、名前の続きの文字列を足している所があります（%s）。"
+            + "2 回目から後ろでできるテーブルと列は入っていないことがあります。";
 
     private void noteChange(Node at, String note) {
         changes.computeIfAbsent(note, k -> new java.util.TreeSet<>()).add(placeOf(at));
@@ -4178,7 +4250,8 @@ final class ExprEvaluator {
         }
         use = new Use(at, ctx);
         try {
-            return fieldValue(name, ctx.type(), ctx.unit());
+            // 自分のフィールドの値は、どのメソッドから読んでも同じ
+            return at(fields.current() == null ? "" : place, () -> fieldValue(name, ctx.type(), ctx.unit()));
         } finally {
             use = null;
         }

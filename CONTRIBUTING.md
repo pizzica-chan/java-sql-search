@@ -20,7 +20,7 @@
 | ソースに書いた型の単純名を、import とパッケージから、パッケージ付きの名前にする | `javasrc.Imports`。`CompilationUnit.getImports()` を直接読まない |
 | 変数と式の型の推定（宣言、`var`、`getBean(UserMapper.class)` や `<T> T bean(Class<T> type)` のような、引数に渡したクラスの型を返すメソッド、`<T> T getAopProxy(T invoker)` のような、渡した値の型を返すメソッド、`holder.new Inner()` の内部クラス） | `javasrc.Declarations`。呼び出し元の検索と呼び出しの木の両方から使う。`EntityManager` や `JdbcTemplate` のように SQL を実行する相手の型は、`withReceivers` を呼んで、宣言の見えないメソッドに渡したクラス、型変数の上限、パターンの変数も調べる |
 | ほかのファイルに書いた型の、メソッドの戻り値、フィールド、レコードの成分の型（型引数を含む） | `javasrc.MemberTypes`。`Declarations` が使う。構文木を残さずに型の名前だけを覚えるので、多くのファイルから引いてよい |
-| 引数の数の同じオーバーロードを、渡した値の型で絞る | `javasrc.Overloads`。`Declarations` と `MemberTypes` の両方から使う |
+| 引数の数の同じオーバーロードを、渡した値の型で絞る。コンストラクターは可変長の引数を取るものも含めて選ぶ | `javasrc.Overloads`。`Declarations` と `MemberTypes` の両方から使う |
 | フィールドに入れて、あとで呼ぶ関数（ラムダ、メソッド参照、無名クラス）が、どのフィールドかどのメソッドの引数に入るか | `javasrc.Callbacks`。引数からフィールドへのつながりは `CallGraph.resolveFunctions` がたどる |
 | 数と文字のリテラルを文字列につないだときの形（`10L` は `10`、`1e3` は `1000.0`） | `javasrc.Numbers`。`${...}` の値と、アノテーションと Provider の SQL の両方から使う |
 | 要素を並べて書いたリストと配列（`List.of(...)`、`new String[] {...}`、フィールドに入れたもの）の要素と、あとから要素を変えるかの判定 | `javasrc.Elements`。`${...}` の値と Provider の SQL の両方から使う |
@@ -75,6 +75,8 @@
 | ライブラリの型と、SQL の見つからない呼び出しの警告の文 | `core.LibraryReport` |
 | `${...}` に呼び出し元が渡す値を入れた SQL のテーブルと列 | `core.MapperScanner.valueSqls`。読み込みで構文解析して文の解析の結果に足すので、検索の条件、CRUD 表、列の使われ方の表、条件を組み立てる画面の候補はその結果を使う。表示や検索のときに名前の `${...}` を値に置き換えない |
 | 「テーブル.列」の名前を、テーブルと列に分ける（`${...}` の中の「.」では分けない） | `model.SqlAnalysis.columnDot`。画面は `app.js` の `columnDot` に同じ決まりを書く |
+| 警告に出した呼び出しに渡している変数と定数（宣言の行を、SQL らしい文字列の警告にも出さないために使う） | `javasrc.WarnedNames` |
+| 書き出すファイルの先頭に書く、検索の条件と、結果に影響する設定 | `export.ExportHead.of`。検索の指定や読み込みの設定を足したら、ここにも足す |
 | 画面の「ここに入っていません」の注記で数えるもの | `search.Gaps` |
 | 絞り込みの条件の名前（`table:`、`cond:` など） | `search.SearchQuery`。サーバーが画面のページに埋め込み、`app.js` は `SYNTAX` から読む。検索欄の語が条件かどうかを見分けるための名前の一覧を、`app.js` に書かない（条件ごとの表示の文言は `app.js` に書く） |
 | 文の書き方（`MyBatis XML`、`JPA` など）と、「書き方」のボタンでのまとめ方 | `model.SqlStatement.Source` と `SourceGroup`。サーバーが画面のページに埋め込み、`app.js` は `SYNTAX.sourceGroups` から読む |

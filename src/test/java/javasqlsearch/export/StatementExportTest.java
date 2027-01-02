@@ -127,6 +127,20 @@ class StatementExportTest {
         contains(write(ExportFormat.JSON, "table:nothing"), "\"count\":0,\"statements\":[]}");
     }
 
+    /** 結果に影響する設定は、既定のままでも書く */
+    @Test
+    void options() {
+        contains(write(ExportFormat.HTML, ""), "<dt>探し方</dt><dd>すべての語を含む</dd>", "<dt>大文字・小文字を区別</dt><dd>しない</dd>",
+                "<dt>単語単位</dt><dd>しない</dd>", "<dt>ID・ファイル名も検索</dt><dd>しない</dd>", "<dt>文の種類</dt><dd>すべて</dd>",
+                "<dt>文の書き方</dt><dd>すべて</dd>", "<dt>${...} の値を呼び出し元からたどる</dt><dd>する</dd>");
+        SearchQuery.Options options = new SearchQuery.Options(SearchQuery.Mode.ANY, true, true, true, Set.of("SELECT"),
+                Set.of(SqlStatement.SourceGroup.JPA));
+        String html = StatementExport.write(ExportFormat.HTML, ExportHead.of("SQL の一覧", result, "users", options,
+                SearchQuery.compile("users", options), Map.of("並び順", "種類の順")), List.of());
+        contains(html, "<dd>いずれかの語を含む</dd>", "<dt>大文字・小文字を区別</dt><dd>する</dd>", "<dt>文の種類</dt><dd>SELECT</dd>",
+                "JPA を除く</dd>", "<dt>並び順</dt><dd>種類の順</dd>");
+    }
+
     /** 検索語に書いた文字で、HTML のタグや Markdown の表が壊れない */
     @Test
     void specialCharactersInTheSearchText() {

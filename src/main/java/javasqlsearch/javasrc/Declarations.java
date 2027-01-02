@@ -319,7 +319,7 @@ final class Declarations {
     }
 
     /** static import したフィールド name の型。分からなければ null */
-    private Type importedField(Node at, String name) {
+    Type importedField(Node at, String name) {
         CompilationUnit unit = at.findCompilationUnit().orElse(null);
         for (String owner : unit == null ? List.<String>of() : Imports.of(unit).staticTypes(name)) {
             Type t = members.field(unit, new ClassOrInterfaceType(null, owner), name);

@@ -121,3 +121,5 @@ lambdaAssign ~~  ~~ f_@T ~~ String f_@T = ""; Runnable w_@T = () -> f_@T = "dele
 subAssign ~~  ~~ f_@T ~~ static String f_@T = ""; ~~ class Q@T extends @C { void w() { f_@T = "delete from @T"; } }
 emptyThenAdd ~~ String w = ""; if (b) { w += " where 1=1"; } ~~ "delete from @T" + w ~~  ~~
 caseBreak ~~ String s = "delete from @T"; switch (i) { case 1: s += " where 1=1"; if (b) { break; } s += " "; break; } ~~ s ~~  ~~
+enumPlusBranch ~~  ~~ "delete from @T" + Q@T.at(i).s + (b ? " where 1=1" : " ") ~~  ~~ enum Q@T { A(" "), B("  "); final String s; Q@T(String s) { this.s = s; } static Q@T at(int i) { return values()[i]; } }
+twiceCalled ~~  ~~ p_@T(b) + "@T" + e_@T(i) + e_@T(1) ~~ String p_@T(boolean b) { return b ? "delete from " : "delete  from "; } String e_@T(int i) { return i > 1 ? " " : ""; } ~~

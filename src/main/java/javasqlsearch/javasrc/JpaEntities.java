@@ -1131,7 +1131,16 @@ public final class JpaEntities {
         String name = "SQL" + kind.charAt(0) + kind.substring(1).toLowerCase(Locale.ROOT) + " ";
         String main = table.equals(e.table()) ? found.get(name) : null;
         String simple = table.substring(table.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
-        return main != null ? main : found.getOrDefault(name + simple, kind.equals("SELECT") ? found.get("Loader") : null);
+        if (main == null && found.containsKey(name + simple)) {
+            return found.get(name + simple);
+        }
+        if (main == null && joinedParents.getOrDefault(e.className(), Set.of()).contains(table)) {
+            // 継承の JOINED の親のテーブルは、親のエンティティに書いた SQL を使う
+            return byClass.values().stream().filter(p -> p != e && p.table().equals(table) && descendants(p).contains(e))
+                    .map(p -> customSqls.getOrDefault(p.className(), Map.of()).get(name)).filter(java.util.Objects::nonNull)
+                    .findFirst().orElse(null);
+        }
+        return main == null && kind.equals("SELECT") ? found.get("Loader") : main;
     }
 
     /** @SoftDelete に書いた（書いていなければ既定の）列と、削除していない行の値 */

@@ -402,6 +402,7 @@ public final class SpringDataMethods {
         List<String> tables = new ArrayList<>(List.of(e.table()));
         tables.addAll(others);
         boolean found = false;
+        List<String> unchanged = new ArrayList<>();
         for (String table : tables) {
             String written = entities.customSql(e, kind, table);
             if (written != null) {
@@ -410,6 +411,10 @@ public final class SpringDataMethods {
                     case "UPDATE" -> "UPDATE " + table + " ";
                     default -> "SELECT ";
                 };
+                if (kind.equals("UPDATE") && sqls.stream().noneMatch(sql -> sql.startsWith(start))) {
+                    sqls.add(written);
+                    unchanged.add(table);
+                }
                 sqls.replaceAll(sql -> sql.startsWith(start) ? written : sql);
                 found = true;
             }
@@ -417,12 +422,17 @@ public final class SpringDataMethods {
         if (found) {
             notes.add(label + " があるので、" + kind + " の代わりに、そこに書いた SQL を実行します。");
         }
+        if (!unchanged.isEmpty()) {
+            notes.add(label + " の SQL のうち、書き換える列の無いテーブル（" + String.join("、", unchanged)
+                    + "）のものは、Hibernate が実行しないことがあります。");
+        }
     }
 
     /** sql が、エンティティの @SQLInsert か @SQLUpdate に書いた SQL か */
     private static boolean written(JpaEntities.Entity e, JpaEntities entities, String kind, String sql) {
         return sql.equals(entities.customSql(e, kind, e.table()))
-                || entities.otherTables(e).keySet().stream().anyMatch(t -> sql.equals(entities.customSql(e, kind, t)));
+                || entities.otherTables(e).keySet().stream().anyMatch(t -> sql.equals(entities.customSql(e, kind, t)))
+                || entities.descendants(e).stream().anyMatch(child -> written(child, entities, kind, sql));
     }
 
     /** 主キーの値をテーブルで作るエンティティの、そのテーブルの読み書き */

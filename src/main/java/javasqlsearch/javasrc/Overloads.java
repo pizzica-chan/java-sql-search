@@ -1,5 +1,8 @@
 package javasqlsearch.javasrc;
 
+import com.github.javaparser.ast.body.ConstructorDeclaration;
+import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.TypeDeclaration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -55,6 +58,46 @@ final class Overloads {
         List<M> narrowest = all.stream().filter(c -> all.stream()
                 .allMatch(d -> c == d || narrower(params.apply(c), params.apply(d)))).toList();
         return narrowest.size() == 1 ? narrowest : possible;
+    }
+
+    /**
+     * 型が args の値（分からなければ null）を渡して呼べる type のコンストラクター。可変長の引数を受け取るものも含め、渡した値の型で決まらなければ 2 つ以上になる。
+     * from は、this(...) でほかのコンストラクターを呼ぶコンストラクター（自分は呼べないので除く）。無ければ null
+     */
+    static List<ConstructorDeclaration> constructors(TypeDeclaration<?> type, List<String> args, ConstructorDeclaration from) {
+        int count = args.size();
+        List<ConstructorDeclaration> all = type.getConstructors().stream().filter(c -> c != from
+                && (c.getParameters().size() == count || variable(c) && count >= c.getParameters().size() - 1)).toList();
+        if (all.size() < 2) {
+            return all;
+        }
+        if (all.stream().noneMatch(Overloads::variable)) {
+            return choose(all, MemberTypes::parameterTypes, args);
+        }
+        List<ConstructorDeclaration> possible = all.stream().filter(c -> mayCall(c, args)).toList();
+        List<ConstructorDeclaration> fixed = possible.stream().filter(c -> !variable(c)).toList();
+        return possible.isEmpty() ? all : fixed.isEmpty() || args.contains(null) ? possible
+                : choose(fixed, MemberTypes::parameterTypes, args);
+    }
+
+    private static boolean variable(ConstructorDeclaration c) {
+        return c.getParameters().getLast().filter(Parameter::isVarArgs).isPresent();
+    }
+
+    private static boolean mayCall(ConstructorDeclaration c, List<String> args) {
+        List<String> params = MemberTypes.parameterTypes(c);
+        int last = params.size() - 1;
+        for (int i = 0; i < args.size(); i++) {
+            String arg = args.get(i);
+            boolean more = variable(c) && i >= last;
+            // 可変長の引数には、配列を 1 つだけ渡すこともできる
+            boolean array = more && i == last && args.size() == params.size() && arg != null && arg.endsWith("[]");
+            String param = more ? MemberTypes.simpleName(c.getParameter(last).getType()) : params.get(i);
+            if (!array && param != null && !mayAccept(arg, param)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private interface Check {
