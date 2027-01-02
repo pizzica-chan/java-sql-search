@@ -116,3 +116,8 @@ switchFall ~~ String s = "delete from "; switch (i) { case 1: { s += "@T"; break
 switchArrow ~~ StringBuilder s = new StringBuilder("delete from "); switch (i) { case 1 -> s.append("@T"); case 2 -> s.append("@T"); default -> throw new IllegalStateException(); } ~~ s.toString() ~~  ~~
 switchStart ~~ String s; switch (i) { case 1: s = "delete from "; s += "@T"; break; default: s = "delete from @T"; s += " "; } ~~ s ~~  ~~
 tmpl ~~  ~~ Q@T.T.render("@T") ~~  ~~ enum Q@T { T("delete from %s"); final String t; Q@T(String t) { this.t = t; } String render(Object... a) { return String.format(t, a); } }
+innerAssign ~~  ~~ f_@T ~~ String f_@T = ""; class I_@T { void w() { f_@T = "delete from @T"; } } ~~
+lambdaAssign ~~  ~~ f_@T ~~ String f_@T = ""; Runnable w_@T = () -> f_@T = "delete from @T"; ~~
+subAssign ~~  ~~ f_@T ~~ static String f_@T = ""; ~~ class Q@T extends @C { void w() { f_@T = "delete from @T"; } }
+emptyThenAdd ~~ String w = ""; if (b) { w += " where 1=1"; } ~~ "delete from @T" + w ~~  ~~
+caseBreak ~~ String s = "delete from @T"; switch (i) { case 1: s += " where 1=1"; if (b) { break; } s += " "; break; } ~~ s ~~  ~~

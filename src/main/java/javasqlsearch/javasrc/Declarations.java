@@ -1028,6 +1028,9 @@ final class Declarations {
         if (e instanceof AssignExpr a) {
             return exprType(a.getTarget());
         }
+        if (e instanceof com.github.javaparser.ast.expr.ConditionalExpr || e instanceof com.github.javaparser.ast.expr.SwitchExpr) {
+            return alternatives(e).size() > 1 ? argumentTypeNode(e) : null;
+        }
         if (e instanceof com.github.javaparser.ast.expr.ArrayAccessExpr a) {
             return exprType(a.getName()) instanceof ArrayType t ? t.getComponentType() : null;
         }
@@ -1448,6 +1451,15 @@ final class Declarations {
         Type t = exprType(scope);
         if (t == null && scope instanceof NameExpr n && Character.isUpperCase(n.getNameAsString().charAt(0))) {
             return new ClassOrInterfaceType(null, n.getNameAsString());
+        }
+        if (t == null && scope instanceof FieldAccessExpr f && members != null && Character.isUpperCase(f.getNameAsString().charAt(0))
+                && f.toString().matches("[\\w$.]+") && members.projectType(f, f.toString()) != null) {
+            // パッケージか外側のクラスから書いたクラスの名前（app.Holder.DAO の app.Holder）
+            ClassOrInterfaceType written = null;
+            for (String part : f.toString().split("\\.")) {
+                written = new ClassOrInterfaceType(written, part);
+            }
+            return written;
         }
         return t instanceof ClassOrInterfaceType c ? c : null;
     }

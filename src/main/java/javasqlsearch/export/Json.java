@@ -72,7 +72,8 @@ public final class Json {
                 case '\t' -> sb.append("\\t");
                 default -> {
                     // < > & も逃がして、HTML に埋め込まれても安全にする
-                    if (c < 0x20 || c == '<' || c == '>' || c == '&' || c == ' ' || c == ' ') {
+                    if (c < 0x20 || c == '<' || c == '>' || c == '&' || c == ' ' || c == ' '
+                            || Character.isSurrogate(c) && !paired(s, i)) {
                         sb.append(String.format("\\u%04x", (int) c));
                     } else {
                         sb.append(c);
@@ -81,5 +82,11 @@ public final class Json {
             }
         }
         sb.append('"');
+    }
+
+    /** i の文字が、前か後ろの文字と合わせて絵文字などの 1 字になるか。ならない文字は UTF-8 で書けないので、逃がして書く */
+    private static boolean paired(String s, int i) {
+        return Character.isHighSurrogate(s.charAt(i)) ? i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))
+                : i > 0 && Character.isHighSurrogate(s.charAt(i - 1));
     }
 }

@@ -25,7 +25,7 @@ final class Markdown {
             longest = Math.max(longest, m.group().length());
         }
         String fence = "`".repeat(longest + 1);
-        sb.append(fence).append("sql\n").append(sql.strip()).append('\n').append(fence).append("\n\n");
+        sb.append(fence).append("sql\n").append(sql.strip().replaceAll("\\r\\n?", "\n")).append('\n').append(fence).append("\n\n");
     }
 
     static void table(StringBuilder sb, List<String> heads, List<Boolean> numbers, List<List<String>> rows) {

@@ -1,6 +1,12 @@
 package javasqlsearch;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -76,6 +82,17 @@ final class Cli {
         return name.indexOf('.') < 0 ? null : ExportFormat.of(name.substring(name.lastIndexOf('.') + 1)).orElse(null);
     }
 
+    /** ファイルに書けなかった理由 */
+    private static String reason(IOException e) {
+        if (e instanceof NoSuchFileException) {
+            return "出力先のフォルダがありません";
+        }
+        if (e instanceof AccessDeniedException) {
+            return "書き込めないか、ほかのアプリで開いています";
+        }
+        return e instanceof FileSystemException f && f.getReason() != null ? f.getReason() : e.toString();
+    }
+
     static int run(String[] args) throws Exception {
         if (args.length == 0) {
             System.err.println(USAGE);
@@ -132,7 +149,12 @@ final class Cli {
                         }
                         types = chosen;
                     } else if (a.startsWith("--out=")) {
-                        out = Paths.get(a.substring("--out=".length()));
+                        try {
+                            out = Paths.get(a.substring("--out=".length()));
+                        } catch (InvalidPathException e) {
+                            System.err.println("--out のファイルの名前に使えない文字があります: " + e.getInput());
+                            return 2;
+                        }
                         if (format(out) == null) {
                             System.err.println("--out には、拡張子が .csv、.json、.md、.html のファイルを指定してください: " + out);
                             return 2;
@@ -181,7 +203,13 @@ final class Cli {
                 return 2;
             }
             ExportHead head = ExportHead.of("SQL の一覧", result, String.join(" ", quoted), options, query, Map.of());
-            Files.writeString(out, StatementExport.write(format(out), head, matched));
+            try {
+                // Files.writeString は、SQL に絵文字の半分だけの文字（対にならないサロゲート）があると例外を投げる
+                Files.write(out, StatementExport.write(format(out), head, matched).getBytes(StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                System.err.println("ファイルに出力できません（" + reason(e) + "）: " + out);
+                return 2;
+            }
             System.out.println(matched.size() + " 件の文を " + out + " に出力しました。");
             return matched.isEmpty() ? 1 : 0;
         }

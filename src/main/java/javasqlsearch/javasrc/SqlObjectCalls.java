@@ -502,6 +502,12 @@ final class SqlObjectCalls {
 
     /** scope のオブジェクトの文 */
     private Set<Target> outside(Path file, Node call, Expression scope, String name) {
+        List<Expression> sides = Declarations.alternatives(scope);
+        if (sides.size() > 1) {
+            // (admin ? adminUpdate : userUpdate).update(1) は、どちらのオブジェクトの文でもあるとする
+            return sides.stream().flatMap(side -> outside(file, call, side, name).stream())
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+        }
         Values values = values(file, scope, 0);
         String written = values.complete() ? null : declarations.receiverTypeName(scope);
         if (!values.complete() && scope instanceof TypeExpr t && t.getType() instanceof ClassOrInterfaceType c) {

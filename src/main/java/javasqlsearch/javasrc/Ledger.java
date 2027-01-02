@@ -1,7 +1,12 @@
 package javasqlsearch.javasrc;
 
+import com.github.javaparser.ast.DataKey;
+import com.github.javaparser.ast.Node;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -14,6 +19,14 @@ public final class Ledger {
 
     private final Set<String> sqls = ConcurrentHashMap.newKeySet();
     private final Set<String> places = ConcurrentHashMap.newKeySet();
+    private final Set<String> warned = ConcurrentHashMap.newKeySet();
+    private final Set<String> seen = ConcurrentHashMap.newKeySet();
+    /** テーブルの名前の無い SQL を実行する所（ファイル:行）と、その SQL */
+    private final Map<String, String> noTables = Collections.synchronizedMap(new LinkedHashMap<>());
+
+    /** {@link #seen} に控えた文字列の印 */
+    private static final DataKey<Boolean> SEEN = new DataKey<>() {
+    };
 
     /** 1 つの警告に書く所の数の上限 */
     private static final int MAX_PLACES = 10;
@@ -31,9 +44,50 @@ public final class Ledger {
     /** 警告に出す所（ファイル:行）を控えに足して、警告の文に書く形にする */
     String places(Collection<String> all) {
         places.addAll(all);
+        warned.addAll(all);
         List<String> list = List.copyOf(all);
         return String.join("、", list.subList(0, Math.min(MAX_PLACES, list.size())))
                 + (list.size() > MAX_PLACES ? " ほか " + (list.size() - MAX_PLACES) + " 個" : "");
+    }
+
+    /** SHOW TABLES や COMMIT のように、テーブルの名前の無い SQL を実行する所（ファイル:行）。文にしないので、お知らせに出す */
+    void noTable(String place, String sql) {
+        places.add(place);
+        noTables.putIfAbsent(place, sql);
+    }
+
+    Map<String, String> noTables() {
+        return noTables;
+    }
+
+    /**
+     * 値を読んだ文字列のリテラル。同じ SQL を 2 か所に書いて、片方だけを読めたときに、もう片方を見分けるのに使う。
+     * 空白の無い短い文字列は、SQL の文ではないので控えない
+     */
+    void seen(Node literal, String text, JavaSources sources) {
+        if (text.length() > 8 && !literal.containsData(SEEN) && text.chars().anyMatch(c -> c <= ' ' || c == '(' || c == '*')) {
+            literal.setData(SEEN, true);
+            String key = key(literal, sources);
+            if (key != null) {
+                seen.add(key);
+            }
+        }
+    }
+
+    boolean seen(Node literal, JavaSources sources) {
+        String key = key(literal, sources);
+        return key == null || seen.contains(key);
+    }
+
+    /** 同じファイルを読み直しても変わらない、リテラルの場所 */
+    private static String key(Node literal, JavaSources sources) {
+        return literal.getBegin().flatMap(p -> literal.findCompilationUnit().flatMap(u -> sources.locate(u, null))
+                .map(l -> l.file() + ":" + p.line + ":" + p.column)).orElse(null);
+    }
+
+    /** 警告に出した所か（実行しないと分かった所は含めない） */
+    boolean warned(String place) {
+        return warned.contains(place);
     }
 
     Set<String> sqls() {

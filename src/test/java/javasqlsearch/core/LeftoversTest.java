@@ -117,4 +117,123 @@ class LeftoversTest {
         assertTrue(leftovers(r).get(0).contains("A.java:3"), leftovers(r).toString());
         assertFalse(leftovers(r).get(0).contains("2 か所"), leftovers(r).toString());
     }
+
+    /** 2 つ以上のテーブルを使う文、省略した書き方、あとからつなぐ一部も、SQL の形として数える */
+    @Test
+    void findsOtherShapesOfSql() throws Exception {
+        load("a/Member.java", "package a; import jakarta.persistence.*; @Entity public class Member { @Id Long id; }");
+        for (String sql : List.of("delete o from s_t o join c_t c on c.id = o.cid", "delete a, b from s_t a, c_t b where a.id = b.id",
+                "delete from s_t using c_t where 1 = 1", "delete s_t where id = 1", "update s_t o join c_t c on c.id = o.cid set o.x = 1",
+                "update s_t o, c_t c set o.x = 1 where c.id = o.cid", "update only s_t set a = 1", "insert s_t (id) values (1)",
+                "insert ignore into s_t (id) values (1)", "insert into s_t default values", "select*from s_t", "select count(*)from s_t",
+                "select top 1 * from s_t", "exists (select 1 from s_t where x = 1)", " where id in (select id from s_t)",
+                "explain select * from s_t", "show columns from s_t", "drop table if exists s_t", "from Member")) {
+            LoadResult r = load("a/A.java", "package a; class A { void a(Engine e) { e.go(\"" + sql + "\"); } }");
+            assertEquals(1, leftovers(r).size(), sql + " " + r.warnings());
+            assertTrue(leftovers(r).get(0).contains(sql.startsWith("from") ? "Member" : "s_t"), sql + " " + leftovers(r));
+        }
+        for (String text : List.of("Delete user from group", "Delete users from group, where applicable", "update failed, set retry",
+                "Update a, b and set c", "exists (already)", "delete user where possible", "Insert name (required)", "from Tokyo",
+                "where are you", "Select date", "Explain how to select items", "Begin the update of data; then end")) {
+            LoadResult r = load("a/A.java", "package a; class A { void a(Engine e) { e.go(\"" + text + "\"); } }");
+            assertEquals(List.of(), leftovers(r), text);
+        }
+    }
+
+    /** 同じ SQL か、その一部を 2 か所に書いて、片方だけを読めたとき */
+    @Test
+    void countsEachPlaceOfTheSameSql() throws Exception {
+        LoadResult r = load("a/A.java", """
+                package a;
+                class A {
+                    org.springframework.jdbc.core.JdbcTemplate j;
+                    void a() { j.queryForList("select a from s_t where b = 1"); }
+                    void b(Engine e) { e.go("select a from s_t where b = 1"); }
+                    void c(Engine e) { e.go("select a from s_t"); }
+                }
+                """);
+        assertEquals(1, leftovers(r).size(), r.warnings().toString());
+        assertTrue(leftovers(r).get(0).contains("A.java:5") && leftovers(r).get(0).contains("A.java:6")
+                && !leftovers(r).get(0).contains("A.java:4"), leftovers(r).toString());
+    }
+
+    /** ほかの警告に出した所は、テーブルの名前だけをお知らせに出す */
+    @Test
+    void doesNotRepeatOtherWarnings() throws Exception {
+        LoadResult r = load("a/A.java", """
+                package a;
+                class A {
+                    org.springframework.jdbc.core.JdbcTemplate j;
+                    void a() { j.update(ext.Lib.sign("delete from hidden_t where x = 1")); }
+                }
+                """);
+        assertEquals(List.of(), leftovers(r));
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("A.java:4")), r.warnings().toString());
+        assertTrue(r.notes().stream().anyMatch(n -> n.contains("hidden_t")), r.notes().toString());
+    }
+
+    /** ログと例外の文言と、比べるだけの文字列は実行しない */
+    @Test
+    void ignoresSqlThatIsNotRun() throws Exception {
+        LoadResult r = load("a/A.java", """
+                package a;
+                class A {
+                    void a(Object o) {
+                        log.info("select a from log_t");
+                        LoggerFactory.getLogger(A.class).debug("delete from log_t where x = {}", 1);
+                        if ("select a from cmp_t".equals(o)) throw new IllegalStateException("select a from ex_t");
+                    }
+                }
+                """);
+        assertEquals(List.of(), leftovers(r));
+    }
+
+    /** sb.append で続けて足す SQL は 1 か所に数える */
+    @Test
+    void countsOneBuilderOnce() throws Exception {
+        LoadResult r = load("a/A.java", """
+                package a;
+                class A {
+                    String a() {
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("select * from one_t o ").append("left join two_t t on t.id = o.id ");
+                        sb.append("left join three_t h on h.id = o.id");
+                        return sb.toString();
+                    }
+                }
+                """);
+        assertTrue(leftovers(r).get(0).contains("1 か所") && leftovers(r).get(0).contains("one_t") && leftovers(r).get(0).contains("two_t")
+                && leftovers(r).get(0).contains("three_t"), leftovers(r).toString());
+    }
+
+    /** 変数で渡す SQL と、ほかのライブラリにも多い名前のメソッド */
+    @Test
+    void warnsOfVariableSqlGivenToCommonNames() throws Exception {
+        for (String call : List.of("h.t().update(s)", "h.em().createQuery(s)", "h.st().execute(s)", "h.st().addBatch(s)",
+                "h.t().query(s, x -> { })", "h.t().update(\"/* x */ \" + s)", "lib.Db.get().update(s)", "f.execute(wrap(load()))", "g.execute(ext.Lib.sign(sql))")) {
+            LoadResult r = load("a/A.java", "package a; class A { Holder h; Foo f; Object g; String wrap(String q) { return \"/* x */ \" + q; }"
+                    + " native String load(); void a(String s, String sql) {\n" + call + "; } }");
+            assertTrue(r.warnings().stream().anyMatch(w -> w.contains("A.java:2")), call + " " + r.warnings());
+        }
+        for (String call : List.of("d.update(s.getBytes())", "e.execute(r)", "m.update(s)", "d.update(\"x\")",
+                "rest.execute(url, null)", "lib.web.Uri.of(s).query(\"port=\" + s)", "tx.execute(st -> run(SQL_X, st))")) {
+            LoadResult r = load("a/A.java", "package a; class A { java.security.MessageDigest d; java.util.concurrent.Executor e; Runnable r; My m;"
+                    + " lib.web.RestTemplate rest; lib.tx.TransactionTemplate tx; static final String SQL_X = \"\"; String url; Object run(String s, Object o) { return o; }"
+                    + " void a(String s) {\n" + call + "; } } class My { void update(String s) { } }");
+            assertEquals(List.of(), r.warnings(), call);
+        }
+    }
+
+    /** テーブルの名前の無い SQL は、文にしないでお知らせに出す */
+    @Test
+    void notesSqlWithoutTables() throws Exception {
+        LoadResult r = load("a/A.java", """
+                package a;
+                class A {
+                    org.springframework.jdbc.core.JdbcTemplate j;
+                    void a() { j.queryForList("SHOW TABLES"); }
+                }
+                """);
+        assertTrue(r.notes().stream().anyMatch(n -> n.contains("A.java:4") && n.contains("SHOW TABLES")), r.notes().toString());
+    }
 }

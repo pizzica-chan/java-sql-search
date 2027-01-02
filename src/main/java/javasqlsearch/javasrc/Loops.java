@@ -86,7 +86,7 @@ final class Loops {
         return active.stream().anyMatch(a -> a.count() > 0 && Declarations.contains(a.node(), n) && Declarations.contains(a.node(), use));
     }
 
-    private static boolean repeats(Node n) {
+    static boolean repeats(Node n) {
         return n instanceof com.github.javaparser.ast.stmt.ForStmt || n instanceof com.github.javaparser.ast.stmt.ForEachStmt
                 || n instanceof com.github.javaparser.ast.stmt.WhileStmt || n instanceof com.github.javaparser.ast.stmt.DoStmt
                 || n instanceof com.github.javaparser.ast.expr.LambdaExpr;

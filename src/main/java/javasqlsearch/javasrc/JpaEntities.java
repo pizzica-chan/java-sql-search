@@ -173,7 +173,6 @@ public final class JpaEntities {
     /** @SQLInsert、@SQLUpdate、@SQLSelect、@Loader に書いた SQL（完全な名前から。中の Map はアノテーションの名前から） */
     private final Map<String, Map<String, String>> customSqls = new HashMap<>();
     /** @SQLDelete に書いた、1 件ずつの削除で DELETE の代わりに実行する SQL（完全な名前から） */
-    private final Map<String, String> sqlDeletes = new HashMap<>();
     /** @SoftDelete のエンティティ（完全な名前）から、削除したかを入れる列と、削除していない行の値 */
     private final Map<String, Discriminator> softDeletes = new HashMap<>();
     /** 読まないアノテーション（@Filter など）を書いたエンティティ（完全な名前）から、注意 */
@@ -504,6 +503,11 @@ public final class JpaEntities {
     /** エンティティが 1 つも無いか */
     public boolean isEmpty() {
         return byClass.isEmpty();
+    }
+
+    /** エンティティの名前 */
+    public Set<String> names() {
+        return java.util.Collections.unmodifiableSet(byName.keySet());
     }
 
     /** JPQL のエンティティ名か、クラスの単純名か完全な名前で探す */
@@ -995,23 +999,21 @@ public final class JpaEntities {
             annotation(anns, "SoftDelete").ifPresent(a -> softDeletes.putIfAbsent(className,
                     softDelete(a, anns, joined && c != loc ? read(c).table() : table, ctx)));
         }
-        String delete = text(own, "SQLDelete", "sql", ctx);
-        if (delete != null) {
-            sqlDeletes.put(className, delete);
-            sources.ledger().sql(delete);
-        }
         idGenerator(chain, loc, className, ctx);
-        Map<String, String> custom = customSqls(own, ctx);
+        List<AnnotationExpr> unreadSqls = new ArrayList<>();
+        Map<String, String> custom = customSqls(own, ctx, unreadSqls);
         if (!custom.isEmpty()) {
             customSqls.put(className, custom);
             custom.values().forEach(sources.ledger()::sql);
         }
         List<AnnotationExpr> written = new ArrayList<>(own.stream()
-                .filter(a -> !custom.containsKey(a.getName().getIdentifier())).toList());
+                .filter(a -> !a.getName().getIdentifier().matches("SQL(?:Insert|Update|Delete|Select)s?")
+                        && !(a.getName().getIdentifier().equals("Loader") && custom.containsKey("Loader"))).toList());
+        written.addAll(unreadSqls);
         loc.type().getFields().forEach(f -> written.addAll(f.getAnnotations()));
         loc.type().getMethods().forEach(m -> written.addAll(m.getAnnotations()));
         List<String> unread = List.of("Filter", "Filters", "FilterJoinTable", "SQLInsert", "SQLInserts", "SQLUpdate",
-                        "SQLUpdates", "SQLSelect", "Loader", "SQLDeleteAll", "JoinFormula", "JoinColumnOrFormula",
+                        "SQLUpdates", "SQLDelete", "SQLDeletes", "SQLSelect", "Loader", "SQLDeleteAll", "JoinFormula", "JoinColumnOrFormula",
                         "JoinColumnsOrFormulas", "AssociationOverride", "AssociationOverrides", "Any", "ManyToAny").stream()
                 .filter(n -> annotation(written, n).isPresent()).map(n -> "@" + n).toList();
         if (!unread.isEmpty()) {
@@ -1084,13 +1086,25 @@ public final class JpaEntities {
                 ? new IdTable(physical("hibernate_sequences"), physical("sequence_name"), physical("next_val"), false) : written;
     }
 
-    /** @SQLInsert などに書いた SQL を、アノテーションの名前から引く。読めないものと、ほかのテーブルのためのものは入れない */
-    private Map<String, String> customSqls(List<AnnotationExpr> own, ExprEvaluator.Ctx ctx) {
+    /**
+     * @SQLInsert などに書いた SQL を、アノテーションの名前とテーブルの名前から引く。table を書いていなければ、エンティティの
+     * 主なテーブルのためのもので、テーブルの名前を空にする
+     *
+     * @param unread SQL を読めないアノテーションを足す所
+     */
+    private Map<String, String> customSqls(List<AnnotationExpr> own, ExprEvaluator.Ctx ctx, List<AnnotationExpr> unread) {
         Map<String, String> out = new LinkedHashMap<>();
-        for (String name : List.of("SQLInsert", "SQLUpdate", "SQLSelect")) {
-            String sql = text(own, name, "sql", ctx);
-            if (sql != null && text(own, name, "table", ctx) == null) {
-                out.put(name, sql);
+        for (String name : List.of("SQLInsert", "SQLUpdate", "SQLDelete", "SQLSelect")) {
+            List<AnnotationExpr> all = new ArrayList<>(own.stream().filter(a -> a.getName().getIdentifier().equals(name)).toList());
+            annotation(own, name + "s").ifPresent(a -> all.addAll(annotations(a, "value")));
+            for (AnnotationExpr a : all) {
+                String sql = text(List.of(a), name, "sql", ctx);
+                String table = text(List.of(a), name, "table", ctx);
+                if (sql == null) {
+                    unread.add(a);
+                } else {
+                    out.putIfAbsent(name + " " + (table == null ? "" : physical(table).toLowerCase(Locale.ROOT)), sql);
+                }
             }
         }
         String loader = text(own, "Loader", "namedQuery", ctx);
@@ -1107,14 +1121,17 @@ public final class JpaEntities {
     }
 
     /**
-     * Hibernate が作る SQL の代わりに実行する、エンティティに書いた SQL。
+     * Hibernate がテーブル table に作る SQL の代わりに実行する、エンティティに書いた SQL。書いていなければ null
      *
-     * @param kind INSERT（@SQLInsert）、UPDATE（@SQLUpdate）、SELECT（主キーで読む SQL の代わりの @SQLSelect と @Loader）
+     * @param kind INSERT（@SQLInsert）、UPDATE（@SQLUpdate）、DELETE（@SQLDelete）、SELECT（主キーで読む SQL の代わりの
+     *             @SQLSelect と @Loader）
      */
-    public String customSql(Entity e, String kind) {
+    public String customSql(Entity e, String kind, String table) {
         Map<String, String> found = customSqls.getOrDefault(e.className(), Map.of());
-        return kind.equals("INSERT") ? found.get("SQLInsert") : kind.equals("UPDATE") ? found.get("SQLUpdate")
-                : found.getOrDefault("SQLSelect", found.get("Loader"));
+        String name = "SQL" + kind.charAt(0) + kind.substring(1).toLowerCase(Locale.ROOT) + " ";
+        String main = table.equals(e.table()) ? found.get(name) : null;
+        String simple = table.substring(table.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        return main != null ? main : found.getOrDefault(name + simple, kind.equals("SELECT") ? found.get("Loader") : null);
     }
 
     /** @SoftDelete に書いた（書いていなければ既定の）列と、削除していない行の値 */
@@ -1191,7 +1208,8 @@ public final class JpaEntities {
     /** 1 件ずつの削除で、DELETE の代わりに実行する UPDATE（@SQLDelete か @SoftDelete）。無ければ null */
     public String deleteSql(Entity e) {
         Discriminator soft = softDelete(e);
-        return sqlDeletes.containsKey(e.className()) ? sqlDeletes.get(e.className()) : soft == null ? null
+        String written = customSql(e, "DELETE", e.table());
+        return written != null ? written : soft == null ? null
                 : "UPDATE " + soft.table() + " SET " + soft.column() + " = " + soft.value() + " WHERE "
                         + String.join(" AND ", (idColumns(e).size() == 1 ? List.of(idColumnIn(e, soft.table()))
                                 : idColumns(e)).stream().map(c -> c + " = ?").toList());

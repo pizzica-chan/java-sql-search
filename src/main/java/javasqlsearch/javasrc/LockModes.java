@@ -105,10 +105,22 @@ final class LockModes {
      * q.setLockMode(...) も読む
      */
     static Lock ofQuery(MethodCallExpr create) {
+        return ofQuery(create, SETTERS);
+    }
+
+    /** ネイティブのクエリでは例外になる、setLockMode で渡すロック */
+    static Lock refusedByNative(MethodCallExpr create) {
+        return ofQuery(create, Set.of("setLockMode"));
+    }
+
+    /** ネイティブのクエリに setLockMode か @Lock でロックを指定したときの注意 */
+    static final String NATIVE_NOTE = "ネイティブのクエリに、setLockMode か @Lock でロックを指定しています。Hibernate では実行すると例外になるので、FOR UPDATE は付けていません。";
+
+    private static Lock ofQuery(MethodCallExpr create, Set<String> setters) {
         List<Expression> args = new ArrayList<>();
         MethodCallExpr last = create;
         for (MethodCallExpr next = chained(create); next != null; next = chained(next)) {
-            if (SETTERS.contains(next.getNameAsString())) {
+            if (setters.contains(next.getNameAsString())) {
                 args.addAll(next.getArguments());
             }
             last = next;
@@ -118,7 +130,7 @@ final class LockModes {
                 : parent instanceof AssignExpr a && a.getTarget() instanceof NameExpr n ? n.getNameAsString() : null;
         Node method = create.findAncestor(CallableDeclaration.class).orElse(null);
         if (variable != null && method != null) {
-            for (MethodCallExpr c : method.findAll(MethodCallExpr.class, c -> SETTERS.contains(c.getNameAsString()))) {
+            for (MethodCallExpr c : method.findAll(MethodCallExpr.class, c -> setters.contains(c.getNameAsString()))) {
                 Expression scope = c.getScope().orElse(null);
                 while (scope instanceof MethodCallExpr inner) {
                     scope = inner.getScope().orElse(null);

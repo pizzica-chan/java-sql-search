@@ -17,9 +17,11 @@ public final class Csv {
             if (i > 0) {
                 sb.append(',');
             }
-            String c = safe(cells.get(i)).replace("\r\n", "\n").replace("\n", "\r\n");
+            String c = safe(cells.get(i)).replaceAll("\\r\\n?|\\n", "\r\n");
             if (c.length() > MAX_CELL) {
-                c = c.substring(0, MAX_CELL - CUT.length()) + CUT;
+                int end = MAX_CELL - CUT.length();
+                // 絵文字などの 2 つの文字で 1 字になるものを、途中で切らない
+                c = c.substring(0, Character.isHighSurrogate(c.charAt(end - 1)) ? end - 1 : end) + CUT;
             }
             sb.append('"').append(c.replace("\"", "\"\"")).append('"');
         }

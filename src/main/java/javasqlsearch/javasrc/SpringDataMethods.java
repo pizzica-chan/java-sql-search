@@ -190,8 +190,8 @@ public final class SpringDataMethods {
                                 + version(e, other, entities));
                     }
                 });
-                custom(e, entities, sqls, notes, "INSERT", "INSERT INTO " + t + " ", "@SQLInsert");
-                custom(e, entities, sqls, notes, "UPDATE", "UPDATE " + t + " ", "@SQLUpdate");
+                custom(e, entities, others.keySet(), sqls, notes, "INSERT", "@SQLInsert");
+                custom(e, entities, others.keySet(), sqls, notes, "UPDATE", "@SQLUpdate");
                 idTable(e, entities, sqls, notes);
                 joinTables(e, entities, sqls, notes, true);
                 audits(e, entities, sqls, notes, true);
@@ -200,7 +200,7 @@ public final class SpringDataMethods {
             }
             case "findById", "getOne", "getById", "getReferenceById" -> {
                 sqls.add(select + " WHERE " + byIdAliased);
-                custom(e, entities, sqls, notes, "SELECT", "SELECT ", "@SQLSelect か @Loader");
+                custom(e, entities, Set.of(), sqls, notes, "SELECT", "@SQLSelect か @Loader");
                 elementSelects(e, entities, sqls, notes);
                 if (!method.equals("findById")) {
                     notes.add("Spring Data JPA は、エンティティの値を初めて読むときに SELECT を実行します。");
@@ -231,8 +231,11 @@ public final class SpringDataMethods {
                 if (instead != null) {
                     notes.add("@SQLDelete か @SoftDelete があるので、DELETE の代わりに UPDATE などの SQL を実行します。");
                 }
-                deleted.forEach(other -> sqls.add("DELETE FROM " + other + " WHERE "
-                        + equal(idsIn(e, other, entities)) + version(e, other, entities)));
+                for (String other : deleted) {
+                    String custom = entities.customSql(e, "DELETE", other);
+                    sqls.add(custom != null ? custom : "DELETE FROM " + other + " WHERE " + equal(idsIn(e, other, entities))
+                            + version(e, other, entities));
+                }
                 sqls.add(select + " WHERE " + byIdAliased);
                 Query links = deletesWithEntity(e, entities);
                 sqls.addAll(links.sqls());
@@ -354,9 +357,9 @@ public final class SpringDataMethods {
         for (String sql : base.sqls()) {
             String[] words = sql.strip().split("[\\s(]+", 4);
             // @SQLInsert などに書いた SQL は、小文字のこともある
-            boolean insert = sql.equals(entities.customSql(e, "INSERT")) || words.length > 2
+            boolean insert = written(e, entities, "INSERT", sql) || words.length > 2
                     && words[0].equalsIgnoreCase("INSERT") && own.stream().anyMatch(words[2]::equalsIgnoreCase);
-            boolean update = sql.equals(entities.customSql(e, "UPDATE"))
+            boolean update = written(e, entities, "UPDATE", sql)
                     || words[0].equalsIgnoreCase("UPDATE") && own.stream().anyMatch(words[1]::equalsIgnoreCase);
             if (idTable != null && kind == EntityOperations.Kind.UPDATE && sql.contains(" " + idTable.table() + " ")) {
                 // もうある行を書き換えるだけなら、主キーの値を作らない
@@ -393,14 +396,33 @@ public final class SpringDataMethods {
         return new Query(sqls, notes);
     }
 
-    /** Hibernate が作る SQL を、エンティティのアノテーション label に書いた SQL に替える */
-    private static void custom(JpaEntities.Entity e, JpaEntities entities, List<String> sqls, List<String> notes, String kind,
-                               String start, String label) {
-        String written = entities.customSql(e, kind);
-        if (written != null) {
-            sqls.replaceAll(sql -> sql.startsWith(start) ? written : sql);
+    /** Hibernate が自分のテーブルと others に作る SQL を、エンティティのアノテーション label に書いた SQL に替える */
+    private static void custom(JpaEntities.Entity e, JpaEntities entities, java.util.Collection<String> others, List<String> sqls,
+                               List<String> notes, String kind, String label) {
+        List<String> tables = new ArrayList<>(List.of(e.table()));
+        tables.addAll(others);
+        boolean found = false;
+        for (String table : tables) {
+            String written = entities.customSql(e, kind, table);
+            if (written != null) {
+                String start = switch (kind) {
+                    case "INSERT" -> "INSERT INTO " + table + " ";
+                    case "UPDATE" -> "UPDATE " + table + " ";
+                    default -> "SELECT ";
+                };
+                sqls.replaceAll(sql -> sql.startsWith(start) ? written : sql);
+                found = true;
+            }
+        }
+        if (found) {
             notes.add(label + " があるので、" + kind + " の代わりに、そこに書いた SQL を実行します。");
         }
+    }
+
+    /** sql が、エンティティの @SQLInsert か @SQLUpdate に書いた SQL か */
+    private static boolean written(JpaEntities.Entity e, JpaEntities entities, String kind, String sql) {
+        return sql.equals(entities.customSql(e, kind, e.table()))
+                || entities.otherTables(e).keySet().stream().anyMatch(t -> sql.equals(entities.customSql(e, kind, t)));
     }
 
     /** 主キーの値をテーブルで作るエンティティの、そのテーブルの読み書き */

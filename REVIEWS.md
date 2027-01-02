@@ -1860,3 +1860,33 @@
     - `@EntityGraph(value = ..., attributePaths = ...)` は、`value` の名前のグラフがあれば `attributePaths` を使わない（`Jpa21Utils`）。アノテーションの説明には逆の動きが書いてあるので、使わないことを注意に出す
     - `@CreationTimestamp` の既定と、Spring Data の `@CreatedBy`、`@CreatedDate` の列は、Hibernate が UPDATE でも今の値を書くので、そのままにする
     - ラムダの引数に式を挟んだ呼び出し（`map(v -> wrap(v + 1))`）で、型の違うオーバーロードの両方を候補にすること。漏れにはならない
+
+## 2027-01-03 照らし合わせの警告をすり抜けるもの（6755983 のあと）
+
+- 観点: 外部の再検証（6755983）で残った項目と、その形を変えたもの。Hibernate の動きは 6.6.4 のソースで確かめた
+- 範囲: 新しい `SqlShape` と `LooseCalls`、`Leftovers`、`Ledger`、`ExprEvaluator`、`JavaSources`、`SqlObjectCalls`、`CallerFinder`、`JpaEntities`、`Cli`。実際のプロジェクトは前回と同じ 12 個。画面の表示はブラウザーでは確かめていない
+- モデル: Claude（エフォート: 不明）
+- 結果: 次のものを直した（`LeftoversTest`、`WholeReviewTest`、`WholeReviewJpaTest`、`CliTest`）
+  - 照らし合わせの警告
+    - 2 つ以上のテーブルを使う DELETE と UPDATE、INTO の無い INSERT、`select*from`、`exists (select ...)`、`where id in (select ...)`、`from Entity` を、SQL の形として数えていなかった。yudao の Flowable のネイティブの SQL など、実際のプロジェクトでも読めていない SQL が見つかった
+    - `createQuery`、`execute`、`update`、`query`、`addBatch` に変数の SQL を渡す所は、相手の型が分からないと何も出なかった
+    - 読めた SQL と同じか、その一部の SQL をほかの所にも書いていると、そちらが読めていなくても出なかった。値を読んだ文字列の場所を控えて、所ごとに数える
+    - ほかの警告に出した所と、ログ、例外の文言、比べるだけの文字列も数えていた
+    - `SHOW TABLES` のように、テーブルの名前の無い SQL は何も出なかった
+  - 値の読み方
+    - `"n" + (x ? "_a" : "_b") + (y ? "_c" : "_d")` のように 2 つ以上の分かれ道で決まるテーブルの名前は、`n_a_c` と `n_b_d` だけを出し、注意には「すべてのテーブルと列を解析に含めています」と書いていた。名前を変える側のすべての組み合わせを読む
+    - `String suffix = ""; if (x) suffix += "_old";` で、足さないときのテーブルが出なかった
+    - 中に書いたクラス、フィールドのラムダ、子クラス（static のフィールド）からフィールドに入れ直す SQL が出ず、注意も無かった
+    - switch の case の中で足した値をその case の中で使うと、ほかの case の値も混じっていた。途中の `if (x) break;` で抜けるときの値は漏れていた
+    - `Holder.dao::execute` のように、型の名前で書いた static のフィールドを通すと、自分のメソッドの参照も JDBC の呼び出しにしていた
+  - 呼び出し元
+    - `(f ? a : b).update(1)` の `a` と `b` が、`SqlUpdate` を継承した抽象クラスか、インターフェースの型の変数だと、何も出なかった
+    - mapper と違う名前のファイルに書いた mapper の、親のインターフェースの変数から呼ぶ所が出なかった
+    - `IService<User>` 型の変数から呼ぶ所は型の決まらない呼び出しの警告に出す
+  - JPA
+    - `@SQLUpdate(table = "...")` のように、`@SecondaryTable` のテーブルのための SQL を読まず、`@SQLInserts` などに並べたものも読んでいなかった。`{ }` を付けない `call p(?)` を書くと、文の種類が SELECT になっていた
+    - ネイティブのクエリに指定したロックが、何も出なかった
+    - `String s = "";` と書いてあとからクエリを入れる変数を渡すと、空の文字列だけを見て、値の分からないクエリとして警告に出していた（OpenMRS で 1 件の文が増えた）
+  - 出力
+    - SQL に絵文字の半分だけの文字（対にならないサロゲート）があると、`--out` が例外で終わっていた。書けないファイルを指定したときも、理由を表示する
+- 変わったこと: ThingsBoard の `queryForList("EXPLAIN " + sql)` は、テーブルが `${sql}` の文にせず、値の分からない SQL の警告に出す。Fineract の 2 つの文で減ったテーブル（`m_loan` など）は、switch のほかの case の値が混じっていたもの

@@ -88,6 +88,19 @@ class CliTest {
         assertEquals(2, Cli.run(new String[] {dir.toString(), "table:users", "--out=" + dir.resolve("a.xlsx")}));
     }
 
+    /** 絵文字の半分だけの文字がある SQL と、書けないファイルを指定したとき */
+    @Test
+    void outputFileProblems() throws Exception {
+        Files.writeString(dir.resolve("A.java"), "class A { org.springframework.jdbc.core.JdbcTemplate j; "
+                + "void a() { j.queryForList(\"select a from t where b = '\\" + "uD83D'\"); } }", StandardCharsets.UTF_8);
+        for (String name : new String[] {"b.csv", "b.json", "b.md", "b.html"}) {
+            assertEquals(0, Cli.run(new String[] {dir.toString(), "--out=" + dir.resolve(name)}), name);
+            assertTrue(Files.readString(dir.resolve(name), StandardCharsets.UTF_8).contains(name.endsWith("json") ? "\\" + "ud83d" : name.endsWith("html") ? "&#39;?&#39;" : "'?'"), name);
+        }
+        String missing = errors(dir.toString(), "--out=" + dir.resolve("none").resolve("b.csv"));
+        assertTrue(missing.contains("出力先のフォルダがありません"), missing);
+    }
+
     /** 読み切れない文の知らせ。条件に一致しなかったかもしれない文と、除く条件に当てはまるのに残っているかもしれない文 */
     @Test
     void unreadNotices() throws Exception {

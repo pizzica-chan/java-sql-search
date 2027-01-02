@@ -181,4 +181,112 @@ class WholeReviewTest {
         assertEquals("API （認証）", entries.get("Login"));
         assertTrue(entries.get("Listener").startsWith("イベント @PostPersist"), entries.toString());
     }
+
+    private String tablesOf(String source) throws Exception {
+        write("S.java", "package a; import org.springframework.jdbc.core.*; import java.util.*;\n" + source);
+        return tables().values().toString();
+    }
+
+    /** 型の名前で書いた static のフィールドを通して、自分のメソッドを参照する */
+    @Test
+    void methodReferencesThroughStaticFields() throws Exception {
+        String types = "class H { static W w; static JdbcTemplate j; } class W { int execute(String s) { return 0; } void executeUpdate(String s) { } } ";
+        assertEquals("[]", tablesOf(types + "class S { void a() { List.of(\"delete from r_a\").forEach(H.w::execute); "
+                + "List.of(\"delete from r_b\").forEach(a.H.w::executeUpdate); } }"));
+        assertEquals("[r_c, r_d]", tablesOf(types + "class S { void a() { List.of(\"delete from r_c\").forEach(H.j::execute); } "
+                + "void b() { List.of(\"delete from r_d\").forEach(a.H.j::execute); } }"));
+    }
+
+    /** 中に書いたクラス、フィールドのラムダ、子クラスから、フィールドに入れ直す SQL */
+    @Test
+    void fieldsChangedByInnerClassesAndSubclasses() throws Exception {
+        String run = " JdbcTemplate j; void r() { j.queryForList(s); } ";
+        assertEquals("[f_a f_b]", tablesOf("class S { String s = \"select a from f_a\";" + run + "class I { void w() { s = \"select a from f_b\"; } } }"));
+        assertEquals("[f_a f_b]", tablesOf("class S { String s = \"select a from f_a\";" + run
+                + "class I { String s; void w() { S.this.s = \"select a from f_b\"; } } }"));
+        assertEquals("[f_a]", tablesOf("class S { String s = \"select a from f_a\";" + run + "class I { String s; void w() { s = \"select a from f_b\"; } } }"));
+        assertEquals("[f_a f_b]", tablesOf("class S { String s = \"select a from f_a\";" + run + "Runnable w = () -> s = \"select a from f_b\"; }"));
+        assertEquals("[f_a f_b]", tablesOf("class S { static String s = \"select a from f_a\";" + run + "} class T extends S { void w() { s = \"select a from f_b\"; } }"));
+        write("S.java", "package a; class S { String s = \"select a from f_a\"; org.springframework.jdbc.core.JdbcTemplate j; ext.X x; "
+                + "void r() { j.queryForList(s); } class I { void w() { s = x.load(); } } }");
+        String notes = MapperScanner.load(dir, n -> { }).statements().get(0).notes().toString();
+        assertTrue(notes.contains("値の分からない文字列を渡すこともあります"), notes);
+    }
+
+    /** 2 つ以上の分かれ道で決まるテーブルの名前 */
+    @Test
+    void namesDecidedByTwoBranches() throws Exception {
+        String start = "class S { JdbcTemplate j; void a(int x, int y) { String t = \"n\"; ";
+        String end = " j.update(\"delete from \" + t); } }";
+        assertEquals("[n_a_c n_a_d n_b_c n_b_d]", tablesOf(start
+                + "if (x == 1) t += \"_a\"; else t += \"_b\"; if (y == 1) t += \"_c\"; else t += \"_d\";" + end));
+        assertEquals("[n n_a n_a_c n_c]", tablesOf(start + "if (x == 1) t += \"_a\"; if (y == 1) t += \"_c\";" + end));
+        assertEquals("[n n_z]", tablesOf(start + "String u = \"\"; if (x == 1) { u += \"_z\"; } t = t + u;" + end));
+        assertEquals("[n n_a_x n_b_y]", tablesOf(start + "String u = \"\"; switch (x) { case 1: t += \"_a\"; u += \"_x\"; break; "
+                + "case 2: t += \"_b\"; u += \"_y\"; break; } t = t + u;" + end));
+        write("S.java", "package a; class S { org.springframework.jdbc.core.JdbcTemplate j; void a(int x, int y) { j.update(\"delete from \" "
+                + "+ (x > 1 ? \"n1\" : \"n2\") + \" where \" + (y > 1 ? \"k = 1\" : \"l = 1\")); } }");
+        LoadResult r = MapperScanner.load(dir, n -> { });
+        assertEquals("n1.k n1.l n2.k n2.l", columns(r, r.statements().get(0).id()));
+    }
+
+    /** 組み合わせが多ければ、残りのテーブルは入っていないことを注意に出す */
+    @Test
+    void notesNamesLeftOut() throws Exception {
+        StringBuilder ifs = new StringBuilder();
+        for (int i = 0; i < 9; i++) {
+            ifs.append("if (x > ").append(i).append(") t += \"_").append(i).append("\"; ");
+        }
+        write("S.java", "package a; class S { org.springframework.jdbc.core.JdbcTemplate j; void a(int x) { String t = \"n\"; " + ifs
+                + "j.update(\"delete from \" + t); } }");
+        String notes = MapperScanner.load(dir, n -> { }).statements().get(0).notes().toString();
+        assertTrue(notes.contains("残りの組み合わせのテーブルと列は入っていないことがあります"), notes);
+    }
+
+    /** case の中で足した値を、同じ case の中で使うとき、途中の break で抜けるとき、足す前に入れ直すとき */
+    @Test
+    void valuesAddedInCases() throws Exception {
+        String start = "class S { JdbcTemplate j; void a(int x) { String t = \"n\"; ";
+        String end = " j.update(\"delete from \" + t); } }";
+        assertEquals("[n_a, n_b]", tablesOf("class S { JdbcTemplate j; void a(int x) { String t = \"n\"; switch (x) { "
+                + "case 1: t += \"_a\"; j.update(\"delete from \" + t); break; case 2: t += \"_b\"; j.queryForList(\"select a from \" + t); } } }"));
+        assertEquals("[n n2 n2_b]", tablesOf(start + "switch (x) { case 1: t = \"n2\"; if (x > 3) { break; } t += \"_b\"; break; }" + end));
+        assertEquals("[n n2_b]", tablesOf(start + "switch (x) { case 1: t = \"n2\"; t += \"_b\"; break; }" + end));
+    }
+
+    /** 条件演算子で選ぶ SqlUpdate のオブジェクトが、抽象クラスかインターフェースの型の変数のとき */
+    @Test
+    void sqlObjectsChosenByConditions() throws Exception {
+        write("S.java", """
+                package a; import org.springframework.jdbc.object.*; import javax.sql.DataSource;
+                abstract class Q extends SqlUpdate { Q(DataSource d, String s) { super(d, s); } }
+                class Q1 extends Q { Q1(DataSource d) { super(d, "delete from q_1"); } }
+                interface Op { int update(Object... a); }
+                class O1 extends SqlUpdate implements Op { O1(DataSource d) { super(d, "delete from o_1"); } }
+                class S { Q a, b; Op x, y; boolean f;
+                  void abs() { (f ? a : b).update(1); }
+                  void itf() { (f ? x : y).update(1); } }
+                """);
+        Map<String, String> callers = new TreeMap<>();
+        for (SqlStatement s : MapperScanner.load(dir, n -> { }).statements()) {
+            s.callers().stream().filter(c -> c.method().startsWith("S.")).forEach(c -> callers.put(c.method(),
+                    String.join(" ", s.analysis().tables().keySet())));
+        }
+        assertEquals("{S.abs=q_1, S.itf=o_1}", callers.toString());
+    }
+
+    /** ほかの名前のファイルに書いた mapper の、mapper ではない親のインターフェースの変数から呼ぶところ */
+    @Test
+    void parentInterfacesInFilesWithOtherNames() throws Exception {
+        write("All.java", """
+                package a; import org.apache.ibatis.annotations.*;
+                interface B { int f1(); }
+                interface M1 extends B { @Select("select a from m1") int f1(); }
+                interface M2 extends B { @Select("select a from m2") int f1(); }
+                class S { B p, q; boolean f; void a() { p.f1(); } void b() { (f ? p : q).f1(); } }
+                """);
+        for (SqlStatement s : MapperScanner.load(dir, n -> { }).statements()) {
+            assertEquals("[S.a, S.b]", s.callers().stream().map(c -> c.method()).toList().toString(), s.fullId());
+        }
+    }
 }

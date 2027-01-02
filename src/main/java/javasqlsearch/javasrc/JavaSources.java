@@ -5,6 +5,8 @@ import com.github.javaparser.ParseResult;
 import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.DataKey;
+import com.github.javaparser.ast.Node;
+import com.github.javaparser.ast.body.BodyDeclaration;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.TypeDeclaration;
@@ -13,6 +15,7 @@ import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import java.io.IOException;
 import java.nio.charset.Charset;
@@ -434,8 +437,53 @@ public final class JavaSources {
                     }
                 }
             }
+            type.findAll(AssignExpr.class, a -> byInner(a, type, name)).forEach(out::add);
+            if (!hidden && v.getParentNode().orElse(null) instanceof FieldDeclaration f && f.isStatic()) {
+                addFromSubclasses(type, name, out);
+            }
             return out;
         });
+    }
+
+    /**
+     * 型 type の中に書いたクラスか、フィールドの初期値のラムダと無名クラスから、type のフィールド name に値を入れる式
+     * （sql = "..."、Outer.this.sql = "..."）か。type のメソッドとコンストラクターの中の式は含めない
+     */
+    private static boolean byInner(AssignExpr a, TypeDeclaration<?> type, String name) {
+        boolean qualified = a.getTarget() instanceof FieldAccessExpr f && f.getNameAsString().equals(name)
+                && f.getScope() instanceof ThisExpr t && t.getTypeName().filter(x -> x.getIdentifier().equals(type.getNameAsString())).isPresent();
+        if (!qualified && !(a.getTarget() instanceof NameExpr && ExprEvaluator.isVar(a.getTarget(), ExprEvaluator.FIELD + name))) {
+            return false;
+        }
+        Node member = a;
+        for (Node n = a; n != type; n = n.getParentNode().orElseThrow()) {
+            boolean own = n instanceof TypeDeclaration<?> t ? t.getFieldByName(name).isPresent()
+                    : n instanceof ObjectCreationExpr o && o.getAnonymousClassBody().stream().flatMap(List::stream)
+                            .anyMatch(b -> b instanceof FieldDeclaration f && f.getVariables().stream()
+                                    .anyMatch(x -> x.getNameAsString().equals(name)));
+            if (own && !qualified) {
+                return false;
+            }
+            member = n;
+        }
+        return !ExprEvaluator.isCallable((BodyDeclaration<?>) member);
+    }
+
+    /** 子クラスが、親クラス type の static のフィールド name に、名前だけを書いて値を入れる式を足す */
+    private void addFromSubclasses(TypeDeclaration<?> type, String name, List<AssignExpr> out) {
+        String full = type.getFullyQualifiedName().orElse(null);
+        Path file = type.findCompilationUnit().flatMap(u -> locate(u, type)).map(TypeLocation::file).orElse(null);
+        for (Path f : file == null ? List.<Path>of() : inheritors().subclassFiles(file)) {
+            CompilationUnit unit = textOnce(f).contains(name) ? parseOnce(f).orElse(null) : null;
+            for (AssignExpr a : unit == null ? List.<AssignExpr>of() : unit.findAll(AssignExpr.class,
+                    x -> x.getTarget() instanceof NameExpr && ExprEvaluator.isVar(x.getTarget(), ExprEvaluator.FIELD + name))) {
+                TypeDeclaration<?> in = a.findAncestor(TypeDeclaration.class).orElseThrow();
+                List<String> lineage = members.lineage(in);
+                if (lineage.indexOf(full) > 0 && in.getFieldByName(name).isEmpty()) {
+                    out.add(a);
+                }
+            }
+        }
     }
 
     /** 型 type を作る new（子クラスの無名クラスを含む）。テストのコードだけで渡す値は、テストのクラスでなければ除く。型ごとに覚える */

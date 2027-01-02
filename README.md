@@ -67,7 +67,7 @@ Provider のメソッドは実行しないで、ソースを読んで SQL を組
 - 副問い合わせを別の `new SQL()` で組み立てて引数に渡した SQL も、MyBatis と同じ形にする（変数に入れてから渡したものを含む）。SQL ビルダーを引数に渡すメソッド（`addConditions(sql, p)` のような、共通の条件を足すメソッド）の中の呼び出しも、呼んだ位置に入れる。SQL ビルダーを返すメソッド（`SqlParts.base("users").WHERE(...)` の `base`）の中の呼び出しも、同じように入れる
 - 文字列の組み立ては、`+` による連結、`+=`、`StringBuilder#append`、`StringJoiner#add`、`String.join`（`List.of` や `Arrays.asList` で並べた値を含む）、`list.stream().collect(Collectors.joining(...))`（途中の `map` を含む）、`addAll`、拡張 for 文、`String.format` と `formatted`（書式の `%s` と `%d`。`%1$s` のような引数の番号と、幅の指定を含む）、メソッドの戻り値を追う。メソッドに渡した値（`build("users")` の `"users"`）は、そのメソッドの引数の値として使う
 - 追うメソッドは同じクラスと外側のクラス、親クラスのメソッド、static import したメソッド、`SqlUtils.where(...)` のように型の名前で呼ぶほかのクラスの static メソッド。変数に入れたオブジェクトのメソッド（`mapper.schema()`）は、変数の型のクラスのメソッドを読む。`new Mapper("users")` で作った所が分かれば、渡した値も使う。作ってから使うまでに呼んだメソッド（`query.setSql("...")`、`new Query().from("users").where("...")`）と、フィールドへの代入（`query.sql = "..."`）で入れる値も、動く順に読む。インターフェースの型の変数なら、実装したクラスのメソッドをすべて読む。`${...}` に入る値と文の id では、オブジェクトのメソッドを追わない。StringBuilder を渡したメソッド（`addConditions(sb)`）の中で足す文字列も、呼んだ位置に入れる。`insert`、`replace`、`delete`、`deleteCharAt`、`setLength`、`setCharAt` は、位置を数、`sb.length()`、`sb.indexOf("where")` などで書いていれば、その位置で書き換える。`if`、ループ、`switch`、`try` の中で文字列を消すときは、消した SQL と消さない SQL の両方を読む。`insert` の位置がテーブルの名前の途中になるときは、名前のすぐ後ろに入れた SQL として読む。`append(文字列, 開始, 終了)` の範囲が決まらないときは、文字列の全体を足した SQL として読む。どちらも文の「注意」に表示する。位置が決まらない書き換えは、SQL に入れずに文の「注意」に表示する。StringBuilder をほかの変数や配列に入れて（`StringBuilder x = sb`）足した文字列、メソッド参照（`list.forEach(sb::append)`）や可変長の引数（`where(StringBuilder... sb)`）で足した文字列も同じ。フィールドの StringBuilder には、コンストラクター、フィールドを使うメソッド、ほかのメソッドで足した文字列を入れ、ほかのメソッドで足す所は「注意」にも表示する。親クラスのメソッドの中で呼ぶ `table()` のようなメソッドは、Java と同じく、Provider に指定したクラスで上書きしたものを使う
-- `if` の中で足す句もすべて含める。`if` と `else`（`else if` を含む）で別の句を足すときは、すべてつなげると文にならないので、分かれ道の側ごとに SQL を作り、そのすべてのテーブルと列を解析に含める。条件演算子（`条件 ? a : b`）、switch、2 つ以上の `return`、拡張 for 文の要素、`if` の中で変数に別の値を入れ直す書き方も、同じように側ごとに SQL を作る。どの側も 1 回は通るように作り、すべての組み合わせは作らない。表示するのは、それぞれの分かれ道の最初の側（`return` では最後の `return`、入れ直しでは最後に入れた値）の SQL。64 通りまで作り、通っていない側が残ったときは「注意」に表示する
+- `if` の中で足す句もすべて含める。`if` と `else`（`else if` を含む）で別の句を足すときは、すべてつなげると文にならないので、分かれ道の側ごとに SQL を作り、そのすべてのテーブルと列を解析に含める。条件演算子（`条件 ? a : b`）、switch、2 つ以上の `return`、拡張 for 文の要素、`if` の中で変数に別の値を入れ直す書き方も、同じように側ごとに SQL を作る。どの側も 1 回は通るように作る。`"log_" + kind + "_" + period` のように、テーブルの名前が分かれ道で変わるときは、名前を変える側のすべての組み合わせと、テーブルごとにほかの分かれ道の側も作る（64 通りまで。残りがあれば「注意」に表示する）。表示するのは、それぞれの分かれ道の最初の側（`return` では最後の `return`、入れ直しでは最後に入れた値）の SQL。64 通りまで作り、通っていない側が残ったときは「注意」に表示する
 - `sb.setLength(0)` と `list.clear()` で空にしたものは、空にしたあとの文字列だけを使う。`sb.setLength(sb.length() - 2)` のように末尾を削る書き方も読む
 - リストと配列では、`add` などで足した要素のほかに、`replaceAll` や `Arrays.fill` で置き換えた要素と、同じリストを入れた別の変数で足した要素も読む。リストをほかのメソッドに渡したときのように、ほかの要素が入るかもしれないときは、分かる要素に `${変数名}` を足して「注意」に表示する
 - 引数の数が同じオーバーロードは、渡した値の型で選ぶ。型で 1 つに決まらないときは、`if` と `else` と同じように、メソッドごとに SQL を作る
@@ -123,7 +123,7 @@ Spring Data JPA のリポジトリと、JPA の名前付きクエリも読み込
 | `findByEmailAndActiveTrue` のようなメソッド名 | Spring Data と同じ規則で JPQL にして、上と同じく書き換える。`find`、`read`、`get`、`query`、`search`、`stream`、`count`、`exists`、`delete`、`remove` で始まる名前と、`And`、`Or`、`Between`、`LessThan`、`Like`、`In`、`IsNull`、`True`、`IgnoreCase`、`OrderBy`、`First`、`Top10`、`Distinct` などを読む。Spring Data JPA 4 のベクトル検索の `Near` と `Within` は、`vector_distance` という関数の条件にする（実際の関数はデータベースで決まる） |
 | `save`、`findById`、`findAll`、`deleteById` など、`JpaRepository` や `CrudRepository` から受け継ぐメソッド | エンティティのテーブルと列から、Spring Data JPA が実行する SQL を推定して文にする。`save` は INSERT と UPDATE、削除するメソッドは削除の前に読む SELECT も含め、多対多の関連の結合のテーブルにも書き込む。`@ElementCollection` の値のテーブル（`@CollectionTable` の名前か、既定の「エンティティ名_フィールド名」）は、`save` で書き込み、削除で削除し、`findById` や `findAll` で読む文に入れる。すべてのリポジトリに同じメソッドが並ばないように、Java のコードに呼び出し元が見つかったものだけを一覧に出す。`Repository` だけを継承して `findAll()` や `save` を書いたリポジトリでも、同じ SQL にする。Example、Specification、Querydsl で条件を渡す呼び出しの条件の列は入らない。Specification を渡す `update`（Spring Data JPA 4）は、主キーのほかのすべての列を更新する列の候補にする。Spring Data Envers の `findRevisions` などは、既定の名前の履歴のテーブル（「テーブル_AUD」と REVINFO）を読む文にする |
 | エンティティグラフ（`@EntityGraph`、`@NamedEntityGraph`、`em.createEntityGraph`） | グラフに書いた関連のテーブルを LEFT JOIN で読む SQL も、文の解析に足す。関連が分からなければ「注意」に表示する。1 つのメソッドで 2 つ以上のグラフを作るときは、渡したクエリだけに足す。`@EntityGraph` に `value` と `attributePaths` の両方を書いたときは、Spring Data と同じく、その名前の `@NamedEntityGraph` があればそちらだけを使う |
-| ロックの指定（`@Lock`、`em.find(..., LockModeType.PESSIMISTIC_WRITE)`、`setLockMode`、`byId(...).with(LockOptions.UPGRADE)`） | 悲観的なロックなら、表示する SQL に `FOR UPDATE` を付ける。`FORCE_INCREMENT` なら、バージョンの列の UPDATE も足す |
+| ロックの指定（`@Lock`、`em.find(..., LockModeType.PESSIMISTIC_WRITE)`、`setLockMode`、`byId(...).with(LockOptions.UPGRADE)`） | 悲観的なロックなら、表示する SQL に `FOR UPDATE` を付ける。`FORCE_INCREMENT` なら、バージョンの列の UPDATE も足す。ネイティブのクエリに `setLockMode` か `@Lock` で指定したものは、Hibernate で例外になるので、`FOR UPDATE` を付けずに注意に出す |
 | UPDATE で書かない列 | `updatable = false` のほか、`@TenantId`、`@NaturalId`、`@Generated`、データベースの時刻で作る `@CurrentTimestamp` と `@CreationTimestamp(source = SourceType.DB)` の列は、Hibernate と同じく UPDATE に入れない。`@CreationTimestamp` の既定と Spring Data の `@CreatedDate` の列は、UPDATE でも今の値を書くので入れる。`@ColumnTransformer` の書く式は SQL に入れ、読む式は「注意」に表示する |
 | Hibernate Envers（`@Audited`） | エンティティの書き込みと削除で、履歴のテーブル（`@AuditTable` の名前か「テーブル_AUD」）と REVINFO（か `@RevisionEntity` のテーブル）にも行を足すものとする。設定ファイルに書いた履歴のテーブルの接頭辞と接尾辞も使う |
 | 主キーの値を作るテーブル（`@TableGenerator`、`GenerationType.TABLE`） | 保存する文に、そのテーブルを読み書きする SQL を足す。`@SequenceGenerator` のシーケンスはテーブルではないので入れない |
@@ -629,8 +629,10 @@ Map や Entity を渡すときは、`${orderBy}` に Map のキー `orderBy` の
 - 型が決まらない式から、文の id と同じ名前のメソッドを呼んでいる所のうち、式か、変数に値を入れた式に mapper か dao の語があるもの（`factory.getBean("userMapper").findAll()` など）と、リフレクションで探すメソッドのうち、相手の型が決まらないもの（`dao.getClass().getMethod("insertList", List.class)` の `dao` が `Object` で、渡した所から型を決められないとき）。mapper の呼び出しなら、文の呼び出し元と影響範囲に入らない。Mockito の `verify(...)` と `when(...)`、BDDMockito の `then(...).should()` と `given(...)` から呼ぶ所は、モックを確かめるか置き換えるだけで SQL を実行しないので数えない
 - 調べる途中で誤りが起きて、mapper の呼び出しかどうかを決められなかった所（1,000 回以上つないだ式など）
 - ストアドプロシージャと、FROM や JOIN に書いた関数の中で使うテーブルと列。テーブルと列の条件の検索、CRUD 表、列の使われ方の表に出ない（文の注意に、呼んでいる名前を表示する）
-- SQL の形をした文字列のうち、どの文にも入らなかったもの。使っていない SQL か、読めない渡し方をした SQL なので、書いた場所とテーブルの名前を出す。`" left join orders o on ..."` のように、あとからつなぐ部分も調べる。`src/test` の文字列はお知らせに数だけを出し、Swagger のアノテーションに書いた例は数えない
-- `prepareStatement` や `queryForList` のように SQL を渡すメソッドと同じ名前の呼び出しのうち、どの文の呼び出し元でもなく、ほかの警告にも出していないもの
+- SQL の形をした文字列のうち、どの文にも入らなかったもの。使っていない SQL か、読めない渡し方をした SQL なので、書いた場所とテーブルの名前を出す。`" left join orders o on ..."` や `exists (select ...)` のように、あとからつなぐ部分も調べる。同じ SQL を 2 か所に書いていれば、所ごとに数える。ログと例外の文言、`equals` で比べるだけの文字列は数えない。ほかの警告に出した所は、どの文にも無いテーブルの名前だけをお知らせに出す。`src/test` の文字列はお知らせに数だけを出し、Swagger のアノテーションに書いた例は数えない
+- `prepareStatement` や `queryForList` のように SQL を渡すメソッドと同じ名前の呼び出しのうち、どの文の呼び出し元でもなく、ほかの警告にも出していないもの。`execute`、`update`、`query`、`createQuery`、`addBatch` はほかのライブラリにも多い名前なので、相手の型が分からないかライブラリの型で、文字列の変数か戻り値を渡しているときだけ
+
+`SHOW TABLES` のように、テーブルの名前の無い SQL を実行している所は、文にしないでお知らせに出します。
 
 SQL の見つからない mapper の呼び出しがあると、CRUD 表、列の使われ方の表、影響範囲の上の件数の行に「SQL の見つからない mapper の呼び出しが 6 か所あります」のような注記と「警告を見る」のボタンを表示します。読めなかったファイル（解析できない mapper XML や Java のソースなど）があるとき、ライブラリの型を継承した mapper かサービスのクラスがあるとき（「MyBatis-Plus が作る文（SQL がソースに無い文）のテーブルは、ここに入っていません。」）、Kotlin のソースがあるとき、列の使われ方の表で Example のクラスがあるとき、ストアドプロシージャか関数を呼ぶ文があるときも、注記を表示します。ストアドプロシージャか関数を呼ぶ文は、CRUD 表と列の使われ方の表では、テーブルと列の条件を除けば検索に一致する文を数えます。SQL の一覧と影響範囲では、そのうちテーブルと列の条件で外れた文を数えます。SQL の一覧の上には「この一覧に入っていない文があります。」と表示し、押すと同じ注記を読めます。
 
@@ -666,7 +668,7 @@ MyBatis-Plus の型を継承した mapper とサービスのクラスでは、�
 
 一致した文と、そのテーブル、展開した SQL を表示します。オプションの一覧は `cli.bat` を引数なしで実行すると表示されます。Java を探す順は `start.bat` と同じです。コマンドラインも画面の既定と同じく `${...}` に入る値を呼び出し元から読むので、`table:sales` で `FROM ${table}` の文も探せます。
 
-`--out` を付けると、一致した文を表示する代わりにファイルに出力します。形式は拡張子（`.csv`、`.json`、`.md`、`.html`）で決まります。
+`--out` を付けると、一致した文を表示する代わりにファイルに出力します。形式は拡張子（`.csv`、`.json`、`.md`、`.html`）で決まります。ファイルに書けないときは理由を表示し、終了コードは 2 です。
 
 ```powershell
 .\cli.bat C:\work\app table:users --out=users.html

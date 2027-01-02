@@ -346,14 +346,17 @@ public final class JdbcQueryReader {
         return full == null || type(full).filter(t -> libraryMethod(t, name, args)).isPresent();
     }
 
-    /** メソッド参照（holder.own::run）の相手 scope が、変数のフィールドなら、その式。違えば null */
+    /** メソッド参照（holder.own::run、Holder.OWN::run）の相手 scope が、変数か型のフィールドなら、その式。違えば null */
     private Expression referredMember(Expression scope) {
         if (!(scope instanceof com.github.javaparser.ast.expr.TypeExpr t) || !t.getTypeAsString().contains(".")
                 || !(t.getParentNode().orElse(null) instanceof com.github.javaparser.ast.expr.MethodReferenceExpr ref)) {
             return null;
         }
         String first = t.getTypeAsString().substring(0, t.getTypeAsString().indexOf('.'));
-        return declarations.find(scope, first, false) == null ? null : HeldValues.asCall(ref, false).getScope().orElse(null);
+        Expression member = HeldValues.asCall(ref, false).getScope().orElse(null);
+        // Holder.dao::execute のように、型の名前から書いた static フィールドは、フィールドの型が分かるときだけ
+        return member != null && (declarations.find(scope, first, false) != null || declarations.expressionTypeName(member) != null)
+                ? member : null;
     }
 
     /** 呼ぶ相手 scope の型の名前。メソッド参照（o::run）では、変数の名前も型の名前として読まれるので、変数の宣言から探す */
@@ -1021,7 +1024,7 @@ public final class JdbcQueryReader {
         }
         boolean known = !guessed;
         if (values.stream().allMatch(v -> TableCommands.withoutTable(v, known))) {
-            sources.ledger().place(place(file, call));
+            sources.ledger().noTable(place(file, call), values.get(0));
             return;
         }
         if (values.stream().anyMatch(JdbcQueryReader::isSql)) {

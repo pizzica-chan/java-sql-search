@@ -66,6 +66,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import javasqlsearch.model.SqlStatement;
+import javasqlsearch.sql.SqlShape;
 
 /**
  * Java の式を、文字列の値として評価する。アノテーションの SQL と、Provider のメソッドが組み立てる SQL に使う。
@@ -203,7 +204,7 @@ final class ExprEvaluator {
         }
         Sides sides = forks.computeIfAbsent(fork, k -> new Sides(count, new HashMap<>(taken), new java.util.BitSet()));
         int next = sides.tried().nextClearBit(0);
-        int side = Math.min(planned.getOrDefault(fork, next < count ? next : count - 1), count - 1);
+        int side = Math.min(planned.getOrDefault(fork, combining ? 0 : next < count ? next : count - 1), count - 1);
         sides.tried().set(side);
         taken.put(fork, side);
         return side;
@@ -255,6 +256,7 @@ final class ExprEvaluator {
         List<String> values = new ArrayList<>();
         forks = new java.util.LinkedHashMap<>();
         cutOff = false;
+        uncombined = false;
         try {
             for (int run = 0; run < MAX_IF_BRANCHES; run++) {
                 taken.clear();
@@ -268,6 +270,7 @@ final class ExprEvaluator {
                         // enum の定数や Map の値のように側の多い分かれ道は、上限まで使い切らないようにあとで読む
                         .min(Comparator.comparing(f -> f.getValue().count() > MANY_SIDES && VALUE_FORKS.contains(f.getKey().name().replaceFirst("#.*", ""))));
                 if (next.isEmpty()) {
+                    combineNames(eval, values);
                     return values;
                 }
                 planned = new HashMap<>(next.get().getValue().before());
@@ -276,6 +279,7 @@ final class ExprEvaluator {
             cutOff = true;
         } finally {
             forks = null;
+            combining = false;
             mutationCache.clear();
             alwaysCache.clear();
             assignCache.clear();
@@ -290,6 +294,89 @@ final class ExprEvaluator {
         return values;
     }
 
+    /**
+     * テーブルの名前が 2 つ以上の分かれ道で決まるとき（"log_" + kind + "_" + period）は、側を 1 回ずつ通るだけでは、組み合わせて
+     * できる名前が漏れる。名前を変える分かれ道を選んで、側のすべての組み合わせを読む。ほかの分かれ道（条件の列など）は、テーブル
+     * ごとに側を 1 回ずつ通る
+     */
+    private void combineNames(java.util.function.Supplier<String> eval, List<String> values) {
+        List<Fork> all = forks.keySet().stream().filter(f -> !VALUE_FORKS.contains(f.name().replaceFirst("#.*", ""))).toList();
+        List<List<String>> tables = values.stream().map(SqlShape::tables).distinct().toList();
+        if (all.size() < 2 || tables.stream().noneMatch(a -> tables.stream().anyMatch(b -> replaced(a, b)))) {
+            return;
+        }
+        combining = true;
+        if (all.size() > MAX_IF_BRANCHES) {
+            uncombined = true;
+            return;
+        }
+        List<String> base = SqlShape.tables(run(Map.of(), eval));
+        Map<Fork, Integer> first = new HashMap<>(taken);
+        List<Fork> naming = new ArrayList<>();
+        for (Fork f : all) {
+            // はじめの回に出てこない分かれ道は、ほかの側の中にあるので、組み合わせる所に入れておく
+            if (!first.containsKey(f) || replaced(base, SqlShape.tables(run(Map.of(f, first.get(f) == 0 ? 1 : 0), eval)))) {
+                naming.add(f);
+            }
+        }
+        if (naming.isEmpty()) {
+            return;
+        }
+        // テーブルごとに、条件などの列を変える分かれ道も、側を 1 回ずつ通る
+        List<Map.Entry<Fork, Integer>> others = new ArrayList<>();
+        all.stream().filter(f -> !naming.contains(f)).forEach(f -> java.util.stream.IntStream.range(1, forks.get(f).count())
+                .forEach(i -> others.add(Map.entry(f, i))));
+        Map<Fork, Integer> plan = new java.util.LinkedHashMap<>();
+        for (int runs = 0; ; ) {
+            List<Map.Entry<Fork, Integer>> path = null;
+            for (int i = -1; i < others.size(); i++) {
+                if (++runs > MAX_COMBINATIONS) {
+                    uncombined = true;
+                    return;
+                }
+                Map<Fork, Integer> with = new HashMap<>(plan);
+                if (i >= 0) {
+                    with.put(others.get(i).getKey(), others.get(i).getValue());
+                }
+                String value = run(with, eval);
+                if (!values.contains(value)) {
+                    values.add(value);
+                }
+                path = path != null ? path : taken.entrySet().stream().filter(t -> naming.contains(t.getKey())).map(t -> Map.entry(t.getKey(), t.getValue())).toList();
+            }
+            int last = path.size() - 1;
+            while (last >= 0 && path.get(last).getValue() + 1 >= forks.get(path.get(last).getKey()).count()) {
+                last--;
+            }
+            if (last < 0) {
+                return;
+            }
+            plan = new HashMap<>();
+            for (Map.Entry<Fork, Integer> t : path.subList(0, last)) {
+                plan.put(t.getKey(), t.getValue());
+            }
+            plan.put(path.get(last).getKey(), path.get(last).getValue() + 1);
+        }
+    }
+
+    /** テーブルの並びのどちらにも、もう一方に無いテーブルがあるか。JOIN を足すだけの側では、ほかの分かれ道と組み合わせなくてよい */
+    private static boolean replaced(List<String> a, List<String> b) {
+        return !a.containsAll(b) && !b.containsAll(a);
+    }
+
+    private String run(Map<Fork, Integer> plan, java.util.function.Supplier<String> eval) {
+        taken.clear();
+        planned = plan;
+        return eval.get();
+    }
+
+    /** {@link #combineNames} で読む組み合わせの数の上限 */
+    private static final int MAX_COMBINATIONS = 64;
+    /** {@link #combineNames} で読んでいるあいだか。選んでいない分かれ道は、まだ通っていない側ではなく、はじめの側にする */
+    private boolean combining;
+    /** 前回の {@link #eachIfBranch} が、テーブルの名前になる組み合わせを残して打ち切ったか */
+    private boolean uncombined;
+
     /** 前回の {@link #eachIfBranch} が、通っていない側を残して打ち切ったか */
     private boolean cutOff;
 
@@ -298,6 +385,10 @@ final class ExprEvaluator {
         if (cutOff) {
             return "if と else、条件演算子（条件 ? a : b）、switch、return、リストと Map の値、enum の定数、フィールドに値を入れる所、子クラスのオーバーライドの分かれ道が多いので、" + MAX_IF_BRANCHES
                     + " 回まで側を変えて SQL を作り、残りの側は読んでいません。残りの側で使うテーブルと列は入っていません。";
+        }
+        if (uncombined) {
+            return "分かれ道の側ごとに " + n + " 通りの SQL を作りました。テーブルの名前を変える分かれ道があり、ほかの分かれ道との組み合わせが多いので、"
+                    + "残りの組み合わせのテーブルと列は入っていないことがあります。";
         }
         return "if と else、条件演算子（条件 ? a : b）、switch、return、リストと Map の値、enum の定数、フィールドに値を入れる所、子クラスのオーバーライドで文字列が分かれるので、分かれ道の側ごとに " + n
                 + " 通りの SQL を作り、すべてのテーブルと列を解析に含めています。表示しているのは、それぞれの分かれ道の"
@@ -331,11 +422,10 @@ final class ExprEvaluator {
     }
 
     private String evalInner(Expression e, Ctx ctx) {
-        if (e instanceof StringLiteralExpr s) {
-            return s.asString();
-        }
-        if (e instanceof TextBlockLiteralExpr t) {
-            return t.asString();
+        if (e instanceof StringLiteralExpr || e instanceof TextBlockLiteralExpr) {
+            String text = e instanceof StringLiteralExpr s ? s.asString() : ((TextBlockLiteralExpr) e).asString();
+            sources.ledger().seen(e, text, sources);
+            return text;
         }
         if (e instanceof CharLiteralExpr c) {
             return String.valueOf(c.asChar());
@@ -1990,7 +2080,7 @@ final class ExprEvaluator {
         Text text = new Text(name, value);
         eachTime(changes.nodes(), name, key, start, null, ctx, use, n -> {
             if (runs(n, text, ctx, start, use)) {
-                String after = applied(n, name, text.value, ctx, use);
+                String after = applied(n, name, text.value, ctx, start, use);
                 text.sure = !after.isBlank() && (text.sure || !conditional(n, text, ctx, use));
                 text.value = after;
             }
@@ -2144,7 +2234,7 @@ final class ExprEvaluator {
         }
         return forks == null || branchesOf(n, name, ctx).stream().noneMatch(b -> decidable(b, name)
                 && (start == null || !Declarations.contains(b.top(), start))
-                && !decides(b, text) && !b.index().contains(side(b.top(), name, b.count())));
+                && !decides(b, text) && !b.index().contains(side(b.top(), b.label(), b.count())));
     }
 
     /** if の連なりの条件が、何回めかか、変数 name が空かで決まるかもしれないか */
@@ -2244,8 +2334,8 @@ final class ExprEvaluator {
                 listValues(list, ctx).orElse(List.of()));
     }
 
-    /** 値 value の変数 name に、値を変える式 n を当てはめた値 */
-    private String applied(Node n, String name, String value, Ctx ctx, Node use) {
+    /** start から始めた値 value の変数 name に、値を変える式 n を当てはめた値 */
+    private String applied(Node n, String name, String value, Ctx ctx, Node start, Node use) {
         String before = value;
         overrides.put(name, value);
         try {
@@ -2279,8 +2369,12 @@ final class ExprEvaluator {
                             : value + piece;
                 }
             }
-            if ((n instanceof MethodCallExpr && loses(before, value) && mayNotRun(n, use, ctx.method())
-                    || joinsName(before, value) && mayKeep(n, name, use, ctx)) && side(n, name + " skipped" + sharedSides(n, name, ctx), 2) == 1) {
+            boolean skipped = n instanceof MethodCallExpr && loses(before, value) && mayNotRun(n, use, ctx.method());
+            Node skip = skipped ? n : joinsName(before, value) ? keptBy(n, name, start, use, ctx) : null;
+            // switch のどの case も通らないことは、続けて動く case のどれを読むときも同じ
+            String label = skip instanceof com.github.javaparser.ast.stmt.SwitchStmt ? " skipped"
+                    : (skip == n ? name : "") + " skipped" + sharedSides(n, name, ctx);
+            if (skip != null && side(skip, label, 2) == 1) {
                 // if やループの中で消す文字列は、消さずに実行することもある。名前のすぐ後ろに文字を足すと、前の名前が消える
                 value = before;
             }
@@ -2293,7 +2387,7 @@ final class ExprEvaluator {
     /** 続けて動く case のように、式 n が 2 つ以上の側で動くとき、いまの回で選んでいる側。側ごとに、n を通らないときの値も読む */
     private String sharedSides(Node n, String name, Ctx ctx) {
         return forks == null ? "" : branchesOf(n, name, ctx).stream().filter(b -> b.index().size() > 1)
-                .map(b -> " " + side(b.top(), name, b.count())).collect(java.util.stream.Collectors.joining());
+                .map(b -> " " + side(b.top(), b.label(), b.count())).collect(java.util.stream.Collectors.joining());
     }
 
     /**
@@ -2347,7 +2441,7 @@ final class ExprEvaluator {
             // Node の equals は中身を比べるので、同じ式かどうかは == で見る
             if (first && runsAfter(n, use) && !loops.again(n, use) || starts.stream().anyMatch(s -> s == n) || start != null && (position(n) < position(start) || otherSide(n, start))
                     || afterOtherStart(n, start, starts, name, method)
-                    || forks != null && !onChosenBranch(n, name, ctx, start)) {
+                    || forks != null && !onChosenBranch(n, name, ctx, start, use)) {
                 continue;
             }
             if (n instanceof MethodCallExpr m && !isMutationOf(m, name) && cut(m, name) < 0 && !rewrites(m, name)
@@ -2478,15 +2572,40 @@ final class ExprEvaluator {
         return !TRIMMED.matcher(before.substring(start, before.length() - end)).matches();
     }
 
-    /** 変数 name を変える式 n も、代わりに変えるほかの式も通らずに、use に着くことがあるか */
-    private boolean mayKeep(Node n, String name, Node use, Ctx ctx) {
+    /**
+     * start のあと、変数 name を変える式 n も、代わりに変えるほかの式も通らずに、use に着くことがあれば、通るかどうかの決まる所。
+     * 同じ if の中で 2 つの変数を変えるときは、同じ所になるので、片方だけを変えた値を読まない。必ず通るなら null
+     */
+    private Node keptBy(Node n, String name, Node start, Node use, Ctx ctx) {
         Set<Node> aroundUse = ancestors(use);
+        // case 1: t = "a"; t += "_b"; break; の t は、"a" のままにはならない
+        Set<Node> aroundStart = start == null || position(start) > position(n) ? Set.of() : ancestors(start);
         Node child = n;
         for (Node p = n.getParentNode().orElse(null); p != null && p != ctx.method() && !aroundUse.contains(p);
                 child = p, p = p.getParentNode().orElse(null)) {
             Node part = child;
-            if (mayBeSkipped(p, child) && !(p instanceof IfStmt i && i.getElseStmt().isPresent() && mutationsOf(name, ctx).stream()
-                    .anyMatch(x -> Declarations.contains(i, x) && !Declarations.contains(part, x)))) {
+            if (breaksBefore(p, child, start)) {
+                return n;
+            }
+            if (!aroundStart.contains(p) && mayBeSkipped(p, child) && !(p instanceof IfStmt i && i.getElseStmt().isPresent()
+                    && mutationsOf(name, ctx).stream().anyMatch(x -> Declarations.contains(i, x) && !Declarations.contains(part, x)))) {
+                return p instanceof SwitchEntry ? p.getParentNode().orElse(p) : p;
+            }
+        }
+        return null;
+    }
+
+    /** p に並べた文のうち、start より後ろで child より前に、if (x) break; のように、child を通らずに抜けるものがあるか */
+    private static boolean breaksBefore(Node p, Node child, Node start) {
+        List<Statement> statements = p instanceof BlockStmt b ? b.getStatements() : p instanceof SwitchEntry e ? e.getStatements() : List.of();
+        return statements.stream().filter(s -> position(s) < position(child) && (start == null || position(s) > position(start)))
+                .anyMatch(s -> s.findFirst(Statement.class, x -> (x.isBreakStmt() || x.isContinueStmt()) && !caught(x, s)).isPresent());
+    }
+
+    /** break か continue の文 x が、outer の中のループか switch だけを抜けるか */
+    private static boolean caught(Statement x, Statement outer) {
+        for (Node n = x.getParentNode().orElse(null); n != null && Declarations.contains(outer, n); n = n.getParentNode().orElse(null)) {
+            if (Loops.repeats(n) || n instanceof com.github.javaparser.ast.stmt.SwitchStmt && x.isBreakStmt()) {
                 return true;
             }
         }
@@ -2495,9 +2614,15 @@ final class ExprEvaluator {
 
     private static final java.util.regex.Pattern NAME_END = java.util.regex.Pattern.compile("(?s).*[\\p{L}_$][\\w$]*");
 
-    /** 名前で終わる before のすぐ後ろに、名前の続きになる文字を足したものが after か（users に _history を足すと、別の名前になる） */
+    /** 名前のあとにつなぐ文字列（_history、2024）か、名前だけの文字列 */
+    private static final java.util.regex.Pattern NAME_PIECE = java.util.regex.Pattern.compile("(?s)[_$#\\d][\\p{L}\\p{N}_$#]*(?:\\s.*)?|[\\p{L}_$#][\\p{L}\\p{N}_$#]*");
+
+    /**
+     * 名前で終わる before のすぐ後ろに、名前の続きになる文字を足したものが after か（users に _history を足すと、別の名前になる）。
+     * before が空で、名前の続きだけを入れたものも含める（"users" + suffix の suffix）
+     */
     static boolean joinsName(String before, String after) {
-        return after.length() > before.length() && after.startsWith(before) && NAME_END.matcher(before).matches()
+        return before.isEmpty() && NAME_PIECE.matcher(after).matches() || after.length() > before.length() && after.startsWith(before) && NAME_END.matcher(before).matches()
                 && Character.isJavaIdentifierPart(after.charAt(before.length()));
     }
 
@@ -3143,8 +3268,9 @@ final class ExprEvaluator {
         Set<Node> aroundUse = ancestors(use);
         for (Node p = a; p != null && p != method; p = p.getParentNode().orElse(null)) {
             Node parent = p.getParentNode().orElse(null);
-            if (p instanceof Statement s && parent instanceof BlockStmt block
-                    && (use == null ? block.getParentNode().orElse(null) == method : aroundUse.contains(block))) {
+            if (p instanceof Statement s && (parent instanceof BlockStmt block
+                    && (use == null ? block.getParentNode().orElse(null) == method : aroundUse.contains(block))
+                    || parent instanceof SwitchEntry && use != null && aroundUse.contains(parent))) {
                 return assigns(s, name) ? s : null;
             }
         }
@@ -3208,8 +3334,7 @@ final class ExprEvaluator {
         Set<Node> aroundB = ancestors(b);
         for (Node p = a.getParentNode().orElse(null); p != null; p = p.getParentNode().orElse(null)) {
             if (aroundB.contains(p)) {
-                return p instanceof IfStmt || p instanceof com.github.javaparser.ast.stmt.SwitchStmt w
-                        && w.getEntries().stream().anyMatch(x -> x.getType() != SwitchEntry.Type.STATEMENT_GROUP);
+                return p instanceof IfStmt || p instanceof com.github.javaparser.ast.stmt.SwitchStmt w && !fallsInto(w, a, b);
             }
         }
         return false;
@@ -3306,12 +3431,22 @@ final class ExprEvaluator {
 
     /**
      * 変数を変える式 n が、いまの回で通る側にあるか。n を囲む if の連なり（if、else if、else）ごとに、その変数を変える側の
-     * 中から 1 つを選ぶ（{@link #side}）。値を入れ直した代入 start を囲む if では、start のある側にする
+     * 中から 1 つを選ぶ（{@link #side}）。値を入れ直した代入 start を囲む if では、start のある側にする。use も同じ側の中に
+     * 書いてあれば、use に着くときは必ず n も通っているので、選ばない
      */
-    private boolean onChosenBranch(Node n, String name, Ctx ctx, Node start) {
+    private boolean onChosenBranch(Node n, String name, Ctx ctx, Node start, Node use) {
+        Set<Node> aroundUse = ancestors(use);
         for (Branch b : branchesOf(n, name, ctx)) {
+            if (aroundUse.contains(b.top()) && position(n) < position(use)) {
+                if (sameSide(b.top(), n, aroundUse)) {
+                    continue;
+                }
+                if (otherSide(n, use) && ancestors(b.top()).stream().noneMatch(Loops::repeats)) {
+                    return false;
+                }
+            }
             // 何回めかで決まる条件は値を足すときに調べる（runs）
-            if ((start == null || !Declarations.contains(b.top(), start)) && !decidable(b, name) && !b.index().contains(side(b.top(), name, b.count()))) {
+            if ((start == null || !Declarations.contains(b.top(), start)) && !decidable(b, name) && !b.index().contains(side(b.top(), b.label(), b.count()))) {
                 return false;
             }
         }
@@ -3320,9 +3455,9 @@ final class ExprEvaluator {
 
     /**
      * 式を囲む if の連なりか switch 文。top は先頭の if か switch 文、count は変数を変える側の数、index はその中で式の動く側の
-     * 番号。break の無い case の式は、前の case から始めた側でも動く
+     * 番号。break の無い case の式は、前の case から始めた側でも動く。label は変数を変える側の並び。同じ並びの 2 つの変数は、同じ側を選ぶ
      */
-    private record Branch(Statement top, Set<Integer> index, int count) {
+    private record Branch(Statement top, Set<Integer> index, int count, String label) {
     }
 
     /** 分かれ道の側ごとに読むあいだ覚えておく、式を囲む if の連なりと switch 文 */
@@ -3352,7 +3487,9 @@ final class ExprEvaluator {
                 Set<Integer> mine = java.util.stream.IntStream.range(0, sides.size()).filter(i -> sides.get(i).contains(entry))
                         .boxed().collect(java.util.stream.Collectors.toSet());
                 if (sides.size() > 1 && !mine.isEmpty()) {
-                    out.add(0, new Branch(w, mine, sides.size()));
+                    out.add(0, new Branch(w, mine, sides.size(), "case " + sides.stream().map(x -> java.util.stream.IntStream
+                            .range(0, w.getEntries().size()).filter(i -> x.contains(w.getEntry(i))).boxed().toList().toString())
+                            .collect(java.util.stream.Collectors.joining())));
                 }
                 continue;
             }
@@ -3367,8 +3504,10 @@ final class ExprEvaluator {
             }
             int count = 0;
             int mine = -1;
+            StringBuilder label = new StringBuilder("if ");
             for (Statement side = top; side != null; ) {
                 Statement body = side instanceof IfStmt i ? i.getThenStmt() : side;
+                label.append(changing.contains(body) ? '1' : '0');
                 if (changing.contains(body)) {
                     mine = body == child ? count : mine;
                     count++;
@@ -3376,7 +3515,7 @@ final class ExprEvaluator {
                 side = side instanceof IfStmt i ? i.getElseStmt().orElse(null) : null;
             }
             if (count > 1 && mine >= 0) {
-                out.add(0, new Branch(top, Set.of(mine), count));
+                out.add(0, new Branch(top, Set.of(mine), count, label.toString()));
             }
         }
         branchCache.put(key, out);
@@ -3402,6 +3541,29 @@ final class ExprEvaluator {
             }
         }
         return out;
+    }
+
+    /** top の if の連なりか switch 文の中で、n を書いた側に、use（aroundUse は use を囲むノード）も書いてあるか */
+    private static boolean sameSide(Statement top, Node n, Set<Node> aroundUse) {
+        for (Node p = n.getParentNode().orElse(null); p != null && p != top; p = p.getParentNode().orElse(null)) {
+            Node in = p.getParentNode().orElse(null);
+            if (aroundUse.contains(p) && (p instanceof SwitchEntry && in == top
+                    || in instanceof IfStmt i && i.getCondition() != p && !(i.getElseStmt().orElse(null) == p && p instanceof IfStmt))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** a の case から、break を通らずに b の case へ続くか。b のほうが前にあれば、b から a */
+    private static boolean fallsInto(com.github.javaparser.ast.stmt.SwitchStmt w, Node a, Node b) {
+        int from = -1;
+        int to = -1;
+        for (int i = 0; i < w.getEntries().size(); i++) {
+            from = Declarations.contains(w.getEntry(i), a) ? i : from;
+            to = Declarations.contains(w.getEntry(i), b) ? i : to;
+        }
+        return from < 0 || to < 0 || w.getEntries().subList(Math.min(from, to), Math.max(from, to)).stream().allMatch(ExprEvaluator::falls);
     }
 
     /** break の無い case で、次の case も続けて動くか */

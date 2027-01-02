@@ -7,7 +7,7 @@
 - 読めない書き方、1 つに決められない型や値、上限で打ち切ったものは、結果から落とすだけにせず、読み込みの警告（`MapperScanner` などが `warnings` に足す）か、画面の注記（「ここに入っていません」、API の `truncated`、`${...}` の値の `open`）に出す
 - 文の「注意」に書く漏れは、「列は入っていません」「入っていないことがあります」のように書き、テーブルの名前が分かれば書く。`search.Unread` がこの言葉と名前を探して、検索に一致しなかった文を「条件に合うかもしれない文」に数える。注意が詳細にしか出ないと、検索で外れた文の漏れに気づけない
 - 件数の上限（`MAX_HITS`、`MAX_IMPACT_STATEMENTS` など）を足すときは、打ち切ったことが分かる値（`truncated` や全体の数）も API で返し、画面に出す
-- SQL を読む処理の中で気づけない漏れは、読み込みの最後に `javasrc.Leftovers` が見つける。SQL の形をした文字列と、データベースのライブラリのメソッドの呼び出しをソースから集めて、文の SQL と `javasrc.Ledger`（読んだ SQL と、警告に出した所の控え）にあるものを引き、残りを警告に出す。SQL を読む処理を足すときは、読んだ SQL を `Ledger.sql` に、読まないと決めた所を `Ledger.place` に渡し、警告に書く場所は `Ledger.places` で作る。読めなかった値を `Ledger.sql` に渡すと、その SQL が警告から消える
+- SQL を読む処理の中で気づけない漏れは、読み込みの最後に `javasrc.Leftovers` が見つける。SQL の形をした文字列と、データベースのライブラリのメソッドの呼び出しをソースから集めて、文の SQL と `javasrc.Ledger`（読んだ SQL と、警告に出した所の控え）にあるものを引き、残りを警告に出す。SQL を読む処理を足すときは、読んだ SQL を `Ledger.sql` に、読まないと決めた所を `Ledger.place` に渡し、警告に書く場所は `Ledger.places` で作る。読めなかった値を `Ledger.sql` に渡すと、その SQL が警告から消える。同じ SQL を 2 か所に書いたときに片方だけを読めたことが分かるように、`ExprEvaluator` が値を読んだ文字列の場所を `Ledger.seen` に控える。`ExprEvaluator` を通さずに文字列のリテラルを読む処理（アノテーションを除く）を足すときは、`Ledger.seen` も呼ぶ
 - 型が 1 つに決まらないときは、候補をすべて返すほうを選ぶ。誤った候補は画面で見て外せるが、漏れには気づけない。ただし、名指しの import がほかの型を指しているときのように、Java の規則で決まる候補は外す
 - JavaParser は、想定していない値を渡すと `RuntimeException` ではなく `AssertionError` を投げる。1 か所の例外で読み込み全体が止まらないように、ソースを読む処理は `RuntimeException | StackOverflowError | AssertionError` を捕まえ、読めなかった所を警告に出す
 
@@ -54,6 +54,8 @@
 | 引数で受け取った SQL を `super(ds, sql)` で親クラスに渡すコンストラクターの、SQL の引数の番号（引数の数の同じコンストラクターが 2 つ以上あれば、2 つ以上になる） | `javasrc.MemberTypes.sqlParameters` |
 | Wrapper に足した条件を、自分で書いた SQL の `${ew.customSqlSegment}` などに入れる | `javasrc.WrapperColumns` の `Segment` |
 | `Db`、`SimpleQuery`、ActiveRecord のように、mapper を通さずにエンティティの文を実行する MyBatis-Plus のメソッド | `javasrc.DirectEntities`。エンティティは `javasrc.LibraryMappers` の `entities` と `directEntities` で探す |
+| 文字列の形から、SQL か、その一部らしいかを見分ける正規表現と、書いてあるテーブルの名前 | `sql.SqlShape`。`Leftovers` と、テーブルの名前を変える分かれ道を選ぶ `ExprEvaluator.combineNames` が使う |
+| `execute` や `update` のように、データベースを使わない型にも多い名前の呼び出しが、SQL を渡しているかもしれないか | `javasrc.LooseCalls` |
 | SHOW、EXPLAIN、VACUUM、COPY などの、ふつうの SELECT と DML と DDL のほかの文のテーブルと、テーブルを使わない接続の設定の文（`SET`、`COMMIT`） | `sql.TableCommands`。`SqlAnalyzer` と `JdbcQueryReader` の両方から使う |
 | エンティティを読むときのロックの種類（`LockModeType`、`LockMode`、`LockOptions`、`@Lock`） | `javasrc.LockModes` |
 | INSERT と UPDATE で書かない列（`@Generated`、`@TenantId`、`@NaturalId` など） | `javasrc.JpaEntities` の `put` と `generated`。Hibernate の `EntityMetamodel` と `PropertyBinder` に合わせる |

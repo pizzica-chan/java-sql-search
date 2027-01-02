@@ -413,13 +413,16 @@ public final class CallerFinder {
         Set<Path> done = new HashSet<>();
         for (int round = 0; round < 5; round++) {
             int known = namespacesBySimple.size();
+            WordSet mapperWords = mapperWordSet();
             for (Path file : javaFiles) {
                 if (done.contains(file)) {
                     continue;
                 }
                 String name = file.getFileName().toString();
                 String simple = name.endsWith(".java") ? name.substring(0, name.length() - 5) : name;
-                if (!namespacesBySimple.containsKey(simple)) {
+                String text = namespacesBySimple.containsKey(simple) ? "" : sources.textOnce(file);
+                // mapper は、クラスの中や、ほかの名前のファイルにも書ける
+                if (!text.isEmpty() && !(text.contains("interface") && text.contains("extends") && mapperWords.find(text))) {
                     continue;
                 }
                 done.add(file);
@@ -2289,6 +2292,8 @@ public final class CallerFinder {
                     String s = serviceType(unit, alternative, call);
                     if (s != null) {
                         serviceTargets(unit, call, s, result);
+                    } else {
+                        noteBareService(alternative, call);
                     }
                 }
                 return;
@@ -2296,9 +2301,23 @@ public final class CallerFinder {
             service = serviceType(unit, scope, call);
         }
         if (service == null) {
+            if (scope != null) {
+                noteBareService(scope, call);
+            }
             return;
         }
         serviceTargets(unit, call, service, result);
+    }
+
+    /** IService&lt;User&gt; 型の変数から呼ぶところは、どのサービスか決まらないので、型の決まらない呼び出しとして記録する */
+    private void noteBareService(Expression scope, MethodCallExpr call) {
+        if (MybatisPlusMethods.SERVICE_METHODS.containsKey(call.getNameAsString()) && !stubbedByMock(call)) {
+            String type = typeOf(scope, call);
+            if (type != null && type.replaceAll("<.*", "").matches("(?:com\\.baomidou\\..*\\.)?(?:IService|ServiceImpl)")
+                    && !untypedCalls.contains(callerAt(call))) {
+                untypedCalls.add(callerAt(call));
+            }
+        }
     }
 
     private void serviceTargets(CompilationUnit unit, MethodCallExpr call, String service, Map<String, String> result) {

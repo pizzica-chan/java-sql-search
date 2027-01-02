@@ -370,6 +370,13 @@ final class MemberTypes {
         return info(Imports.NONE, full) != null;
     }
 
+    /** 読み込んだフォルダの型 full 自身に、引数の数が args のメソッド name を書いているか。受け継いだメソッドは含めない */
+    boolean declares(String full, String name, int args) {
+        Info info = info(Imports.NONE, full);
+        return info != null && java.util.stream.Stream.of(info.methods(), info.bounded())
+                .flatMap(m -> m.getOrDefault(name, List.of()).stream()).anyMatch(m -> m.accepts(args));
+    }
+
     /** 読み込んだフォルダの型 full と、full が継承した型の名前。近い順。読み込んだフォルダに無い型は、書いた名前のまま */
     List<String> lineage(String full) {
         java.util.Set<String> out = new java.util.LinkedHashSet<>();

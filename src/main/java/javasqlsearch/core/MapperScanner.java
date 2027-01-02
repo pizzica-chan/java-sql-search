@@ -298,7 +298,7 @@ public final class MapperScanner {
             reported.addAll(Leftovers.places(calls));
         }
         report.accept("読めなかった SQL が無いか確かめ中");
-        Leftovers.report(sources, files.java(), statements, reported, warnings, notes);
+        Leftovers.report(sources, files.java(), statements, reported, jpaEntities.names(), warnings, notes);
 
         report.accept("読み込み完了");
         return new LoadResult(root, statements, mappers.size(), javaReader.mapperFileCount() + jpaReader.fileCount() + jdbcReader.fileCount(),

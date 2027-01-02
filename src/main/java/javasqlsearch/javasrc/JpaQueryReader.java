@@ -498,6 +498,10 @@ public final class JpaQueryReader {
             evaluator.takeUnread();
             return;
         }
+        if (values.stream().anyMatch(v -> QUERY_WORD.matcher(v).find())) {
+            // String s = ""; と書いて、あとからクエリを入れる変数の、はじめの値
+            values.removeIf(v -> v.isBlank() || v.equals("null"));
+        }
         List<String> others = new ArrayList<>(values);
         String value = others.remove(0);
         boolean branched = evaluator.takeBranched();
@@ -567,6 +571,12 @@ public final class JpaQueryReader {
         }
         if (!nativeQuery && !storedProcedure && s.type().equals("SELECT")) {
             s = withLock(withGraphs(s, graphsAt(call, unit)), LockModes.ofQuery(call), List.of());
+        } else if (nativeQuery && !storedProcedure) {
+            if (LockModes.refusedByNative(call) != LockModes.Lock.NONE) {
+                s.notes().add(LockModes.NATIVE_NOTE);
+            } else {
+                s = withLock(s, LockModes.ofQuery(call), List.of());
+            }
         }
         outsideRepository.add(s);
         out.add(s);
@@ -806,6 +816,9 @@ public final class JpaQueryReader {
         EntityGraphs.Graph graph = s == null || !s.type().equals("SELECT") || store.relational() || nativeQuery ? null
                 : graphs.of(m, unit, entity);
         ResolvedStatement read = graph == null ? s : withGraphs(s, List.of(graph));
+        if (read != null && nativeQuery && LockModes.ofMethod(m) != LockModes.Lock.NONE) {
+            read.notes().add(LockModes.NATIVE_NOTE);
+        }
         return read == null || nativeQuery ? read : withLock(read, LockModes.ofMethod(m), entity == null ? List.of() : List.of(entity));
     }
 
@@ -1477,14 +1490,19 @@ public final class JpaQueryReader {
         return SqlText.format(r.sql());
     }
 
+    /** @SQLInsert などでストアドプロシージャを呼ぶときは、そのあとの SQL か、操作の種類で決める */
+    private static String type(SpringDataMethods.Query q) {
+        String type = statementType(q.sqls().get(0));
+        // {call p(?)} のほか、{ } を付けない call p(?) と、プロシージャの名前だけも書ける
+        return q.type() != null && type.equals("SELECT") && !SELECT.matcher(q.sqls().get(0)).find() ? q.type() : type;
+    }
+
+    private static final java.util.regex.Pattern SELECT = java.util.regex.Pattern.compile("(?i)^[\\s(]*(?:select|with)\\b");
+
     /**
      * SQL の最初の語から、SELECT / INSERT / UPDATE / DELETE を決める。テーブルを作る、変える、消す SQL（CREATE、ALTER、DROP）は、
      * mapper XML で &lt;update&gt; に書くのと同じく UPDATE にする
      */
-    /** @SQLInsert などでストアドプロシージャを呼ぶときは、そのあとの SQL か、操作の種類で決める */
-    private static String type(SpringDataMethods.Query q) {
-        return q.sqls().get(0).stripLeading().startsWith("{") && q.type() != null ? q.type() : statementType(q.sqls().get(0));
-    }
 
     static String statementType(String sql) {
         String first = sql.trim().replaceFirst("^\\(+", "").split("\\s+", 2)[0].toUpperCase(Locale.ROOT);

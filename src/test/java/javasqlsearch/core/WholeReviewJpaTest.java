@@ -298,4 +298,35 @@ class WholeReviewJpaTest {
         assertEquals("{persist={call ins_b(?, ?)}, save={call ins_b(?, ?)}; update b_upd set n = ? where id = ?}", sqls(r).toString());
         assertTrue(r.statements().stream().filter(s -> !s.callers().isEmpty()).allMatch(s -> s.type().equals("INSERT")));
     }
+
+    /** @SecondaryTable のための @SQLUpdate と、ストアドプロシージャだけの文の種類 */
+    @Test
+    void customSqlOfOtherTables() throws Exception {
+        write("B", """
+                @Entity @Table(name = "b_t") @SecondaryTable(name = "b_s") @SQLUpdate(sql = "call upd_b(?, ?)", callable = true)
+                @SQLUpdate(table = "b_s", sql = "update b_s_v set z = ? where id = ?") @SQLDelete(table = "b_s", sql = "update b_s set gone = 1 where id = ?")
+                public class B { @Id Long id; String n; @Column(table = "b_s") String z; }
+                """);
+        write("RB", "public interface RB extends JpaRepository<B, Long> { }");
+        write("S", "class S { RB r; StatelessSession t; void save(B b) { r.save(b); } void upd(B b) { t.update(b); } void del(B b) { r.delete(b); } }");
+        LoadResult r = MapperScanner.load(dir, null, true);
+        assertEquals("{del={b_s=RU, b_t=RD}, save={b_s=C, b_s_v=U, b_t=C}, upd={b_s_v=U}}", tables(r));
+        assertEquals("UPDATE", r.statements().stream().filter(s -> s.id().startsWith("upd")).findFirst().orElseThrow().type());
+        assertTrue(r.statements().stream().filter(s -> s.id().equals("save")).findFirst().orElseThrow().notes().toString().contains("upd_b"));
+    }
+
+    /** ネイティブのクエリに指定したロック */
+    @Test
+    void locksOnNativeQueries() throws Exception {
+        write("S", """
+                class S { EntityManager em; Session s;
+                  void a() { em.createNativeQuery("select a from na_t").setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList(); }
+                  void b() { s.createNativeQuery("select a from nb_t").setHibernateLockMode(LockMode.PESSIMISTIC_WRITE).list(); } }
+                """);
+        for (var s : MapperScanner.load(dir, null, true).statements()) {
+            boolean refused = s.plainSql().contains("na_t");
+            assertEquals(!refused, s.plainSql().contains("FOR UPDATE"), s.plainSql());
+            assertEquals(refused, s.notes().toString().contains("例外になる"), s.notes().toString());
+        }
+    }
 }
