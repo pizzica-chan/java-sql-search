@@ -67,6 +67,27 @@ class CliTest {
         assertEquals("\"foo:a b\"", Cli.quoteIfSpaced("foo:a b", SearchQuery.Mode.ALL));
     }
 
+    /** --out は、拡張子で決めた形式のファイルに出力する */
+    @Test
+    void outputFile() throws Exception {
+        Files.writeString(dir.resolve("UserMapper.xml"), """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <mapper namespace="m.UserMapper">
+                  <select id="users">SELECT id FROM users</select>
+                  <select id="orders">SELECT id FROM orders</select>
+                </mapper>
+                """, StandardCharsets.UTF_8);
+        for (String[] c : new String[][] {{"a.csv", "\uFEFF\"種類\""}, {"a.json", "{\"title\""}, {"a.md", "# SQL の一覧"},
+                {"a.HTML", "<!DOCTYPE html>"}}) {
+            Path file = dir.resolve(c[0]);
+            String out = run(dir.toString(), "table:users", "--out=" + file);
+            assertTrue(out.contains("1 件の文を") && !out.contains("SELECT id"), out);
+            String text = Files.readString(file, StandardCharsets.UTF_8);
+            assertTrue(text.startsWith(c[1]) && text.contains("UserMapper") && !text.contains("FROM orders"), text);
+        }
+        assertEquals(2, Cli.run(new String[] {dir.toString(), "table:users", "--out=" + dir.resolve("a.xlsx")}));
+    }
+
     /** 読み切れない文の知らせ。条件に一致しなかったかもしれない文と、除く条件に当てはまるのに残っているかもしれない文 */
     @Test
     void unreadNotices() throws Exception {

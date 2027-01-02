@@ -1,18 +1,18 @@
-package javasqlsearch.web;
+package javasqlsearch.export;
 
 import java.util.List;
 
 /** 書き出す CSV の行。Excel で開く前提で、値を引用符で囲み、改行を CRLF にする */
-final class Csv {
+public final class Csv {
 
     private Csv() {
     }
 
     /** Excel の 1 つのセルに入る文字の数の上限 */
-    static final int MAX_CELL = 32_767;
+    public static final int MAX_CELL = 32_767;
     private static final String CUT = "…（Excel のセルの上限を超えるので、ここまでを出しています）";
 
-    static void row(StringBuilder sb, List<String> cells) {
+    public static void row(StringBuilder sb, List<String> cells) {
         for (int i = 0; i < cells.size(); i++) {
             if (i > 0) {
                 sb.append(',');
@@ -30,7 +30,7 @@ final class Csv {
      * Excel が数式として扱う文字（= + - @、タブ、CR）で始まる値の先頭に ' を付ける（CSV インジェクションの対策）。
      * 引用符で囲んでも Excel は数式として扱うので、囲むだけでは防げない。
      */
-    static String safe(String value) {
+    public static String safe(String value) {
         if (value.isEmpty()) {
             return value;
         }

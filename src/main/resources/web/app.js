@@ -1915,7 +1915,7 @@ function renderResults(r) {
     items.push(...g.hits.map((h) => resultRow(h, g)));
   });
   if (r.truncated) {
-    items.push(el('li', { class: 'more', text: `ほかに ${r.total - hits.length} 件あります。検索語を足して絞り込むか、CSV に出力してください。` }));
+    items.push(el('li', { class: 'more', text: `ほかに ${r.total - hits.length} 件あります。検索語を足して絞り込むか、ファイルに出力してください。` }));
   }
   list.replaceChildren(...items);
   setListView(ui.listView);
@@ -5597,13 +5597,30 @@ async function revealFile() {
 }
 
 const EXPORT_TITLE = {
-  statements: '検索に一致した文を CSV ファイルに出力します',
-  tables: '表示しているテーブル（CRUD）の表を、絞り込みと並び順のまま CSV ファイルに出力します',
-  columns: '表示している列の使われ方の表を、絞り込みと並び順のまま CSV ファイルに出力します',
-  impact: '検索に一致した文の影響範囲を CSV ファイルに出力します。入口から文までの経路ごとの行のあとに、「文から呼び出し元へ」の木の節ごとの行を出力します',
+  statements: '検索に一致した文をファイルに出力します。形式は CSV、JSON、Markdown、HTML から選べます',
+  tables: '表示しているテーブル（CRUD）の表を、絞り込みと並び順のままファイルに出力します。形式は CSV、JSON、Markdown、HTML から選べます',
+  columns: '表示している列の使われ方の表を、絞り込みと並び順のままファイルに出力します。形式は CSV、JSON、Markdown、HTML から選べます',
+  impact: '検索に一致した文の影響範囲をファイルに出力します。形式は CSV、JSON、Markdown、HTML から選べます',
 };
 
-/** 表示している一覧（文、テーブルの CRUD 表、列の使われ方の表）に合わせて、CSV に出力する条件を作る */
+/** 出力する形式。name は API に渡す名前、ext は拡張子、use はメニューに添える使いみち */
+const EXPORT_FORMATS = [
+  { name: 'html', ext: 'html', type: 'text/html', label: 'HTML', use: 'ブラウザーで読む、印刷する' },
+  { name: 'csv', ext: 'csv', type: 'text/csv', label: 'CSV', use: 'Excel で開く' },
+  { name: 'json', ext: 'json', type: 'application/json', label: 'JSON', use: 'スクリプトやほかのツールで使う' },
+  { name: 'markdown', ext: 'md', type: 'text/markdown', label: 'Markdown', use: 'Issue や Wiki に貼る' },
+];
+
+/** 出力する形式を選ぶメニューを、ボタンの下に出す */
+function openExportMenu(button) {
+  const r = button.getBoundingClientRect();
+  openMenu({
+    title: '出力する形式',
+    items: EXPORT_FORMATS.map((f) => ({ label: f.label, key: f.use, run: () => exportAs(f) })),
+  }, r.left, r.bottom + 2);
+}
+
+/** 表示している一覧（文、テーブルの CRUD 表、列の使われ方の表）に合わせて、ファイルに出力する条件を作る */
 function exportParams() {
   const p = { ...searchParams(), kind: ui.listView, gen: ui.generation };
   if (ui.listView === 'tables') {
@@ -5617,16 +5634,17 @@ function exportParams() {
   return p;
 }
 
-async function exportCsv() {
+async function exportAs(format) {
   if (!ui.generation) {
     toast('フォルダを読み込んでから出力してください。', true);
     return;
   }
   try {
-    const text = await api('export', exportParams());
-    const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+    const text = await api('export', { ...exportParams(), format: format.name });
+    // fetch の text() は先頭の BOM を取り除く。BOM が無いと、Excel が日本語を文字化けさせる
+    const blob = new Blob([format.name === 'csv' ? `\uFEFF${text}` : text], { type: `${format.type};charset=utf-8` });
     const suffix = { statements: '', tables: '-crud', columns: '-columns', impact: '-impact' }[ui.listView] || '';
-    const a = el('a', { href: URL.createObjectURL(blob), download: `java-sql-search${suffix}-${timestamp()}.csv` });
+    const a = el('a', { href: URL.createObjectURL(blob), download: `java-sql-search${suffix}-${timestamp()}.${format.ext}` });
     document.body.append(a);
     a.click();
     a.remove();
@@ -6102,7 +6120,7 @@ function bindEvents() {
     dlg.scrollTop = 0;
   });
   $('quit-btn').addEventListener('click', quit);
-  $('export-btn').addEventListener('click', exportCsv);
+  $('export-btn').addEventListener('click', (e) => openExportMenu(e.currentTarget));
   $('settings-form').addEventListener('submit', saveSettings);
   for (const b of document.querySelectorAll('[data-preset]')) {
     b.addEventListener('click', () => { $('editor-command').value = b.dataset.preset; $('editor-command').focus(); });

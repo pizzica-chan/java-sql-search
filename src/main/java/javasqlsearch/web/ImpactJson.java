@@ -7,6 +7,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javasqlsearch.core.Impact;
+import javasqlsearch.export.ExportFormat;
+import javasqlsearch.export.ExportHead;
+import javasqlsearch.export.Sheet;
 import javasqlsearch.javasrc.CallGraph;
 import javasqlsearch.model.SqlStatement;
 import javasqlsearch.search.SearchQuery;
@@ -119,9 +122,43 @@ final class ImpactJson {
      * @param statementCount 条件に当てはまった文の数。{@link #MAX_IMPACT_STATEMENTS} より多ければ、打ち切ったことを最後の行に書く
      */
     static String impactCsvText(CallGraph g, List<SqlStatement> list, Impact.Result r, int statementCount) {
-        StringBuilder sb = new StringBuilder("﻿");
-        Csv.row(sb, List.of("区分", "文の種類", "文", "文のファイル", "文の行", "段", "メソッド", "メソッドのファイル", "行",
-                "入口の種類", "入口", "印", "呼び出しの経路"));
+        return new Sheet("rows", "影響範囲", IMPACT_COLUMNS, impactRows(g, list, r, statementCount)).csv();
+    }
+
+    /** 影響範囲の CSV の列。JSON と、人の読む形式では、この列から選んで書く */
+    private static final List<Sheet.Column> IMPACT_COLUMNS = List.of(Sheet.Column.text("section", "区分"),
+            Sheet.Column.text("statementType", "文の種類"), Sheet.Column.text("statement", "文"),
+            Sheet.Column.text("statementFile", "文のファイル"), Sheet.Column.number("statementLine", "文の行"),
+            Sheet.Column.number("depth", "段"), Sheet.Column.text("method", "メソッド"), Sheet.Column.text("file", "メソッドのファイル"),
+            Sheet.Column.number("line", "行"), Sheet.Column.text("entryKind", "入口の種類"), Sheet.Column.text("entry", "入口"),
+            Sheet.Column.text("marks", "印"), Sheet.Column.text("path", "呼び出しの経路"));
+
+    /** 影響範囲を CSV のほかの形式にする。打ち切ったことは、結果に入っていないものとして先頭に書く */
+    static String impactText(ExportFormat format, ExportHead head, CallGraph g, List<SqlStatement> list, Impact.Result r,
+                             int statementCount) {
+        List<List<String>> rows = impactRows(g, list, r, statementCount);
+        // 文の無い行は途中で打ち切ったことの説明
+        List<String> notes = new ArrayList<>(head.notes());
+        rows.stream().filter(x -> x.get(2).isEmpty()).forEach(x -> notes.add(x.get(12)));
+        List<List<String>> found = rows.stream().filter(x -> !x.get(2).isEmpty()).toList();
+        boolean json = format == ExportFormat.JSON;
+        List<Sheet> sheets = List.of(
+                impactSheet("routes", IMPACT_ROUTE, found, json ? List.of(1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12) : List.of(9, 10, 2, 12)),
+                impactSheet("callers", IMPACT_TREE, found, json ? List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+                        : List.of(2, 5, 6, 7, 8, 9, 10, 11)));
+        return Sheet.write(format, new ExportHead(head.title(), head.folder(), head.time(), head.conditions(), notes),
+                String.format("%,d", Math.min(statementCount, MAX_IMPACT_STATEMENTS)) + " 件の文", sheets);
+    }
+
+    /** rows のうち区分が section の行の、columns の番号の列だけの表 */
+    private static Sheet impactSheet(String key, String section, List<List<String>> rows, List<Integer> columns) {
+        return new Sheet(key, section, columns.stream().map(IMPACT_COLUMNS::get).toList(),
+                rows.stream().filter(x -> x.get(0).equals(section)).map(x -> columns.stream().map(x::get).toList()).toList());
+    }
+
+    /** {@link #IMPACT_COLUMNS} の順に並べた、影響範囲の行 */
+    private static List<List<String>> impactRows(CallGraph g, List<SqlStatement> list, Impact.Result r, int statementCount) {
+        List<List<String>> out = new ArrayList<>();
         Set<Integer> withRoute = new HashSet<>();
         for (Impact.Route route : r.routes()) {
             CallGraph.Method top = g.method(route.top());
@@ -132,7 +169,7 @@ final class ImpactJson {
                 case NO_CALLER -> top.privateMethod() ? "呼び出し元が見つからない（private）" : "呼び出し元が見つからない";
                 case DEPTH -> "深さの上限（" + Impact.MAX_DEPTH + "）";
             };
-            Csv.row(sb, List.of(IMPACT_ROUTE, s.type(), s.fullId(), s.relativePath(), Integer.toString(s.startLine()), "",
+            out.add(List.of(IMPACT_ROUTE, s.type(), s.fullId(), s.relativePath(), Integer.toString(s.startLine()), "",
                     top.displayName(), top.relativePath(), Integer.toString(top.line()), kind,
                     top.entry() == null ? "" : top.entry().label(), route.note(),
                     routeText(g, route.path(), route.via(), s.fullId(), route.note())));
@@ -141,33 +178,33 @@ final class ImpactJson {
         for (Impact.StatementImpact si : r.statements()) {
             if (!withRoute.contains(si.idx())) {
                 SqlStatement s = list.get(si.idx());
-                Csv.row(sb, List.of(IMPACT_ROUTE, s.type(), s.fullId(), s.relativePath(), Integer.toString(s.startLine()), "",
+                out.add(List.of(IMPACT_ROUTE, s.type(), s.fullId(), s.relativePath(), Integer.toString(s.startLine()), "",
                         "", "", "", si.starts().isEmpty() ? "呼び出し元が見つからない文" : "入口までたどれなかった文", "", "",
                         s.fullId()));
             }
         }
         // 画面と同じく、文が多ければ先頭の文だけを調べたことを、経路の行の最後に書く
         if (statementCount > MAX_IMPACT_STATEMENTS) {
-            Csv.row(sb, List.of(IMPACT_ROUTE, "", "", "", "", "", "", "", "", "", "", "",
+            out.add(List.of(IMPACT_ROUTE, "", "", "", "", "", "", "", "", "", "", "",
                     "文が多いので、先頭の " + String.format("%,d", MAX_IMPACT_STATEMENTS) + " 件で打ち切りました（全 "
                             + String.format("%,d", statementCount) + " 件）。"));
         }
         // 画面と同じく、上限で経路やメソッドをたどるのをやめたことを書く
         if (r.truncated()) {
-            Csv.row(sb, List.of(IMPACT_ROUTE, "", "", "", "", "", "", "", "", "", "", "",
+            out.add(List.of(IMPACT_ROUTE, "", "", "", "", "", "", "", "", "", "", "",
                     "呼び出しが多いので、途中でたどるのをやめた経路があります（深さ " + Impact.MAX_DEPTH
                             + " 段、1 つの文からたどるメソッド " + String.format("%,d", Impact.MAX_METHODS) + " 個、経路 "
                             + String.format("%,d", Impact.MAX_ROUTES) + " 本まで）。"));
         }
-        ImpactTree tree = new ImpactTree(g, r.methods(), sb);
+        ImpactTree tree = new ImpactTree(g, r.methods(), out);
         for (Impact.StatementImpact si : r.statements()) {
             if (!tree.write(list.get(si.idx()), si.starts())) {
-                Csv.row(sb, List.of(IMPACT_TREE, "", "", "", "", "", "", "", "", "", "", "",
+                out.add(List.of(IMPACT_TREE, "", "", "", "", "", "", "", "", "", "", "",
                         "行が多いので、" + String.format("%,d", MAX_IMPACT_TREE_ROWS) + " 行で打ち切りました。"));
                 break;
             }
         }
-        return sb.toString();
+        return out;
     }
 
     private static final String IMPACT_ROUTE = "入口からの経路";
@@ -180,13 +217,13 @@ final class ImpactJson {
     private static final class ImpactTree {
         private final CallGraph g;
         private final Set<Integer> reached;
-        private final StringBuilder sb;
+        private final List<List<String>> out;
         private int rows;
 
-        ImpactTree(CallGraph g, Set<Integer> reached, StringBuilder sb) {
+        ImpactTree(CallGraph g, Set<Integer> reached, List<List<String>> out) {
             this.g = g;
             this.reached = reached;
-            this.sb = sb;
+            this.out = out;
         }
 
         /** 文の木を書く。行の数の上限に来たら false */
@@ -263,7 +300,7 @@ final class ImpactJson {
                     ? name + (note.isEmpty() ? " → " : " →（" + note + "） ") + (via.isEmpty() ? "" : via + "（resultMap） → ")
                     + s.fullId()
                     : routeText(g, route, via, s.fullId(), note);
-            Csv.row(sb, List.of(IMPACT_TREE, s.type(), s.fullId(), s.relativePath(), Integer.toString(s.startLine()),
+            out.add(List.of(IMPACT_TREE, s.type(), s.fullId(), s.relativePath(), Integer.toString(s.startLine()),
                     Integer.toString(depth), name, file, Integer.toString(line), entry == null ? "" : entry.kind().label(),
                     entry == null ? "" : entry.label(), marks, text));
             return true;

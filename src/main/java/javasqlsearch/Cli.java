@@ -7,9 +7,13 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.PatternSyntaxException;
 import javasqlsearch.core.MapperScanner;
+import javasqlsearch.export.ExportFormat;
+import javasqlsearch.export.ExportHead;
+import javasqlsearch.export.StatementExport;
 import javasqlsearch.model.Caller;
 import javasqlsearch.model.LoadResult;
 import javasqlsearch.model.SqlStatement;
@@ -30,6 +34,7 @@ final class Cli {
             "  --type=T,...  対象の種類（SELECT,INSERT,UPDATE,DELETE）",
             "  --annotated   動的 SQL の条件をコメントで残した SQL を表示する",
             "  --list        SQL を表示せず、一致した文の一覧だけを表示する",
+            "  --out=ファイル  表示する代わりに、一致した文をファイルに出力する。形式は拡張子で決める（.csv、.json、.md、.html）",
             "  --            これより後ろの引数は、-- で始まっていてもオプションとして扱わない",
             "",
             "検索語には次の絞り込みの条件も書けます（先頭に - を付けると、条件に合わない文を探します）。",
@@ -65,6 +70,12 @@ final class Cli {
         return "\"" + a + "\"";
     }
 
+    /** ファイルの拡張子から決めた、出力の形式。知らない拡張子なら null */
+    private static ExportFormat format(Path file) {
+        String name = file.getFileName() == null ? "" : file.getFileName().toString();
+        return name.indexOf('.') < 0 ? null : ExportFormat.of(name.substring(name.lastIndexOf('.') + 1)).orElse(null);
+    }
+
     static int run(String[] args) throws Exception {
         if (args.length == 0) {
             System.err.println(USAGE);
@@ -88,6 +99,7 @@ final class Cli {
         boolean annotated = false;
         boolean listOnly = false;
         Set<String> types = ALL_TYPES;
+        Path out = null;
         boolean optionsDone = false;
         List<String> terms = new ArrayList<>();
         for (int i = 1; i < args.length; i++) {
@@ -119,6 +131,12 @@ final class Cli {
                             return 2;
                         }
                         types = chosen;
+                    } else if (a.startsWith("--out=")) {
+                        out = Paths.get(a.substring("--out=".length()));
+                        if (format(out) == null) {
+                            System.err.println("--out には、拡張子が .csv、.json、.md、.html のファイルを指定してください: " + out);
+                            return 2;
+                        }
                     } else if (a.startsWith("--")) {
                         System.err.println("このオプションはありません: " + a);
                         System.err.println(USAGE);
@@ -135,9 +153,9 @@ final class Cli {
             quoted.add(quoteIfSpaced(t, mode));
         }
         SearchQuery query;
+        SearchQuery.Options options = new SearchQuery.Options(mode, caseSensitive, wholeWord, includeIds, types);
         try {
-            query = SearchQuery.compile(String.join(" ", quoted),
-                    new SearchQuery.Options(mode, caseSensitive, wholeWord, includeIds, types));
+            query = SearchQuery.compile(String.join(" ", quoted), options);
         } catch (PatternSyntaxException e) {
             System.err.println("正規表現が正しくありません: " + e.getDescription());
             return 2;
@@ -153,6 +171,19 @@ final class Cli {
         }
         for (String n : result.notes()) {
             System.err.println("お知らせ: " + n);
+        }
+        if (out != null) {
+            List<SqlStatement> matched;
+            try {
+                matched = result.statements().stream().filter(query::matches).toList();
+            } catch (SearchQuery.TooSlowException e) {
+                System.err.println(e.getMessage());
+                return 2;
+            }
+            ExportHead head = ExportHead.of("SQL の一覧", result, String.join(" ", quoted), options, query, Map.of());
+            Files.writeString(out, StatementExport.write(format(out), head, matched));
+            System.out.println(matched.size() + " 件の文を " + out + " に出力しました。");
+            return matched.isEmpty() ? 1 : 0;
         }
         int hits = 0;
         for (SqlStatement s : result.statements()) {

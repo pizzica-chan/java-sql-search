@@ -1,0 +1,66 @@
+:root {
+  --bg: #f6f7f9; --panel: #fff; --border: #dde1e7; --text: #1f2328; --muted: #5b6472; --accent: #2563eb; --head: #f1f3f6;
+  --select: #2563eb; --insert: #15803d; --update: #b45309; --delete: #c0362c; --note: #fff7e6; --note-border: #f0c36d;
+  --k: #1d4ed8; --s: #b42318; --c: #5f6b7a; --p: #0e7490; --code: #fbfbfc;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15181d; --panel: #1d2127; --border: #343a44; --text: #e4e7ec; --muted: #a0a8b5; --accent: #7ba7ff; --head: #262b33;
+    --select: #7ba7ff; --insert: #6fcf8b; --update: #f0b35c; --delete: #ff8f85; --note: #332a17; --note-border: #7a5f26;
+    --k: #8ab4ff; --s: #f2a597; --c: #98a2b3; --p: #6fd0e0; --code: #191d23;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto; padding: 24px 20px 60px; max-width: 1200px; background: var(--bg); color: var(--text);
+  font: 15px/1.7 "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Meiryo UI", system-ui, sans-serif;
+}
+h1 { margin: 0 0 12px; font-size: 24px; line-height: 1.4; }
+h2 { margin: 32px 0 10px; font-size: 19px; }
+h3 { margin: 0; font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; }
+h4 { margin: 14px 0 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
+a { color: var(--accent); }
+dl { margin: 0; }
+.meta { display: flex; flex-wrap: wrap; gap: 2px 24px; }
+.meta div { display: flex; gap: 8px; min-width: 0; }
+.meta dt { color: var(--muted); white-space: nowrap; }
+.meta dd { margin: 0; overflow-wrap: anywhere; }
+ul { margin: 4px 0; padding-left: 1.4em; }
+li { overflow-wrap: anywhere; }
+.notes { margin: 14px 0 0; padding: 10px 14px 10px 30px; background: var(--note); border: 1px solid var(--note-border); border-radius: 8px; }
+.scroll { overflow-x: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 6px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+td { overflow-wrap: anywhere; }
+th { background: var(--head); font-size: 13px; white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.type { font-weight: 700; font-size: 12px; white-space: nowrap; }
+.SELECT { color: var(--select); }
+.INSERT { color: var(--insert); }
+.UPDATE { color: var(--update); }
+.DELETE { color: var(--delete); }
+.dim { color: var(--muted); }
+/* 文が数千件あっても待たせないように、画面の外の文は近づいてから描く */
+article { content-visibility: auto; contain-intrinsic-size: auto 400px; margin: 18px 0; padding: 16px 18px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+article .meta { margin: 6px 0 10px; font-size: 14px; }
+pre {
+  margin: 0; padding: 12px 14px; overflow-x: auto; background: var(--code); border: 1px solid var(--border); border-radius: 8px;
+  font: 13.5px/1.6 "Cascadia Mono", Consolas, "BIZ UDGothic", "MS Gothic", ui-monospace, monospace; tab-size: 4;
+}
+.k { color: var(--k); font-weight: 600; }
+.s { color: var(--s); }
+.c { color: var(--c); }
+.p { color: var(--p); }
+summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 600; }
+details { margin-top: 12px; }
+.top { float: right; margin-left: 12px; font-size: 13px; }
+@media print {
+  :root { --bg: #fff; }
+  body { max-width: none; padding: 0; font-size: 11pt; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  h3, tr { break-inside: avoid; break-after: avoid; }
+  .top { display: none; }
+}

@@ -22,6 +22,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import javasqlsearch.core.MapperScanner;
+import javasqlsearch.export.Csv;
+import javasqlsearch.export.Json;
 import javasqlsearch.model.SqlStatement;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -444,6 +446,28 @@ class WebServerTest {
         }
         String cols = get("/api/export?kind=columns&q=&table=departments", token).body();
         assertTrue(cols.contains("\"departments.id\",\"0\",\"1\",\"0\""), cols);
+    }
+
+    /** どの一覧も、どの形式でも出力できる。表の中身は CSV と同じ */
+    @Test
+    void exportFormats() throws Exception {
+        for (String kind : List.of("statements", "tables", "columns", "impact")) {
+            String base = "/api/export?kind=" + kind + "&q=" + enc("table:users") + "&format=";
+            String json = get(base + "json", token).body();
+            assertTrue(json.startsWith("{\"title\":") && json.contains("\"検索語\":\"table:users\""), json);
+            String md = get(base + "markdown", token).body();
+            assertTrue(md.startsWith("# ") && md.contains("- **検索語**: table:users") && md.contains("| --- |"), md);
+            HttpResponse<String> html = get(base + "html", token);
+            assertTrue(html.body().startsWith("<!DOCTYPE html>") && html.body().contains("<table>"), html.body());
+            // ブラウザーで直接開いても、このサーバーのページとして表示しない
+            assertTrue(html.headers().firstValue("Content-Type").orElse("").startsWith("text/plain"), kind);
+            assertEquals(get("/api/export?kind=" + kind + "&q=" + enc("table:users"), token).body(), get(base + "csv", token).body());
+        }
+        String tables = get("/api/export?kind=tables&format=json&q=" + enc("table:users") + "&filter=users", token).body();
+        assertTrue(tables.contains("\"名前の絞り込み\":\"users\"") && tables.contains("\"create\":1,\"read\":2"), tables);
+        String columns = get("/api/export?kind=columns&format=markdown&q=&table=departments", token).body();
+        assertTrue(columns.contains("| departments.id | 0 | 1 | 0 |"), columns);
+        assertEquals(400, get("/api/export?format=xlsx&q=", token).statusCode());
     }
 
     @Test

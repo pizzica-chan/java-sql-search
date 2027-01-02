@@ -1,15 +1,15 @@
-package javasqlsearch.web;
+package javasqlsearch.export;
 
 import java.util.Collection;
 import java.util.Map;
 
 /** 応答を JSON の文字列にする。Map、Collection、配列、文字列、数値、真偽値、null を扱う。 */
-final class Json {
+public final class Json {
 
     private Json() {
     }
 
-    static String write(Object value) {
+    public static String write(Object value) {
         StringBuilder sb = new StringBuilder();
         write(sb, value);
         return sb.toString();

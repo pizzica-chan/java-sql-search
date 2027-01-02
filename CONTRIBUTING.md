@@ -73,7 +73,8 @@
 | 画面の「ここに入っていません」の注記で数えるもの | `search.Gaps` |
 | 絞り込みの条件の名前（`table:`、`cond:` など） | `search.SearchQuery`。サーバーが画面のページに埋め込み、`app.js` は `SYNTAX` から読む。検索欄の語が条件かどうかを見分けるための名前の一覧を、`app.js` に書かない（条件ごとの表示の文言は `app.js` に書く） |
 | 文の書き方（`MyBatis XML`、`JPA` など）と、「書き方」のボタンでのまとめ方 | `model.SqlStatement.Source` と `SourceGroup`。サーバーが画面のページに埋め込み、`app.js` は `SYNTAX.sourceGroups` から読む |
-| CSV の 1 行（引用符、改行、数式として扱われる文字の対策） | `web.Csv.row` |
+| CSV の 1 行（引用符、改行、数式として扱われる文字の対策） | `export.Csv.row` |
+| 出力するファイルの形式（CSV、JSON、Markdown、HTML）と、その中の書き方 | 形式は `export.ExportFormat`、先頭に書く条件と注記は `export.ExportHead`、文の一覧は `export.StatementExport`、行と列だけの表は `export.Sheet`。表を足すときは `Sheet` を作れば、どの形式でも出力できる。値を HTML と Markdown に書くときは、`Html.text` か `Markdown.text` を通す |
 
 ## 呼び出しと値を読む処理は 3 つある
 

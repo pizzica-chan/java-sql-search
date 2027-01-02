@@ -32,6 +32,11 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import javasqlsearch.core.Impact;
+import javasqlsearch.export.ExportFormat;
+import javasqlsearch.export.ExportHead;
+import javasqlsearch.export.Json;
+import javasqlsearch.export.Sheet;
+import javasqlsearch.export.StatementExport;
 import javasqlsearch.javasrc.CallGraph;
 import javasqlsearch.javasrc.JavaSources;
 import javasqlsearch.javasrc.MybatisPlusMethods;
@@ -1193,10 +1198,10 @@ final class WebServer {
     }
 
     /**
-     * 影響範囲の CSV。前半は入口から文までの経路ごとに 1 行（区分「入口からの経路」）。
-     * 後半は文から呼び出し元をさかのぼった木の節ごとに 1 行（区分「文から呼び出し元へ」）
+     * 影響範囲を書き出す文字列。CSV の前半は入口から文までの経路ごとに 1 行（区分「入口からの経路」）。
+     * 後半は文から呼び出し元をさかのぼった木の節ごとに 1 行（区分「文から呼び出し元へ」）。ほかの形式では 2 つの表に分ける
      */
-    private String impactCsv(AppState.Snapshot snap, SearchQuery query) {
+    private String impactExport(AppState.Snapshot snap, Map<String, String> params, SearchQuery query, ExportFormat format) {
         List<SqlStatement> list = snap.result().statements();
         List<Integer> idxs = ImpactJson.impactStatements(list, query);
         int total = idxs.size();
@@ -1204,7 +1209,9 @@ final class WebServer {
             idxs = idxs.subList(0, ImpactJson.MAX_IMPACT_STATEMENTS);
         }
         CallGraph g = callGraph(snap);
-        return ImpactJson.impactCsvText(g, list, Impact.analyze(g, list, idxs), total);
+        Impact.Result r = Impact.analyze(g, list, idxs);
+        return format == ExportFormat.CSV ? ImpactJson.impactCsvText(g, list, r, total)
+                : ImpactJson.impactText(format, exportHead("影響範囲", snap, params, query, Map.of()), g, list, r, total);
     }
 
     private static Map<String, Object> textWithRanges(String text, SearchQuery query) {
@@ -1597,7 +1604,7 @@ final class WebServer {
             sendJson(ex, 409, Map.of("error", "フォルダを読み込んでから出力してください。"));
             return;
         }
-        // ほかのタブで読み込み直したあとは、画面の結果と違うフォルダの CSV になるので出さない
+        // ほかのタブで読み込み直したあとは、画面の結果と違うフォルダのファイルになるので出さない
         if (params.containsKey("gen") && parseLong(params.get("gen"), -1) != snap.generation()) {
             sendJson(ex, 409, Map.of("error", "ほかのタブで読み込み直しました。検索の結果を確かめてから、もう一度出力してください。"));
             return;
@@ -1609,71 +1616,82 @@ final class WebServer {
             sendJson(ex, 400, Map.of("error", "正規表現が正しくありません: " + e.getDescription()));
             return;
         }
-        String kind = params.getOrDefault("kind", "statements");
-        if (kind.equals("impact")) {
-            sendText(ex, 200, "text/csv; charset=utf-8", impactCsv(snap, query));
+        ExportFormat format = ExportFormat.of(params.getOrDefault("format", "csv")).orElse(null);
+        if (format == null) {
+            sendJson(ex, 400, Map.of("error", "この形式では出力できません: " + params.get("format")));
             return;
         }
-        if (kind.equals("tables") || kind.equals("columns")) {
-            sendText(ex, 200, "text/csv; charset=utf-8", kind.equals("tables")
-                    ? tablesCsv(params) : columnsCsv(params));
-            return;
-        }
-        StringBuilder sb = new StringBuilder("\uFEFF");
-        Csv.row(sb, List.of("種類", "namespace", "id", "databaseId", "書き方", "テーブル（操作）", "列（句）",
-                "構文解析", "ファイル", "行", "SQL"));
-        List<SqlStatement> list = snap.result().statements();
-        List<Integer> matched = new ArrayList<>();
-        for (int i = 0; i < list.size(); i++) {
-            if (query.matches(list.get(i))) {
-                matched.add(i);
+        String body = switch (params.getOrDefault("kind", "statements")) {
+            case "impact" -> impactExport(snap, params, query, format);
+            case "tables" -> sheetExport(snap, params, query, format, tablesSheet(params), Map.of(), "個のテーブル");
+            case "columns" -> sheetExport(snap, params, query, format, columnsSheet(params),
+                    Map.of("テーブル", params.getOrDefault("table", "").trim()), "個の列");
+            default -> {
+                List<SqlStatement> list = snap.result().statements();
+                List<Integer> matched = new ArrayList<>();
+                for (int i = 0; i < list.size(); i++) {
+                    if (query.matches(list.get(i))) {
+                        matched.add(i);
+                    }
+                }
+                sortMatches(matched, list, params.getOrDefault("sort", "file"));
+                yield StatementExport.write(format, exportHead("SQL の一覧", snap, params, query, Map.of()),
+                        matched.stream().map(list::get).toList());
             }
-        }
-        sortMatches(matched, list, params.getOrDefault("sort", "file"));
-        for (int i : matched) {
-            SqlStatement s = list.get(i);
-            SqlAnalysis a = s.analysis();
-            String parse = a.parsed() ? (a.failed() > 0 ? "一部の分岐で失敗: " + a.error() : "OK")
-                    : a.heuristic() ? "失敗（テーブルは推定）: " + a.error() : a.error();
-            Csv.row(sb, List.of(s.type(), s.namespace(), s.id(), s.databaseId(), s.source().label(), s.tables(),
-                    a.columnsLabel(), parse, s.relativePath(),
-                    Integer.toString(s.startLine()), s.plainSql()));
-        }
-        sendText(ex, 200, "text/csv; charset=utf-8", sb.toString());
+        };
+        // HTML もファイルに保存するもので、このサーバーの画面としては開かない。JSON も、画面は読まずにそのまま保存する
+        sendText(ex, 200, (format == ExportFormat.CSV ? "text/csv" : "text/plain") + "; charset=utf-8", body);
     }
 
-    /** CRUD 表の CSV。画面と同じく、名前の絞り込み（filter）と並べ替え（rowSort、desc）を使い、行数の上限は設けない。 */
-    private String tablesCsv(Map<String, String> params) {
-        StringBuilder sb = new StringBuilder("\uFEFF");
-        Csv.row(sb, List.of("テーブル", "C（作る）", "R（読む）", "U（更新する）", "D（削除する）", "文",
-                "うち候補（どのテーブルか決まらない操作）"));
+    private static ExportHead exportHead(String title, AppState.Snapshot snap, Map<String, String> params, SearchQuery query,
+                                         Map<String, String> extra) {
+        return ExportHead.of(title, snap.result(), params.getOrDefault("q", ""), options(params), query, extra);
+    }
+
+    private static String sheetExport(AppState.Snapshot snap, Map<String, String> params, SearchQuery query, ExportFormat format,
+                                      Sheet sheet, Map<String, String> extra, String unit) {
+        if (format == ExportFormat.CSV) {
+            return sheet.csv();
+        }
+        Map<String, String> conditions = new LinkedHashMap<>(extra);
+        conditions.put("名前の絞り込み", params.getOrDefault("filter", "").trim());
+        return Sheet.write(format, exportHead(sheet.heading(), snap, params, query, conditions),
+                String.format("%,d ", sheet.rows().size()) + unit, List.of(sheet));
+    }
+
+    /** CRUD 表。画面と同じく、名前の絞り込み（filter）と並べ替え（rowSort、desc）を使い、行数の上限は設けない。 */
+    private Sheet tablesSheet(Map<String, String> params) {
+        List<List<String>> rows = new ArrayList<>();
         for (Map<String, Object> row : tableRows(tables(params, Integer.MAX_VALUE), params)) {
             List<String> tentative = new ArrayList<>();
             if (row.get("tentative") instanceof Map<?, ?> t) {
                 t.forEach((op, n) -> tentative.add(String.valueOf(op).toUpperCase(Locale.ROOT) + " " + n));
             }
-            Csv.row(sb, List.of(String.valueOf(row.get("name")), String.valueOf(row.get("c")),
-                    String.valueOf(row.get("r")), String.valueOf(row.get("u")), String.valueOf(row.get("d")),
-                    String.valueOf(row.get("total")), String.join("、", tentative)));
-        }
-        return sb.toString();
-    }
-
-    /** 列の使われ方の表の CSV。テーブル（table）、名前の絞り込み、並べ替えは画面と同じ。 */
-    private String columnsCsv(Map<String, String> params) {
-        StringBuilder sb = new StringBuilder("\uFEFF");
-        Csv.row(sb, List.of("列", "SELECT", "JOIN", "WHERE", "GROUP BY", "HAVING", "ORDER BY",
-                "SET（書き込む列）", "値（書き込む式）", "ほかの句", "文"));
-        for (Map<String, Object> row : tableRows(columns(params, Integer.MAX_VALUE), params)) {
             List<String> cells = new ArrayList<>();
-            cells.add(String.valueOf(row.get("name")));
-            for (String k : List.of("select", "join", "where", "group", "having", "order", "set", "value", "other",
-                    "total")) {
+            for (String k : List.of("name", "c", "r", "u", "d", "total")) {
                 cells.add(String.valueOf(row.get(k)));
             }
-            Csv.row(sb, cells);
+            cells.add(String.join("、", tentative));
+            rows.add(cells);
         }
-        return sb.toString();
+        return new Sheet("tables", "CRUD 表", List.of(Sheet.Column.text("table", "テーブル"), Sheet.Column.number("create", "C（作る）"),
+                Sheet.Column.number("read", "R（読む）"), Sheet.Column.number("update", "U（更新する）"),
+                Sheet.Column.number("delete", "D（削除する）"), Sheet.Column.number("statements", "文"),
+                Sheet.Column.text("uncertain", "うち候補（どのテーブルか決まらない操作）")), rows);
+    }
+
+    /** 列の使われ方の表。テーブル（table）、名前の絞り込み、並べ替えは画面と同じ。 */
+    private Sheet columnsSheet(Map<String, String> params) {
+        List<String> keys = List.of("name", "select", "join", "where", "group", "having", "order", "set", "value", "other", "total");
+        List<List<String>> rows = new ArrayList<>();
+        for (Map<String, Object> row : tableRows(columns(params, Integer.MAX_VALUE), params)) {
+            rows.add(keys.stream().map(k -> String.valueOf(row.get(k))).toList());
+        }
+        return new Sheet("columns", "列の使われ方の表", List.of(Sheet.Column.text("column", "列"), Sheet.Column.number("select", "SELECT"),
+                Sheet.Column.number("join", "JOIN"), Sheet.Column.number("where", "WHERE"), Sheet.Column.number("groupBy", "GROUP BY"),
+                Sheet.Column.number("having", "HAVING"), Sheet.Column.number("orderBy", "ORDER BY"),
+                Sheet.Column.number("set", "SET（書き込む列）"), Sheet.Column.number("value", "値（書き込む式）"),
+                Sheet.Column.number("other", "ほかの句"), Sheet.Column.number("statements", "文")), rows);
     }
 
     /** 表の行に、画面と同じ名前の絞り込み（含むかどうか、大文字と小文字は区別しない）と並べ替えを当てる。 */
