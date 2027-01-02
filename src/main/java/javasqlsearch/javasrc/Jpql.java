@@ -1533,6 +1533,10 @@ public final class Jpql {
         if (formula != null) {
             notes.add(formula);
         }
+        String transform = e == null ? null : entities.transformNote(e);
+        if (transform != null) {
+            notes.add(transform);
+        }
         String custom = e == null ? null : entities.customNote(e);
         if (custom != null) {
             notes.add(custom);

@@ -150,6 +150,8 @@ public final class CallerFinder {
             "toString", "equals", "hashCode", "getClass", "notify", "notifyAll", "wait");
     /** SqlSession に渡した文の id として読む形（namespace.id） */
     private static final Pattern DOTTED_ID = Pattern.compile("[A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)+");
+    /** namespace を省いた文の id */
+    private static final Pattern BARE_ID = Pattern.compile("[A-Za-z_][\\w-]*");
 
     private final Declarations declarations = new Declarations();
 
@@ -1404,8 +1406,7 @@ public final class CallerFinder {
      */
     private boolean undeterminedSessionId(CompilationUnit unit, MethodCallExpr call) {
         if (!SESSION_METHODS.contains(call.getNameAsString()) || call.getArguments().isEmpty()
-                || !(sessionReceiver(call) || call.getScope().orElse(null) instanceof MethodCallExpr m
-                        && m.getArguments().isEmpty() && SESSION_GETTERS.contains(m.getNameAsString()))) {
+                || !sessionReceiver(call)) {
             return false;
         }
         MethodDeclaration md = call.findAncestor(MethodDeclaration.class).orElse(null);
@@ -1433,21 +1434,35 @@ public final class CallerFinder {
     /** SqlSessionDaoSupport などが SqlSession を返すメソッド */
     private static final Set<String> SESSION_GETTERS = Set.of("getSqlSession", "getSqlSessionTemplate");
 
-    /** 呼び出しの相手が SqlSession（SqlSessionTemplate を含む）の型で宣言した変数か */
+    private static final Set<String> SESSION_TYPES = Set.of("SqlSession", "SqlSessionTemplate");
+
+    /**
+     * 呼び出しの相手が SqlSession（SqlSessionTemplate を含む）か。その型で宣言した変数のほか、factory.openSession() と、
+     * その型を返すメソッドの呼び出しも調べる
+     */
     private boolean sessionReceiver(MethodCallExpr call) {
         Expression scope = call.getScope().orElse(null);
+        while (scope instanceof EnclosedExpr e) {
+            scope = e.getInner();
+        }
+        if (scope instanceof MethodCallExpr m) {
+            if (m.getArguments().isEmpty() && SESSION_GETTERS.contains(m.getNameAsString())) {
+                return true;
+            }
+            String type = m.getNameAsString().equals("openSession") && m.getScope().isPresent() ? typeOf(m.getScope().get(), m) : null;
+            return type != null && type.endsWith("SqlSessionFactory") || sessionType(typeOf(m, call));
+        }
         String name = scope instanceof NameExpr n ? n.getNameAsString()
                 : ownField(scope);
         if (name == null) {
             return false;
         }
-        String declared = declarations.declaredType(call, name, false);
-        if (declared == null) {
-            return false;
-        }
-        String simple = declared.replaceAll("<.*", "");
-        simple = simple.substring(simple.lastIndexOf('.') + 1);
-        return simple.equals("SqlSession") || simple.equals("SqlSessionTemplate");
+        return sessionType(declarations.declaredType(call, name, false));
+    }
+
+    private static boolean sessionType(String type) {
+        String simple = type == null ? "" : type.replaceAll("<.*", "");
+        return SESSION_TYPES.contains(simple.substring(simple.lastIndexOf('.') + 1));
     }
 
     /** 文字列を + でつないだ式を、つないだ順の部品に分ける */
@@ -2204,6 +2219,8 @@ public final class CallerFinder {
                     } else if (namespacesById.getOrDefault(full, Set.of()).size() == 1) {
                         // MyBatis は、namespace を省いた id でも、その id の文が 1 つだけなら探せる（2 つ以上ならエラーにする）
                         result.put(namespacesById.get(full).iterator().next() + "." + full, "");
+                    } else if (!namespacesById.containsKey(full) && BARE_ID.matcher(full).matches() && sessionReceiver(call)) {
+                        addCaller(unresolved, full, callerAt(call));
                     }
                 }
             }

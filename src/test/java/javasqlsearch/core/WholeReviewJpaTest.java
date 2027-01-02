@@ -198,4 +198,104 @@ class WholeReviewJpaTest {
         assertEquals("B.cr B.id B.nm", columns(r, "b"));
         assertEquals("C.id C.nn", columns(r, "c"));
     }
+
+    /** 文の、表示する SQL を 1 行にしたもの。呼んだメソッドの名前から */
+    private static Map<String, String> sqls(LoadResult r) {
+        Map<String, String> out = new TreeMap<>();
+        r.statements().forEach(s -> s.callers().forEach(c -> out.merge(method(c), s.plainSql().replaceAll("\\s+", " "),
+                (a, b) -> a + " / " + b)));
+        return out;
+    }
+
+    /** ロックの種類を渡して読むと、FOR UPDATE が付く。FORCE_INCREMENT は、バージョンの列も更新する */
+    @Test
+    void locksOnReading() throws Exception {
+        write("O", "@Entity public class O { @Id Long id; @Version int v; }");
+        write("R", "public interface R extends JpaRepository<O, Long> { @Lock(LockModeType.PESSIMISTIC_WRITE) O findByV(int v); }");
+        write("S", """
+                class S { EntityManager em; Session s; R r;
+                  void find() { em.find(O.class, 1L, LockModeType.PESSIMISTIC_WRITE); }
+                  void byId() { s.byId(O.class).with(LockOptions.UPGRADE).load(1L); }
+                  void increment() { em.find(O.class, 1L, LockModeType.PESSIMISTIC_FORCE_INCREMENT); }
+                  void optimistic() { em.find(O.class, 1L, LockModeType.OPTIMISTIC); }
+                  void given(LockModeType m) { em.find(O.class, 1L, m); }
+                  void chained() { em.createQuery("select o from O o").setLockMode(LockModeType.PESSIMISTIC_READ).getResultList(); }
+                  void later() { Query q = em.createQuery("select o from O o"); q.setMaxResults(1); q.setLockMode(LockModeType.PESSIMISTIC_WRITE); }
+                  void plain() { em.createQuery("select o from O o").getResultList(); }
+                  void derived() { r.findByV(1); } }
+                """);
+        LoadResult r = MapperScanner.load(dir, n -> { });
+        Map<String, String> sqls = sqls(r);
+        for (String m : new String[] {"find", "byId", "increment", "given", "chained", "later", "derived"}) {
+            assertTrue(sqls.get(m).contains(" FOR UPDATE"), m + ": " + sqls.get(m));
+        }
+        for (String m : new String[] {"optimistic", "plain"}) {
+            assertTrue(!sqls.get(m).contains("FOR UPDATE"), m + ": " + sqls.get(m));
+        }
+        assertTrue(sqls.get("increment").endsWith("UPDATE O SET v = ? WHERE id = ? AND v = ?"), sqls.get("increment"));
+        assertTrue(tables(r).contains("increment={O=RU}") || tables(r).contains("increment={O=UR}"), tables(r));
+        assertTrue(r.statements().stream().anyMatch(s -> s.notes().stream().anyMatch(n -> n.contains("ロックの種類が決まらない"))));
+    }
+
+    /** Hibernate が UPDATE に入れない列（EntityMetamodel、TenantIdBinder、PropertyBinder と同じ） */
+    @Test
+    void columnsNotUpdated() throws Exception {
+        write("A", """
+                @Entity public class A { @Id Long id; @TenantId String tenant; @NaturalId String code; @NaturalId(mutable = true) String free;
+                  @CreationTimestamp Date memory; @CreationTimestamp(source = SourceType.DB) Date database;
+                  @CurrentTimestamp(event = EventType.INSERT) Date onInsert; @CurrentTimestamp Date always;
+                  @Generated(event = EventType.INSERT) String made; @Generated(event = EventType.INSERT, sql = "next()") String sql;
+                  @Generated(event = {EventType.INSERT, EventType.UPDATE}, writable = true) String writable;
+                  @ColumnTransformer(read = "decrypt(pw)", write = "encrypt(?)") String pw; }
+                """);
+        write("S", "class S { EntityManager em; StatelessSession t; void a(A a) { em.persist(a); } void b(A a) { t.update(a); } }");
+        LoadResult r = MapperScanner.load(dir, n -> { });
+        assertEquals("A.always A.code A.database A.free A.id A.memory A.onInsert A.pw A.sql A.tenant A.writable", columns(r, "a"));
+        assertEquals("A.always A.free A.id A.memory A.pw A.writable", columns(r, "b"));
+        assertTrue(sqls(r).get("a").contains("encrypt(?)") && sqls(r).get("b").contains("pw = encrypt(?)"), sqls(r).toString());
+    }
+
+    /** 1 つのメソッドで 2 つのグラフを作っても、渡したクエリだけに付ける */
+    @Test
+    void entityGraphBelongsToTheQueryItIsPassedTo() throws Exception {
+        orders();
+        write("S", """
+                class S { EntityManager em;
+                  void a() { EntityGraph<Order> g = em.createEntityGraph(Order.class); g.addAttributeNodes("items");
+                    EntityGraph<Order> h = em.createEntityGraph(Order.class); h.addAttributeNodes("shop");
+                    Map<String, Object> hints = new HashMap<>(); hints.put("jakarta.persistence.fetchgraph", g);
+                    em.find(Order.class, 1L, hints);
+                    TypedQuery<Order> q = em.createQuery("select o from Order o", Order.class);
+                    q.setHint("jakarta.persistence.fetchgraph", h);
+                    em.createQuery("select o.code from Order o").getResultList(); } }
+                """);
+        LoadResult r = MapperScanner.load(dir, n -> { });
+        assertEquals("[Item,orders, Shop,orders, orders]", r.statements().stream()
+                .map(s -> String.join(",", new TreeSet<>(s.analysis().tables().keySet()))).sorted().toList().toString());
+    }
+
+    @Test
+    void attributePathsNextToTheNameOfAGraph() throws Exception {
+        orders();
+        write("OrderRepository", """
+                public interface OrderRepository extends JpaRepository<Order, Long> {
+                  @EntityGraph(value = "Order.all", attributePaths = "code") List<Order> findByCode(String c); }
+                """);
+        assertTrue(MapperScanner.load(dir, n -> { }).statements().stream().filter(s -> s.id().equals("findByCode"))
+                .allMatch(s -> s.notes().stream().anyMatch(n -> n.contains("attributePaths（code）は使われません"))));
+    }
+
+    /** @SQLInsert がストアドプロシージャでも、文の種類は INSERT にする。persist では @SQLUpdate を並べない */
+    @Test
+    void callableCustomSql() throws Exception {
+        write("B", """
+                @Entity @SQLInsert(sql = "{call ins_b(?, ?)}", callable = true) @SQLUpdate(sql = "update b_upd set n = ? where id = ?")
+                public class B { @Id Long id; String n; }
+                """);
+        write("RB", "public interface RB extends JpaRepository<B, Long> { }");
+        write("S", "class S { RB r; EntityManager em; void save(B b) { r.save(b); } void persist(B b) { em.persist(b); } }");
+        LoadResult r = MapperScanner.load(dir, n -> { });
+        assertEquals("{persist={call ins_b(?, ?)}, save={call ins_b(?, ?)}; update b_upd set n = ? where id = ?}", sqls(r).toString());
+        assertTrue(r.statements().stream().filter(s -> !s.callers().isEmpty()).allMatch(s -> s.type().equals("INSERT")));
+    }
 }

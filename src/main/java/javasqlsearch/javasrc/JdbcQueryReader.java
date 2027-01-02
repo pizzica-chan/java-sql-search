@@ -32,6 +32,7 @@ import javasqlsearch.core.SqlResolver;
 import javasqlsearch.core.SqlText;
 import javasqlsearch.model.Caller;
 import javasqlsearch.model.SqlStatement;
+import javasqlsearch.sql.TableCommands;
 
 /**
  * JDBC と Spring の JdbcTemplate に渡した SQL を読む。
@@ -89,10 +90,6 @@ public final class JdbcQueryReader {
     /** ストアドプロシージャの名前（スキーマとパッケージを含む） */
     private static final Pattern PROCEDURE_NAME = Pattern.compile("[\\w$#@\"\\[\\]]+(?:\\.[\\w$#@\"\\[\\]]+){0,3}");
 
-    /** テーブルを使わない、接続の設定やトランザクションの文 */
-    private static final Pattern SESSION_WORD = Pattern.compile(
-            "(?i)^\\s*(set|reset|show|begin|start\\s+transaction|commit|rollback|savepoint|release|use|pragma|discard|"
-                    + "listen|unlisten|notify|vacuum|analyze|checkpoint|shutdown)\\b");
     /** テストで JdbcTemplate のメソッドを置き換えるときに、引数に書く Mockito の引数の条件 */
     private static final Set<String> MOCK_MATCHERS = Set.of("any", "anyString", "eq", "argThat", "contains",
             "startsWith", "endsWith", "matches", "isNull", "notNull", "isNotNull", "nullable", "same", "refEq", "isA",
@@ -991,6 +988,11 @@ public final class JdbcQueryReader {
     /** SQL を引数で受け取って実行するメソッドと、それを呼ぶ所 */
     private final PassedSql passed;
 
+    /** SQL を受け取ると分かっている所に渡した文字列が、SQL の文か */
+    private static boolean isSql(String value) {
+        return SQL_WORD.matcher(value).find() || TableCommands.is(value);
+    }
+
     /** 引数で受け取った SQL を実行する所の、SQL を渡した先の呼び名と、渡すのがプロシージャの名前かもしれないか */
     private record By(String owner, boolean procedure) {
     }
@@ -1017,16 +1019,16 @@ public final class JdbcQueryReader {
         if (procedure) {
             values.replaceAll(v -> PROCEDURE_NAME.matcher(v).matches() ? "{call " + v + "}" : v);
         }
-        if (!guessed && values.stream().allMatch(v -> SESSION_WORD.matcher(v).find())) {
-            // SET search_path TO public や COMMIT のような、テーブルを使わない文
+        boolean known = !guessed;
+        if (values.stream().allMatch(v -> TableCommands.withoutTable(v, known))) {
             sources.ledger().place(place(file, call));
             return;
         }
-        if (values.stream().anyMatch(v -> SQL_WORD.matcher(v).find())) {
+        if (values.stream().anyMatch(JdbcQueryReader::isSql)) {
             // String sql = "" や null のまま実行する側は無い
             values.removeIf(v -> v.isEmpty() || v.equals("null"));
         }
-        List<String> unknown = values.stream().filter(v -> !SQL_WORD.matcher(v).find()).toList();
+        List<String> unknown = values.stream().filter(v -> !isSql(v)).toList();
         boolean waits = !unknown.isEmpty() && passed.add(file, call, sql, unknown, new By(owner, procedure));
         if (waits) {
             // 呼ぶ所で読む。呼ぶ所が見つからなければ、PassedSql.find が返すので警告に出る
@@ -1208,6 +1210,14 @@ public final class JdbcQueryReader {
                         String note = (catalog.isEmpty() ? "withCatalogName に渡した名前は分からないので、テーブルの名前に付けていません。" : "")
                                 + "withCatalogName の名前は Spring Framework 6.2 から、INSERT のテーブルの名前に付きます。"
                                 + "それより前のバージョンでは付きません。";
+                        if (!notes.contains(note)) {
+                            notes.add(note);
+                        }
+                    }
+                    if (kind == Kind.SIMPLE_CALL && !catalog.isEmpty() && !schema.isEmpty()) {
+                        // CallMetaDataContext.createCallString。カタログを使えない Oracle でだけ、順番を入れ替える
+                        String note = "プロシージャの名前は、Oracle での「スキーマ.パッケージ.名前」の順に書きました。SQL Server などでは「カタログ.スキーマ.名前」の順になります（"
+                                + catalog + dotted + name + "）。";
                         if (!notes.contains(note)) {
                             notes.add(note);
                         }

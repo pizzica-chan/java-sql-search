@@ -1840,3 +1840,23 @@
   - SQL の一覧、CRUD 表、列の使われ方の表、影響範囲を、CSV のほかに JSON、Markdown、HTML でも出力する。CSV の中身は変えていない
   - 画面から保存した CSV に BOM が付いていなかった。サーバーは付けて返していたが、`fetch` の `text()` が取り除いていた。Excel で直接開くと文字化けするので、保存するときに付け直す
   - Markdown では、SQL に 3 つ続くバッククォートがあっても囲みが途中で閉じないように、囲みを長くする
+
+## 2027-01-03 再検証で残った項目（f8da9ca のあと）
+
+- 観点: 外部の再検証（7d79b85）で残った項目。動きの分からないものは、Spring Data JPA 3.4.1、Spring JDBC 6.2.1、Hibernate 6.6.4 のソースで確かめた
+- 範囲: 新しい `TableCommands` と `LockModes`、`EntityGraphs`、`JpaEntities`、`SpringDataMethods`、`CallerFinder`、`WrapperColumns`。画面の表示はブラウザーでは確かめていない
+- モデル: Claude（エフォート: 不明）
+- 結果: 次のものを直した（`TableCommandsTest`、`WholeReviewJpaTest`、`WholeReviewMybatisPlusTest`）
+  - `JdbcTemplate` などに渡した `SHOW COLUMNS FROM users` が、文にも警告にも出なかった。`DESCRIBE`、`EXPLAIN`、`VACUUM users`、`COPY users FROM` などは警告に出るだけだった。mapper のアノテーションでも、`VACUUM`、`REINDEX`、`CLUSTER`、`PRAGMA table_info`、`LOAD DATA` のテーブルが出ず、`COPY users FROM STDIN` は `STDIN` をテーブルにしていた
+  - ロックを指定して読む `find`、`get`、`byId`、`refresh`、`setLockMode`、`@Lock` の SQL に `FOR UPDATE` が無かった
+  - `@TenantId`、`@NaturalId`、`@Generated(event = EventType.INSERT)`、データベースの時刻で作る列を、UPDATE で書く列にしていた
+  - `@ColumnTransformer` の式を SQL と注意に出していなかった
+  - 1 つのメソッドで作った 2 つのエンティティグラフを、そのメソッドのすべてのクエリに付けていた
+  - `@SQLInsert` がストアドプロシージャのとき、`save` の文の種類が SELECT になり、`persist` にも `@SQLUpdate` の SQL を並べていた
+  - `SimpleQuery.group`、`keyMap`、`map` に渡した Wrapper の条件を読んでいなかった。`Db` と `SimpleQuery` を static import した呼び出しは、何も出なかった
+  - `factory.openSession().selectList("...")` のように続けて呼ぶ `SqlSession` と、namespace を省いた id の、文の見つからない警告が出なかった
+  - `SimpleJdbcCall` にカタログとスキーマの両方を渡したときの名前の順は、データベースで変わることを注意に出す
+  - 直さないもの
+    - `@EntityGraph(value = ..., attributePaths = ...)` は、`value` の名前のグラフがあれば `attributePaths` を使わない（`Jpa21Utils`）。アノテーションの説明には逆の動きが書いてあるので、使わないことを注意に出す
+    - `@CreationTimestamp` の既定と、Spring Data の `@CreatedBy`、`@CreatedDate` の列は、Hibernate が UPDATE でも今の値を書くので、そのままにする
+    - ラムダの引数に式を挟んだ呼び出し（`map(v -> wrap(v + 1))`）で、型の違うオーバーロードの両方を候補にすること。漏れにはならない

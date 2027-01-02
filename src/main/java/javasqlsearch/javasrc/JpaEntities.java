@@ -144,6 +144,8 @@ public final class JpaEntities {
     private final Set<Field> eagerFields = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     /** Hibernate の @Formula の SQL を値にするフィールド。列は無い */
     private final Map<Field, String> formulas = new java.util.IdentityHashMap<>();
+    /** @ColumnTransformer を書いたフィールドの、列を読み書きする式 */
+    private final Map<Field, List<Transform>> transforms = new java.util.IdentityHashMap<>();
     /** @ElementCollection の値のテーブルを、エンティティと同じに扱うためのもの */
     private final Map<String, Entity> elementEntities = new HashMap<>();
     private final Map<String, Field> elementRelations = new HashMap<>();
@@ -374,6 +376,9 @@ public final class JpaEntities {
         }
         if (mapsIds.containsKey(f)) {
             mapsIds.put(changed, mapsIds.get(f));
+        }
+        if (transforms.containsKey(f)) {
+            transforms.put(changed, transforms.get(f));
         }
         for (Map<Field, List<JoinPair>> pairs : List.of(partialKeys, linkOwners, linkOthers)) {
             if (pairs.containsKey(f)) {
@@ -1812,21 +1817,24 @@ public final class JpaEntities {
         if (annotation(anns, "Version").isPresent()) {
             versionFields.add(f);
         }
-        if (annotation(anns, "NaturalId").isPresent()) {
+        annotation(anns, "NaturalId").ifPresent(a -> {
             naturalIds.add(f);
-        }
-        if (annotation(anns, "TenantId").isPresent()) {
-            tenantFields.add(f);
-        }
-        // データベースが値を作る列は、INSERT と UPDATE に入らない
-        boolean computed = annotation(anns, "GeneratedColumn").isPresent();
-        Optional<AnnotationExpr> generated = annotation(anns, "Generated").filter(a -> !a.toString().contains("writable"));
-        String when = generated.map(Object::toString).orElse("");
-        if (computed || generated.isPresent() && !when.contains("NEVER")) {
-            notInserted.add(f);
-            if (computed || when.contains("ALWAYS") || when.contains("UPDATE")) {
+            if (!a.toString().replace(" ", "").contains("mutable=true")) {
                 notUpdated.add(f);
             }
+        });
+        if (annotation(anns, "TenantId").isPresent()) {
+            tenantFields.add(f);
+            notUpdated.add(f);
+        }
+        generated(f, anns);
+        List<AnnotationExpr> expressions = new ArrayList<>();
+        annotation(anns, "ColumnTransformers").ifPresent(a -> expressions.addAll(a.findAll(AnnotationExpr.class,
+                x -> x.getName().getIdentifier().equals("ColumnTransformer"))));
+        anns.stream().filter(a -> a.getName().getIdentifier().equals("ColumnTransformer")).forEach(expressions::add);
+        for (AnnotationExpr a : expressions) {
+            transforms.computeIfAbsent(f, k -> new ArrayList<>()).add(new Transform(expression(a, "forColumn", ctx),
+                    expression(a, "read", ctx), expression(a, "write", ctx)));
         }
         if (annotation(anns, "Audited").filter(a -> envers(ctx.unit(), a)).isPresent()) {
             audited.add(f);
@@ -1888,6 +1896,80 @@ public final class JpaEntities {
         if (annotation(anns, "Id").isPresent() || annotation(anns, "EmbeddedId").isPresent()) {
             out.put(ID_KEY, f);
         }
+    }
+
+    /**
+     * データベースか Hibernate が値を作る列のうち、INSERT か UPDATE で書かないもの。Hibernate の EntityMetamodel と同じく、
+     * データベースに作らせて値を渡さない列は、作る時（event）に関係なくどちらにも入れない。式（sql）か現在時刻で作る列は、
+     * 作る時の文にだけ入れる。Hibernate のメモリーで作る列（@CreationTimestamp の既定）は、UPDATE でも今の値を書く
+     */
+    private void generated(Field f, List<AnnotationExpr> anns) {
+        for (String name : List.of("GeneratedColumn", "Generated", "CreationTimestamp", "CurrentTimestamp")) {
+            String a = annotation(anns, name).map(x -> x.toString().replaceAll("\\s+", "")).orElse(null);
+            if (a == null || a.contains("writable=true") || a.contains("GenerationTime.NEVER")) {
+                continue;
+            }
+            boolean inSql = switch (name) {
+                case "Generated" -> a.contains("sql=\"") && !a.contains("sql=\"\"");
+                case "CreationTimestamp" -> a.contains("SourceType.DB") || a.contains("source=DB");
+                case "CurrentTimestamp" -> !a.contains("SourceType.VM") && !a.contains("source=VM");
+                default -> false;
+            };
+            if (!inSql && name.endsWith("Timestamp")) {
+                continue;
+            }
+            boolean update = a.contains("UPDATE") || a.contains("ALWAYS");
+            boolean insert = a.contains("INSERT") || a.contains("ALWAYS") || !update;
+            if (name.equals("CurrentTimestamp") && !a.contains("event=")) {
+                update = true;
+            }
+            if (!inSql || !insert) {
+                notInserted.add(f);
+            }
+            if (!inSql || !update) {
+                notUpdated.add(f);
+            }
+        }
+    }
+
+    /** アノテーションの引数に書いた文字列。書いていなければ空文字 */
+    private String expression(AnnotationExpr a, String member, ExprEvaluator.Ctx ctx) {
+        return JavaMapperReader.member(a, member).map(e -> evaluator.eval(e, ctx)).orElse("").strip();
+    }
+
+    /** @ColumnTransformer に書いた、列（1 つだけなら空）と、読むときと書くときの式（書いていなければ空） */
+    private record Transform(String column, String read, String write) {
+    }
+
+    /** INSERT と UPDATE で列に書く値。@ColumnTransformer の式が無ければ「?」 */
+    public String writeValue(Entity e, String column) {
+        for (Field f : e.fields().values()) {
+            for (Transform t : transforms.getOrDefault(f, List.of())) {
+                if (!t.write().isEmpty() && (t.column().isEmpty() ? column.equals(f.column()) : column.equalsIgnoreCase(t.column()))) {
+                    return t.write();
+                }
+            }
+        }
+        return "?";
+    }
+
+    /** @ColumnTransformer の式で読み書きする列があることを知らせる注意。無ければ null */
+    public String transformNote(Entity e) {
+        List<String> out = new ArrayList<>();
+        boolean others = false;
+        for (Field f : new java.util.LinkedHashSet<>(e.fields().values())) {
+            for (Transform t : transforms.getOrDefault(f, List.of())) {
+                String column = t.column().isEmpty() ? f.column() : t.column();
+                out.add(column + "（" + String.join("、", java.util.stream.Stream.of(t.read().isEmpty() ? "" : "読む式 " + t.read(),
+                        t.write().isEmpty() ? "" : "書く式 " + t.write()).filter(x -> !x.isEmpty()).toList()) + "）");
+                // 列の名前のほかに、関数の名前でもキーワードでもない語があれば、ほかの列かテーブルを使っている
+                others |= SQL_WORD.matcher(t.read() + " " + t.write()).results().map(java.util.regex.MatchResult::group)
+                        .anyMatch(w -> !w.startsWith("'") && !w.equalsIgnoreCase(column)
+                                && !SQL_KEYWORDS.contains(w.toUpperCase(Locale.ROOT)));
+            }
+        }
+        return out.isEmpty() ? null : "エンティティ " + e.entityName() + " は、@ColumnTransformer に書いた式で列を読み書きします: "
+                + String.join("、", out) + "。" + (others ? "式の中のほかの列とテーブルは入っていません。" : "");
     }
 
     /** 列の対応を書くアノテーション。埋め込みのクラスで、getter とフィールドのどちらに書いたかを見るのに使う */

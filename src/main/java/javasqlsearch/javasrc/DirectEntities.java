@@ -34,6 +34,7 @@ final class DirectEntities {
     static final String MODEL_CLASS = "com.baomidou.mybatisplus.extension.activerecord.Model";
     /** Wrapper で読んだ行をリストや Map にするクラス。どのメソッドも selectList を実行する */
     private static final String SIMPLE_QUERY_CLASS = "com.baomidou.mybatisplus.extension.toolkit.SimpleQuery";
+    /** SimpleQuery の、はじめの引数の Wrapper で selectList を実行するメソッド */
     private static final Set<String> SIMPLE_QUERIES = Set.of("selectList", "list", "keyMap", "map", "group");
 
     /** Model のメソッドと、そのとき mapper で実行する BaseMapper のメソッド */
@@ -103,6 +104,19 @@ final class DirectEntities {
         return isClass(scope, MybatisPlusMethods.DB_CLASS);
     }
 
+    /** SimpleQuery.group(wrapper, User::getName) のように、はじめの引数の Wrapper で selectList を実行する呼び出しか */
+    static boolean simpleQuery(CompilationUnit unit, MethodCallExpr call) {
+        String name = call.getNameAsString();
+        return SIMPLE_QUERIES.contains(name) && !call.getArguments().isEmpty()
+                && call.getScope().map(s -> isClass(s, SIMPLE_QUERY_CLASS)).orElseGet(() -> imported(unit, SIMPLE_QUERY_CLASS, name));
+    }
+
+    /** クラス type のメソッド name を static import しているか */
+    private static boolean imported(CompilationUnit unit, String type, String name) {
+        Imports imports = Imports.of(unit);
+        return imports.staticStars().contains(type) || imports.staticSingles().contains(type + "." + name);
+    }
+
     private static boolean isClass(Expression scope, String name) {
         if (scope instanceof FieldAccessExpr f) {
             return f.toString().equals(name);
@@ -129,14 +143,14 @@ final class DirectEntities {
         String name = call.getNameAsString();
         Expression scope = call.getScope().orElse(null);
         List<Expression> args = call.getArguments();
-        if (scope != null && isDb(scope)) {
+        if (scope == null ? imported(unit, MybatisPlusMethods.DB_CLASS, name) : isDb(scope)) {
             boolean chain = MybatisPlusMethods.SERVICE_CHAINS.contains(name)
                     && (!name.equals("update") || args.size() == 1 && args.get(0) instanceof ClassExpr);
             List<String> methods = chain ? null : MybatisPlusMethods.SERVICE_METHODS.get(name);
             return methods == null ? null
                     : new Found(MybatisPlusMethods.DB_CLASS + "#" + name, entities(unit, args, typeOf, declarations), methods);
         }
-        if (scope != null && SIMPLE_QUERIES.contains(name) && isClass(scope, SIMPLE_QUERY_CLASS)) {
+        if (simpleQuery(unit, call)) {
             return new Found(SIMPLE_QUERY_CLASS + "#" + name, entities(unit, args, typeOf, declarations), List.of("selectList"));
         }
         List<String> methods = models.isEmpty() ? null : MODEL_METHODS.get(name);

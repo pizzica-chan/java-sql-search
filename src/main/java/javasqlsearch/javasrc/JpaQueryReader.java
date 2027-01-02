@@ -364,7 +364,9 @@ public final class JpaQueryReader {
                     if (q == null) {
                         continue;
                     }
-                    addOperation(file, lines, unit, call, List.copyOf(candidates), complete, q, out);
+                    addOperation(file, lines, unit, call, List.copyOf(candidates), complete, q,
+                            kind == EntityOperations.Kind.READ || kind == EntityOperations.Kind.NATURAL ? operations.lock(call)
+                                    : LockModes.Lock.NONE, out);
                     files.add(file);
                 } catch (RuntimeException | StackOverflowError | AssertionError e) {
                     unknown.add(sources.relative(file) + ":" + call.getBegin().map(p -> p.line).orElse(0));
@@ -396,12 +398,12 @@ public final class JpaQueryReader {
             sqls.addAll(q.sqls());
             notes.addAll(q.notes());
         }
-        return new SpringDataMethods.Query(List.copyOf(sqls), List.copyOf(notes));
+        return new SpringDataMethods.Query(List.copyOf(sqls), List.copyOf(notes), EntityOperations.type(kind));
     }
 
     private void addOperation(Path file, String[] lines, CompilationUnit unit,
                               com.github.javaparser.ast.expr.Expression call, List<JpaEntities.Entity> found,
-                              boolean complete, SpringDataMethods.Query q, List<ResolvedStatement> out) {
+                              boolean complete, SpringDataMethods.Query q, LockModes.Lock lock, List<ResolvedStatement> out) {
         int line = call.getBegin().map(p -> p.line).orElse(1);
         TypeDeclaration<?> type = call.findAncestor(TypeDeclaration.class).orElse(null);
         String methodName = call.findAncestor(com.github.javaparser.ast.body.CallableDeclaration.class)
@@ -422,10 +424,11 @@ public final class JpaQueryReader {
         notes.addAll(q.notes());
         String display = SqlText.format(String.join(";\n\n", q.sqls()));
         ResolvedStatement s = withGraphs(new ResolvedStatement(file, sources.relative(file), namespace, id,
-                statementType(q.sqls().get(0)), "", SqlStatement.Source.JPA, line,
+                type(q), "", SqlStatement.Source.JPA, line,
                 call.getEnd().map(p -> p.line).orElse(line), new SqlResolver.Resolved(display, display,
                 q.sqls().stream().map(SqlText::format).toList()), JavaMapperReader.extractCall(lines, call), notes),
-                statementType(q.sqls().get(0)).equals("SELECT") ? graphsAt(call, unit) : List.of());
+                type(q).equals("SELECT") ? graphsAt(call, unit) : List.of());
+        s = withLock(s, lock, found);
         outsideRepository.add(s);
         out.add(s);
         callers.computeIfAbsent(namespace + "." + id, k -> new ArrayList<>()).add(new Caller(file, sources.relative(file),
@@ -563,7 +566,7 @@ public final class JpaQueryReader {
             s = withVariants(s, variants, notes);
         }
         if (!nativeQuery && !storedProcedure && s.type().equals("SELECT")) {
-            s = withGraphs(s, graphsAt(call, unit));
+            s = withLock(withGraphs(s, graphsAt(call, unit)), LockModes.ofQuery(call), List.of());
         }
         outsideRepository.add(s);
         out.add(s);
@@ -756,6 +759,42 @@ public final class JpaQueryReader {
         }
     }
 
+    /** ロックを指定して読む文の SQL に FOR UPDATE を付け、FORCE_INCREMENT なら、バージョンの列を増やす UPDATE を足す */
+    private ResolvedStatement withLock(ResolvedStatement s, LockModes.Lock lock, List<JpaEntities.Entity> candidates) {
+        if (lock == LockModes.Lock.NONE || !s.type().equals("SELECT")) {
+            return s;
+        }
+        List<String> variants = new ArrayList<>(s.resolved().variants());
+        List<String> notes = new ArrayList<>(s.notes());
+        String annotated = s.resolved().annotated();
+        String plain = s.resolved().plain();
+        if (lock.forUpdate()) {
+            annotated = forUpdate(annotated);
+            plain = forUpdate(plain);
+            notes.add(lock.note());
+        }
+        if (lock.increments()) {
+            List<String> increments = candidates.stream().map(e -> SpringDataMethods.increment(e, entities))
+                    .filter(java.util.Objects::nonNull).distinct().map(SqlText::format).toList();
+            variants.addAll(increments);
+            for (String sql : increments) {
+                annotated += ";\n\n" + sql;
+                plain += ";\n\n" + sql;
+            }
+            notes.add(increments.isEmpty() ? "FORCE_INCREMENT のロックなので、バージョンの列も増やします。その列の UPDATE は入っていません。"
+                    : "FORCE_INCREMENT のロックなので、バージョンの列も増やします。");
+        }
+        return new ResolvedStatement(s.file(), s.relativePath(), s.namespace(), s.id(), s.type(), s.databaseId(), s.source(),
+                s.startLine(), s.endLine(), new SqlResolver.Resolved(annotated, plain, variants), s.raw(), notes);
+    }
+
+    /** 並べて表示する SQL のうち、エンティティを読む 1 つ目の SQL に FOR UPDATE を付ける */
+    private static String forUpdate(String sql) {
+        int end = sql.indexOf(";\n\n");
+        String first = end < 0 ? sql : sql.substring(0, end);
+        return first.stripTrailing() + "\nFOR UPDATE" + (end < 0 ? "" : sql.substring(end));
+    }
+
     private final EntityGraphs graphs;
 
     /** リポジトリのメソッドに @EntityGraph があれば、そのグラフの関連を一緒に読む SQL を足す */
@@ -766,7 +805,8 @@ public final class JpaQueryReader {
                 || a.toString().replace(" ", "").contains("nativeQuery=true"));
         EntityGraphs.Graph graph = s == null || !s.type().equals("SELECT") || store.relational() || nativeQuery ? null
                 : graphs.of(m, unit, entity);
-        return graph == null ? s : withGraphs(s, List.of(graph));
+        ResolvedStatement read = graph == null ? s : withGraphs(s, List.of(graph));
+        return read == null || nativeQuery ? read : withLock(read, LockModes.ofMethod(m), entity == null ? List.of() : List.of(entity));
     }
 
     /** EntityManager でエンティティを読む呼び出しと同じメソッドの中で、作るか受け取るエンティティグラフ */
@@ -776,13 +816,11 @@ public final class JpaQueryReader {
         if (method == null || !GRAPH_WORD.matcher(method.toString()).find()) {
             return List.of();
         }
-        List<EntityGraphs.Graph> found = graphs.in(method, unit);
-        // 引数やフィールドのグラフは、どの関連を読むか分からない
-        return found.isEmpty() ? List.of(new EntityGraphs.Graph(null, java.util.Set.of(), true)) : found;
+        return graphs.in(method, unit, call);
     }
 
     private static final java.util.regex.Pattern GRAPH_WORD = java.util.regex.Pattern.compile(
-            "\\bEntityGraph\\b|EntityGraph\\(|\\.(?:fetch|load)graph\"");
+            "\\bEntityGraph\\b|EntityGraph\\(|(?:fetch|load)graph\"|(?i:_(?:fetch|load)_?graph\\b)");
 
     /** エンティティグラフの関連を LEFT JOIN で読む SQL を、文の SQL に足す */
     private ResolvedStatement withGraphs(ResolvedStatement s, List<EntityGraphs.Graph> found) {
@@ -796,6 +834,10 @@ public final class JpaQueryReader {
                 variants.addAll(more);
                 notes.add("エンティティグラフに書いた関連（" + String.join("、", graph.paths())
                         + "）を一緒に読むので、その SQL を解析に足しました。実際は文の SQL に LEFT JOIN で足します。");
+            }
+            if (!graph.unused().isEmpty()) {
+                notes.add("@EntityGraph の attributePaths（" + String.join("、", graph.unused())
+                        + "）は使われません。Spring Data は value の名前の @NamedEntityGraph があれば、そちらを使います。");
             }
             if (graph.unread()) {
                 notes.add("エンティティグラフに書いた関連の一部が分かりません。そのテーブルは入っていません。");
@@ -890,7 +932,7 @@ public final class JpaQueryReader {
             String display = SqlText.format(String.join(";\n\n", q.sqls()));
             List<String> variants = q.sqls().stream().map(SqlText::format).toList();
             ResolvedStatement s = new ResolvedStatement(repo.file(), sources.relative(repo.file()), namespace, method,
-                    statementType(q.sqls().get(0)), "", source(), start, end,
+                    type(q), "", source(), start, end,
                     new SqlResolver.Resolved(display, display, variants), raw, notes);
             inherited.add(s);
             out.add(s);
@@ -1148,7 +1190,7 @@ public final class JpaQueryReader {
         notes.addAll(q.notes());
         String display = SqlText.format(String.join(";\n\n", q.sqls()));
         List<String> variants = q.sqls().stream().map(SqlText::format).toList();
-        return new ResolvedStatement(file, sources.relative(file), namespace, id, statementType(q.sqls().get(0)), "",
+        return new ResolvedStatement(file, sources.relative(file), namespace, id, type(q), "",
                 source(), start, end, new SqlResolver.Resolved(display, display, variants), raw, notes);
     }
 
@@ -1439,11 +1481,17 @@ public final class JpaQueryReader {
      * SQL の最初の語から、SELECT / INSERT / UPDATE / DELETE を決める。テーブルを作る、変える、消す SQL（CREATE、ALTER、DROP）は、
      * mapper XML で &lt;update&gt; に書くのと同じく UPDATE にする
      */
+    /** @SQLInsert などでストアドプロシージャを呼ぶときは、そのあとの SQL か、操作の種類で決める */
+    private static String type(SpringDataMethods.Query q) {
+        return q.sqls().get(0).stripLeading().startsWith("{") && q.type() != null ? q.type() : statementType(q.sqls().get(0));
+    }
+
     static String statementType(String sql) {
         String first = sql.trim().replaceFirst("^\\(+", "").split("\\s+", 2)[0].toUpperCase(Locale.ROOT);
         return switch (first) {
-            case "INSERT", "MERGE", "REPLACE" -> "INSERT";
-            case "UPDATE", "CREATE", "ALTER", "DROP" -> "UPDATE";
+            case "INSERT", "MERGE", "REPLACE", "UPSERT", "LOAD" -> "INSERT";
+            case "COPY" -> sql.matches("(?is)\\s*copy\\s+[^\\s(]+\\s*(?:\\([^)]*\\)\\s*)?from\\b.*") ? "INSERT" : "SELECT";
+            case "UPDATE", "CREATE", "ALTER", "DROP", "RENAME", "COMMENT" -> "UPDATE";
             case "DELETE", "TRUNCATE" -> "DELETE";
             default -> "SELECT";
         };

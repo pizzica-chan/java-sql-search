@@ -54,6 +54,9 @@
 | 引数で受け取った SQL を `super(ds, sql)` で親クラスに渡すコンストラクターの、SQL の引数の番号（引数の数の同じコンストラクターが 2 つ以上あれば、2 つ以上になる） | `javasrc.MemberTypes.sqlParameters` |
 | Wrapper に足した条件を、自分で書いた SQL の `${ew.customSqlSegment}` などに入れる | `javasrc.WrapperColumns` の `Segment` |
 | `Db`、`SimpleQuery`、ActiveRecord のように、mapper を通さずにエンティティの文を実行する MyBatis-Plus のメソッド | `javasrc.DirectEntities`。エンティティは `javasrc.LibraryMappers` の `entities` と `directEntities` で探す |
+| SHOW、EXPLAIN、VACUUM、COPY などの、ふつうの SELECT と DML と DDL のほかの文のテーブルと、テーブルを使わない接続の設定の文（`SET`、`COMMIT`） | `sql.TableCommands`。`SqlAnalyzer` と `JdbcQueryReader` の両方から使う |
+| エンティティを読むときのロックの種類（`LockModeType`、`LockMode`、`LockOptions`、`@Lock`） | `javasrc.LockModes` |
+| INSERT と UPDATE で書かない列（`@Generated`、`@TenantId`、`@NaturalId` など） | `javasrc.JpaEntities` の `put` と `generated`。Hibernate の `EntityMetamodel` と `PropertyBinder` に合わせる |
 | エンティティグラフに書いた関連 | `javasrc.EntityGraphs`。関連を読む JPQL にして、`JpaQueryReader` が文の SQL に足す |
 | Hibernate Envers の履歴のテーブルと列 | `javasrc.JpaEntities.audit`。書き込む SQL は `SpringDataMethods.audits` |
 | 主キーの値を作るテーブルと、エンティティに書いた SQL（`@SQLInsert`、`@Loader` など） | `javasrc.JpaEntities` の `idTable` と `customSql` |

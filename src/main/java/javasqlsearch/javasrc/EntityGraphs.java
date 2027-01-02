@@ -3,19 +3,25 @@ package javasqlsearch.javasrc;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.body.Parameter;
+import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.ArrayInitializerExpr;
 import com.github.javaparser.ast.expr.ClassExpr;
 import com.github.javaparser.ast.expr.Expression;
+import com.github.javaparser.ast.expr.LambdaExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * JPA のエンティティグラフ（Spring Data の @EntityGraph、エンティティに書いた @NamedEntityGraph、EntityManager の
@@ -28,8 +34,12 @@ final class EntityGraphs {
      * @param entity エンティティ
      * @param paths  一緒に読む関連（items、shop.owner）
      * @param unread グラフの一部を読めなかったか
+     * @param unused 名前のグラフがあるので使わない attributePaths
      */
-    record Graph(JpaEntities.Entity entity, Set<String> paths, boolean unread) {
+    record Graph(JpaEntities.Entity entity, Set<String> paths, boolean unread, List<String> unused) {
+        Graph(JpaEntities.Entity entity, Set<String> paths, boolean unread) {
+            this(entity, paths, unread, List.of());
+        }
     }
 
     private static final int MAX_DEPTH = 6;
@@ -61,22 +71,31 @@ final class EntityGraphs {
         Graph graph = found.stream().filter(g -> g.entity() == entity).findFirst()
                 .orElse(found.isEmpty() ? null : found.get(0));
         if (graph != null) {
-            return graph;
+            // Spring Data（3.4 まで）は、名前のグラフがあれば attributePaths を使わない。説明には逆の動きが書いてあるので、注意に出す
+            return paths.isEmpty() ? graph : new Graph(graph.entity(), graph.paths(), graph.unread(), List.copyOf(paths));
         }
         return new Graph(entity, paths, paths.isEmpty() || paths.stream().anyMatch(p -> p.contains("${")));
     }
 
+    /** エンティティグラフを渡す所に書く語 */
+    private static final Pattern GRAPH_WORD = Pattern.compile("\\bEntityGraph\\b|EntityGraph\\(|(?:fetch|load)graph\"|(?i:_(?:fetch|load)_?graph\\b)");
+
     /**
-     * メソッドの中で作るか受け取るエンティティグラフ（em.getEntityGraph("Order.all")、em.createEntityGraph(Order.class) と
-     * addAttributeNodes）。グラフを使わなければ空
+     * EntityManager でエンティティを読む呼び出し call に渡す、メソッドの中で作るか受け取るエンティティグラフ
+     * （em.getEntityGraph("Order.all")、em.createEntityGraph(Order.class) と addAttributeNodes）。グラフを使わなければ空
      */
-    List<Graph> in(Node method, CompilationUnit unit) {
+    List<Graph> in(Node method, CompilationUnit unit, Node call) {
         List<Graph> out = new ArrayList<>();
+        Set<Node> used = linked(method, call);
         ExprEvaluator.Ctx ctx = new ExprEvaluator.Ctx(unit, method.findAncestor(com.github.javaparser.ast.body.TypeDeclaration.class)
                 .orElse(null), null);
         for (MethodCallExpr c : method.findAll(MethodCallExpr.class)) {
             boolean get = c.getNameAsString().equals("getEntityGraph");
             if (!get && !c.getNameAsString().equals("createEntityGraph") || c.getArguments().size() != 1) {
+                continue;
+            }
+            if (used.stream().noneMatch(u -> u == c || u.isAncestorOf(c))) {
+                // 同じメソッドの、ほかのクエリに渡すグラフ
                 continue;
             }
             Expression arg = c.getArgument(0);
@@ -91,6 +110,54 @@ final class EntityGraphs {
             }
             List<Graph> found = named().getOrDefault(evaluator.eval(arg, ctx), List.of());
             out.addAll(found.isEmpty() ? List.of(new Graph(null, Set.of(), true)) : found);
+        }
+        if (out.isEmpty() && used.stream().anyMatch(u -> GRAPH_WORD.matcher(u.toString()).find())) {
+            // 引数やフィールドのグラフは、どの関連を読むか分からない
+            return List.of(new Graph(null, Set.of(), true));
+        }
+        return out;
+    }
+
+    /**
+     * call の式と、その式に出てくるローカル変数と引数を宣言する所、書き換える所、ほかの値と一緒に渡す所。
+     * q.setHint("...", graph) や hints.put("...", graph) のように、変数を通して渡すグラフも入れる
+     */
+    private static Set<Node> linked(Node method, Node call) {
+        Set<Node> out = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        // 呼ぶ相手の em は、どのクエリにも出てくるので、つながりに数えない
+        Set<String> names = new LinkedHashSet<>();
+        Set<String> owners = new java.util.HashSet<>();
+        if (call instanceof MethodCallExpr m && m.getScope().orElse(null) instanceof NameExpr owner) {
+            owners.add(owner.getNameAsString());
+        }
+        Deque<Node> rest = new ArrayDeque<>(List.of(whole(call)));
+        while (!rest.isEmpty()) {
+            Node at = rest.poll();
+            if (!out.add(at)) {
+                continue;
+            }
+            List<String> found = new ArrayList<>(at.findAll(NameExpr.class).stream().map(NameExpr::getNameAsString).toList());
+            at.findAll(VariableDeclarator.class).forEach(v -> found.add(v.getNameAsString()));
+            for (String name : found) {
+                if (owners.contains(name) || !names.add(name)) {
+                    continue;
+                }
+                method.findAll(Parameter.class, p -> p.getNameAsString().equals(name)).forEach(rest::add);
+                method.findAll(VariableDeclarator.class, v -> v.getNameAsString().equals(name)).forEach(rest::add);
+                if (method.findFirst(VariableDeclarator.class, v -> v.getNameAsString().equals(name)).isPresent()) {
+                    method.findAll(NameExpr.class, n -> n.getNameAsString().equals(name)).forEach(n -> rest.add(whole(n)));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 式を囲む、いちばん外側の式か変数の宣言 */
+    private static Node whole(Node at) {
+        Node out = at;
+        for (Node p = at.getParentNode().orElse(null); p instanceof Expression && !(p instanceof LambdaExpr)
+                || p instanceof VariableDeclarator; p = p.getParentNode().orElse(null)) {
+            out = p;
         }
         return out;
     }

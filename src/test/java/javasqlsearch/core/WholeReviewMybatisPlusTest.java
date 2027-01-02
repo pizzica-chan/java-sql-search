@@ -121,4 +121,37 @@ class WholeReviewMybatisPlusTest {
         LoadResult r = MapperScanner.load(dir, n -> { });
         assertTrue(r.warnings().stream().anyMatch(w -> w.contains("a.UserMapper")), r.warnings().toString());
     }
+
+    /** SimpleQuery のどのメソッドでも、はじめの引数の Wrapper の条件を読む */
+    @Test
+    void simpleQueryConditions() throws Exception {
+        user();
+        write("S.java", """
+                import static com.baomidou.mybatisplus.extension.toolkit.SimpleQuery.map;
+                class S {
+                  void a() { SimpleQuery.group(Wrappers.lambdaQuery(User.class).inSql(User::getId, "select x from sq_a"), User::getName); }
+                  void b() { SimpleQuery.keyMap(Wrappers.lambdaQuery(User.class).inSql(User::getId, "select x from sq_b"), User::getId); }
+                  void c() { map(Wrappers.lambdaQuery(User.class).inSql(User::getId, "select x from sq_c"), User::getId, User::getName); }
+                  void d() { LambdaQueryWrapper<User> w = Wrappers.lambdaQuery(User.class); w.inSql(User::getId, "select x from sq_d");
+                    SimpleQuery.selectList(w, u -> { }); } }
+                """);
+        LoadResult r = MapperScanner.load(dir, n -> { });
+        assertEquals("[sq_a, sq_b, sq_c, sq_d, t_user]", new TreeSet<>(r.statements().get(0).analysis().tables().keySet()).toString());
+        assertTrue(r.warnings().isEmpty(), r.warnings().toString());
+    }
+
+    /** SqlSession を返すメソッドに続けて渡した id と、namespace を省いた id も、文が見つからなければ警告に出す */
+    @Test
+    void sessionIdOfChainedCalls() throws Exception {
+        write("S.java", """
+                import org.apache.ibatis.session.*;
+                class S { SqlSessionFactory f; SqlSession s; SqlSession session() { return s; }
+                  void a() { f.openSession().selectList("a.M.opened"); } void b() { session().insert("a.M.returned"); }
+                  void c() { s.selectList("bare"); } }
+                """);
+        String warnings = String.join("\n", MapperScanner.load(dir, n -> { }).warnings());
+        for (String id : new String[] {"opened", "returned", "bare"}) {
+            assertTrue(warnings.contains(id), id + "\n" + warnings);
+        }
+    }
 }

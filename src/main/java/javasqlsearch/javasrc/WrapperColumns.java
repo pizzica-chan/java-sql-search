@@ -505,6 +505,12 @@ public final class WrapperColumns {
                 understood = true;
                 return;
             }
+            if (DirectEntities.simpleQuery(unit, call)) {
+                // SimpleQuery はほかのメソッドと違い、はじめの引数が Wrapper
+                understood = true;
+                argument(call.getArgument(0));
+                return;
+            }
             String name = call.getNameAsString();
             Expression scope = call.getScope().map(WrapperColumns::strip).orElse(null);
             if (scope instanceof MethodCallExpr && !conditionName(name) && !NEUTRAL.contains(name)

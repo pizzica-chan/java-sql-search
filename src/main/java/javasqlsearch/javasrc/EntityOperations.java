@@ -147,6 +147,21 @@ final class EntityOperations {
         return JPA.containsKey(name) ? JPA.get(name) : owner.equals("EntityManager") ? null : HIBERNATE.get(name);
     }
 
+    /** 読む呼び出しに渡したロックの種類 */
+    LockModes.Lock lock(Expression call) {
+        return LockModes.ofRead(call, declarations::expressionTypeName);
+    }
+
+    /** 操作の、文の種類 */
+    static String type(Kind kind) {
+        return switch (kind) {
+            case INSERT, SAVE, MERGE -> "INSERT";
+            case UPDATE -> "UPDATE";
+            case DELETE -> "DELETE";
+            default -> "SELECT";
+        };
+    }
+
     /** AuditReader（AuditReaderFactory.get(em) か、その型の変数）の呼び出しか */
     private boolean audit(MethodCallExpr call, CompilationUnit unit) {
         Expression scope = call.getScope().orElse(null);

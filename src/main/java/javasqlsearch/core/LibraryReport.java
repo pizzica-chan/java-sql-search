@@ -236,7 +236,8 @@ final class LibraryReport {
             int hash = key.indexOf('#');
             boolean stringId = hash < 0;
             int split = stringId ? key.lastIndexOf('.') : hash;
-            out.add(new UnresolvedCall(key.substring(0, split), key.substring(split + 1), stringId,
+            // namespace を省いた id には「.」が無い
+            out.add(new UnresolvedCall(key.substring(0, Math.max(0, split)), key.substring(split + 1), stringId,
                     List.copyOf(e.getValue())));
         }
         Map<String, LibraryMappers.LibraryMapper> libraryOf = new HashMap<>();
@@ -272,7 +273,7 @@ final class LibraryReport {
                             + "決めていません"
                     : libraryReason(simpleName(first.namespace()), lib, list);
             warnings.add((first.stringId()
-                    ? "SQL の見つからない文の id: " + first.namespace() + " の " + methods + " を SqlSession に渡しています"
+                    ? "SQL の見つからない文の id: " + (first.namespace().isEmpty() ? "" : first.namespace() + " の ") + methods + " を SqlSession に渡しています"
                     : "SQL の見つからない mapper の呼び出し: " + simpleName(first.namespace()) + " の " + methods
                             + " を呼んでいます")
                     + "（" + sites.size() + " か所: " + where + "）。" + reason

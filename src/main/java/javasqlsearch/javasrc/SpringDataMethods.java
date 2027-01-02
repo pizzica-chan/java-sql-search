@@ -95,8 +95,12 @@ public final class SpringDataMethods {
      *
      * @param sqls  SQL（1 つ目を文の種類に使う）
      * @param notes 文の注意
+     * @param type  1 つ目の SQL がストアドプロシージャの呼び出しのときの、文の種類。決めていなければ null
      */
-    public record Query(List<String> sqls, List<String> notes) {
+    public record Query(List<String> sqls, List<String> notes, String type) {
+        public Query(List<String> sqls, List<String> notes) {
+            this(sqls, notes, null);
+        }
     }
 
     /**
@@ -160,14 +164,14 @@ public final class SpringDataMethods {
                 }
                 Set<String> fixed = entities.readOnlyColumns(e, false);
                 List<String> sets = cols.stream().filter(c -> !ids.contains(c) && !fixed.contains(c))
-                        .map(c -> c + " = ?").toList();
+                        .map(c -> c + " = " + entities.writeValue(e, c)).toList();
                 Set<String> skipped = entities.readOnlyColumns(e, true);
                 // 継承の子を見分ける列と @SoftDelete の列は、フィールドが無くても値を入れる
                 List<String> inserted = new ArrayList<>(cols.stream()
                         .filter(c -> ids.contains(c) || !skipped.contains(c)).toList());
                 entities.extraColumns(e).stream().filter(d -> d.table().equals(t) && !inserted.contains(d.column()))
                         .forEach(d -> inserted.add(d.column()));
-                sqls.add(insert(t, inserted));
+                sqls.add(insert(t, inserted, e, entities));
                 if (!sets.isEmpty()) {
                     sqls.add("UPDATE " + t + " SET " + String.join(", ", sets) + " WHERE " + byId
                             + version(e, t, entities));
@@ -179,10 +183,10 @@ public final class SpringDataMethods {
                     List<String> added = new ArrayList<>(row);
                     entities.extraColumns(e).stream().filter(d -> d.table().equals(other) && !added.contains(d.column()))
                             .forEach(d -> added.add(d.column()));
-                    sqls.add(insert(other, added));
+                    sqls.add(insert(other, added, e, entities));
                     if (row.size() > ids.size()) {
                         sqls.add("UPDATE " + other + " SET " + String.join(", ", row.subList(ids.size(), row.size())
-                                .stream().map(col -> col + " = ?").toList()) + " WHERE " + equal(ownIds)
+                                .stream().map(col -> col + " = " + entities.writeValue(e, col)).toList()) + " WHERE " + equal(ownIds)
                                 + version(e, other, entities));
                     }
                 });
@@ -303,13 +307,14 @@ public final class SpringDataMethods {
             }
         }
         boolean reads = sqls.stream().anyMatch(q -> q.startsWith("SELECT x.*")) || method.startsWith("save");
-        for (String note : new String[] {entities.tableNote(e), entities.formulaNote(e), entities.customNote(e),
+        for (String note : new String[] {entities.tableNote(e), entities.formulaNote(e), entities.transformNote(e),
+                entities.customNote(e),
                 reads ? entities.eagerNote(e, String.join("; ", sqls)) : null}) {
             if (note != null && !notes.contains(note)) {
                 notes.add(note);
             }
         }
-        return new Query(sqls, notes);
+        return new Query(sqls, notes, method.startsWith("save") ? "INSERT" : method.startsWith("delete") ? "DELETE" : null);
     }
 
     /**
@@ -349,10 +354,10 @@ public final class SpringDataMethods {
         for (String sql : base.sqls()) {
             String[] words = sql.strip().split("[\\s(]+", 4);
             // @SQLInsert などに書いた SQL は、小文字のこともある
-            boolean insert = words.length > 2 && words[0].equalsIgnoreCase("INSERT")
-                    && (sql.equals(entities.customSql(e, "INSERT")) || own.stream().anyMatch(words[2]::equalsIgnoreCase));
-            boolean update = words[0].equalsIgnoreCase("UPDATE")
-                    && (sql.equals(entities.customSql(e, "UPDATE")) || own.stream().anyMatch(words[1]::equalsIgnoreCase));
+            boolean insert = sql.equals(entities.customSql(e, "INSERT")) || words.length > 2
+                    && words[0].equalsIgnoreCase("INSERT") && own.stream().anyMatch(words[2]::equalsIgnoreCase);
+            boolean update = sql.equals(entities.customSql(e, "UPDATE"))
+                    || words[0].equalsIgnoreCase("UPDATE") && own.stream().anyMatch(words[1]::equalsIgnoreCase);
             if (idTable != null && kind == EntityOperations.Kind.UPDATE && sql.contains(" " + idTable.table() + " ")) {
                 // もうある行を書き換えるだけなら、主キーの値を作らない
                 continue;
@@ -372,7 +377,8 @@ public final class SpringDataMethods {
         }
         boolean insertOnly = kind == EntityOperations.Kind.INSERT;
         List<String> notes = new ArrayList<>(base.notes().stream().filter(n -> !n.startsWith("Spring Data JPA ")
-                && !(insertOnly && n.contains("を読むと、関連 ")))
+                && !(insertOnly && (n.contains("を読むと、関連 ") || n.startsWith("@SQLUpdate ")))
+                && !(kind == EntityOperations.Kind.UPDATE && n.startsWith("@SQLInsert ")))
                 .map(n -> insertOnly ? n.replace("の行も作り直します。", "にも行を足します。") : n).toList());
         if (kind == EntityOperations.Kind.MERGE) {
             // 主キーで読んでから、行があれば UPDATE、無ければ INSERT を実行する
@@ -410,11 +416,19 @@ public final class SpringDataMethods {
                 + (t.named() ? "" : "テーブルの名前を書いていないので、Hibernate の既定の名前にしました。"));
     }
 
+    /** バージョンの列を増やす UPDATE。バージョンの列が無ければ null */
+    static String increment(JpaEntities.Entity e, JpaEntities entities) {
+        String version = entities.versionColumn(e, e.table());
+        return version == null ? null : "UPDATE " + e.table() + " SET " + version + " = ? WHERE " + equal(entities.idColumns(e))
+                + " AND " + version + " = ?";
+    }
+
     /** エンティティの行をロックする SQL。increment なら、バージョンの列も増やす */
     private static Query lock(JpaEntities.Entity e, JpaEntities entities, boolean increment) {
         String t = e.table();
         List<String> ids = entities.idColumns(e);
         String version = entities.versionColumn(e, t);
+        String increments = increment ? increment(e, entities) : null;
         List<String> read = new ArrayList<>(ids);
         if (version != null && !read.contains(version)) {
             read.add(version);
@@ -422,8 +436,8 @@ public final class SpringDataMethods {
         List<String> sqls = new ArrayList<>();
         sqls.add("SELECT " + String.join(", ", read.stream().map(c -> "x." + c).toList()) + " FROM " + t + " x WHERE "
                 + String.join(" AND ", ids.stream().map(c -> "x." + c + " = ?").toList()) + " FOR UPDATE");
-        if (increment && version != null) {
-            sqls.add("UPDATE " + t + " SET " + version + " = ? WHERE " + equal(ids) + " AND " + version + " = ?");
+        if (increments != null) {
+            sqls.add(increments);
         }
         return new Query(sqls, List.of("ロックの種類が OPTIMISTIC なら、FOR UPDATE は付きません。"));
     }
@@ -586,6 +600,11 @@ public final class SpringDataMethods {
     private static String version(JpaEntities.Entity e, String table, JpaEntities entities) {
         String column = entities.versionColumn(e, table);
         return column == null ? "" : " AND " + column + " = ?";
+    }
+
+    private static String insert(String table, List<String> cols, JpaEntities.Entity e, JpaEntities entities) {
+        return "INSERT INTO " + table + " (" + String.join(", ", cols) + ") VALUES ("
+                + String.join(", ", cols.stream().map(c -> entities.writeValue(e, c)).toList()) + ")";
     }
 
     private static String insert(String table, List<String> cols) {
