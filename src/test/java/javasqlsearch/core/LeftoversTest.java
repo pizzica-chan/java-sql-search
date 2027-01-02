@@ -210,16 +210,18 @@ class LeftoversTest {
     @Test
     void warnsOfVariableSqlGivenToCommonNames() throws Exception {
         for (String call : List.of("h.t().update(s)", "h.em().createQuery(s)", "h.st().execute(s)", "h.st().addBatch(s)",
-                "h.t().query(s, x -> { })", "h.t().update(\"/* x */ \" + s)", "lib.Db.get().update(s)", "f.execute(wrap(load()))", "g.execute(ext.Lib.sign(sql))")) {
+                "h.t().query(s, x -> { })", "h.t().update(\"/* x */ \" + s)", "lib.Db.get().update(s)", "lib.Db.update(s)",
+                "DB.query(s)", "f.execute(wrap(load()))", "g.execute(ext.Lib.sign(sql))")) {
             LoadResult r = load("a/A.java", "package a; class A { Holder h; Foo f; Object g; String wrap(String q) { return \"/* x */ \" + q; }"
                     + " native String load(); void a(String s, String sql) {\n" + call + "; } }");
             assertTrue(r.warnings().stream().anyMatch(w -> w.contains("A.java:2")), call + " " + r.warnings());
         }
         for (String call : List.of("d.update(s.getBytes())", "e.execute(r)", "m.update(s)", "d.update(\"x\")",
-                "rest.execute(url, null)", "lib.web.Uri.of(s).query(\"port=\" + s)", "tx.execute(st -> run(SQL_X, st))")) {
+                "rest.execute(url, null)", "My.query(s)",
+                "lib.Req.builder().query(s).topK(1)", "a.My.query(s)", "lib.web.Uri.of(s).query(\"port=\" + s)", "tx.execute(st -> run(SQL_X, st))")) {
             LoadResult r = load("a/A.java", "package a; class A { java.security.MessageDigest d; java.util.concurrent.Executor e; Runnable r; My m;"
                     + " lib.web.RestTemplate rest; lib.tx.TransactionTemplate tx; static final String SQL_X = \"\"; String url; Object run(String s, Object o) { return o; }"
-                    + " void a(String s) {\n" + call + "; } } class My { void update(String s) { } }");
+                    + " void a(String s) {\n" + call + "; } } class My { void update(String s) { } static void query(String s) { } }");
             assertEquals(List.of(), r.warnings(), call);
         }
     }

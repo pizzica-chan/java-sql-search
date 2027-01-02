@@ -82,8 +82,15 @@ final class LooseCalls {
             return inherits(call) && (named || MOSTLY_SQL.contains(call.getNameAsString()));
         }
         String receiver = declarations.receiverTypeName(scope);
+        if ((receiver == null || receiver.isEmpty()) && (scope instanceof NameExpr || scope instanceof FieldAccessExpr)
+                && Character.isUpperCase(name(scope).charAt(0))) {
+            // Scripts.execute(code) のように、型の名前を書いて呼ぶ static のメソッド
+            receiver = scope.toString();
+        }
         if (receiver == null || receiver.isEmpty() || receiver.equals(Declarations.VAR_UNKNOWN)) {
-            return named || known;
+            // SearchRequest.builder().query(text) は、検索などの条件を組み立てるライブラリに多い
+            return named || known && !(call.getNameAsString().equals("query")
+                    && !scope.findAll(MethodCallExpr.class, m -> m.getNameAsString().matches("builder|newBuilder")).isEmpty());
         }
         String simple = receiver.replaceAll("<.*", "");
         String own = members.projectType(call, simple);
